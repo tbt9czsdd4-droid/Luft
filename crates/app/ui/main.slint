@@ -29,6 +29,11 @@ export component MainWindow inherits Window {
     in property <bool> spike-draw-enabled: false;
     in property <string> spike-status: "";
 
+    // Temporary M0.4 engine spike properties (disabled unless launched with `--spike-engine`).
+    in property <bool> spike-engine-enabled: false;
+    in property <string> spike-engine-header: "";
+    in property <string> spike-engine-info: "";
+
     callback board-right-down(float, float);
     callback board-right-up(float, float);
     callback board-right-cancel();
@@ -36,7 +41,9 @@ export component MainWindow inherits Window {
     callback board-pointer-move(float, float);
 
     property <length> board-padding: 16px;
-    property <length> hud-height: root.spike-draw-enabled ? 28px : 0px;
+    property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
+    property <length> engine-hud-height: root.spike-engine-enabled ? 46px : 0px;
+    property <length> hud-height: draw-hud-height + engine-hud-height;
     property <length> available-size: Math.max(
         0px,
         Math.min(
@@ -131,7 +138,7 @@ export component MainWindow inherits Window {
         x: 0px;
         y: root.height - hud-height;
         width: root.width;
-        height: hud-height;
+        height: draw-hud-height;
         background: #15171a;
 
         Text {
@@ -143,6 +150,38 @@ export component MainWindow inherits Window {
             font-size: 12px;
             overflow: elide;
             text: root.spike-status;
+        }
+    }
+
+    if root.spike-engine-enabled : spike-engine-hud := Rectangle {
+        x: 0px;
+        y: root.height - engine-hud-height;
+        width: root.width;
+        height: engine-hud-height;
+        background: #111418;
+
+        Text {
+            x: 12px;
+            y: 4px;
+            width: parent.width - 24px;
+            height: 18px;
+            vertical-alignment: center;
+            color: #9ec5fe;
+            font-size: 12px;
+            overflow: elide;
+            text: root.spike-engine-header;
+        }
+
+        Text {
+            x: 12px;
+            y: 24px;
+            width: parent.width - 24px;
+            height: 18px;
+            vertical-alignment: center;
+            color: #d4d8df;
+            font-size: 11px;
+            overflow: elide;
+            text: root.spike-engine-info;
         }
     }
 }

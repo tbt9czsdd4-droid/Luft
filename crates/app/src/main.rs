@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 
 mod spike_draw;
+mod spike_engine;
 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ui {
@@ -117,7 +118,7 @@ fn main() -> Result<()> {
     let _core = luft_core::CRATE_NAME;
     let _engine_core = luft_engine::core_crate_name();
 
-    let spike_draw_enabled = std::env::args().any(|arg| arg == "--spike-draw");
+    let cli = spike_engine::parse_cli_args(std::env::args().skip(1))?;
 
     let piece_dir = locate_piece_set_dir(DEFAULT_PIECE_SET)?;
     let pieces = load_piece_images(&piece_dir)?;
@@ -126,9 +127,14 @@ fn main() -> Result<()> {
     let window = MainWindow::new().context("failed to create Slint main window")?;
     window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
 
-    // Keep the temporary M0.3 timer alive when `--spike-draw` is passed.
-    let _spike_timer = if spike_draw_enabled {
+    // Keep temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
+    let _spike_draw_timer = if cli.spike_draw {
         Some(spike_draw::attach(&window))
+    } else {
+        None
+    };
+    let _spike_engine_guard = if let Some(ref engine_cli) = cli.spike_engine {
+        Some(spike_engine::attach(&window, engine_cli)?)
     } else {
         None
     };

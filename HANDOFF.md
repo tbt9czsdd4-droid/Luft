@@ -1,30 +1,31 @@
-# Handoff: 2026-12-16, after M0.3
+# Handoff: 2026-12-16, after M0.4 (M0 complete)
 
 ## State
-- Milestone: M0 Bootstrap and spikes (3/4 tasks done)
-- Last commit: `M0.3` input & drawing spike (`--spike-draw`) with right-drag capture and 20 `Path` arrows at 10 Hz
-- Build and tests: green (`./scripts/check.sh` passes; 9/9 tests green; `dev-mcp` clippy + headless MCP interaction test green)
+- Milestone: M0 Bootstrap and spikes (4/4 tasks done — **at M0 milestone gate**)
+- Last commit: `M0.4` worker-thread UCI engine I/O spike (`--spike-engine`) verified against Stockfish 19 and Lc0 v0.33.0-rc0 (RTX 5080)
+- Build and tests: green (`./scripts/check.sh` passes; 16/16 offline tests green, 1 `#[ignore]` live engine test passes; `dev-mcp` clippy + headless MCP checks green)
 
 ## Done this session
-- Added temporary spike module `crates/app/src/spike_draw.rs` isolated behind `--spike-draw` (default `cargo run -p luft` remains a clean static board shell).
-- Extended `crates/app/ui/main.slint` with presentational `BoardArrow` (`Path` in `800×800` viewbox) layers (`user-drawings` beneath `engine-arrows`), right-button `TouchArea` (`pointer-event`), and spike HUD strip gated on `spike-draw-enabled`.
-- Updated `crates/app/build.rs` to enable `with_debug_info(true)` automatically under `#[cfg(feature = "dev-mcp")]` so Slint MCP element lookup and pointer injection work out of the box.
-- Verified via headless `dev-mcp`: 10 Hz timer cadence stayed at `100.1 ms` with `66–159 µs` per-tick generation (max `191 µs` debug); right-button drag, right-click circle, and left-click clear all rendered and updated cleanly without double move events.
-- Recorded M0.3 spike findings in `AGENTS.md`.
+- Added temporary worker-thread UCI engine spike in `crates/engine/src/spike.rs` (using `thiserror` and `log`): spawns engine with args, drains stdout/stderr on dedicated reader threads into one `mpsc` channel, completes `uci`/`isready` handshake + optional `setoption`, streams `info` lines, and shuts down cleanly via `stop` + `quit` (2 s timeout before `kill`, zero orphan processes).
+- Added deterministic offline unit tests in `crates/engine/src/spike.rs` (option parsing, missing binary, mock UCI engine handshake/streaming/clean quit, hung-engine kill fallback) plus an opt-in `#[ignore]` live test covering Stockfish and Lc0 (`--show-hidden` check).
+- Wired temporary `--spike-engine <path> [--engine-option name=value]... [-- <engine-args...>]` CLI and 150 ms batched Slint `Timer` drain in `crates/app/src/spike_engine.rs` and `crates/app/ui/main.slint`, keeping default `cargo run -p luft` a clean static board shell.
+- Verified live headless Slint `dev-mcp` runs against `/usr/bin/stockfish` and `/home/patrick/chess/lc0/build/release/lc0` (`--show-hidden` + `/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`), confirming `LogLiveStats` requires `--show-hidden` (94 vs 68 options), throttled UI updates under 22–44 `info` lines/tick, and clean exit with zero orphans.
+- Recorded M0.4 findings in `AGENTS.md` and ticked M0.4 in `ROADMAP.md`.
 
 ## Next
-- Task: M0.4 Engine I/O spike: spawn Stockfish and Lc0 from `crates/engine` on a worker thread, complete `uci`/`isready` handshake (including `--show-hidden` check for Lc0), stream throttled `info` lines into a Slint label, confirm clean shutdown, and log findings in `AGENTS.md`.
-- First step: Confirm Stockfish and Lc0 binary paths (and Lc0 weights file path) on this Linux machine, then isolate the engine spike behind a temporary CLI flag (e.g. `--spike-engine <path> [args...]`) while keeping default unit tests deterministic and offline.
+- **Milestone gate:** Wait for user review of M0 before starting M1.
+- Next task after approval: **M1.1** Implement position state and game tree in `crates/core` (Chess960-ready move model with `shakmaty`, stable `NodeId` arena, adding moves, creating/promoting/deleting variations, node comments, NAGs, drawing slots, and thorough unit tests).
 
 ## Open issues and gotchas
-- `lc0` is installed on this Linux machine but was noted as not yet on `PATH`; locate/confirm its path and weights file before running live Lc0 verification in M0.4 (and keep real-engine tests `#[ignore]`).
-- Remember M0.4 is the final task of M0: after completing it, run the M0 `Done when:` gate checks and pause for user review before starting M1.
+- Local engine test paths on this machine: Stockfish at `/usr/bin/stockfish`; Lc0 at `/home/patrick/chess/lc0/build/release/lc0`; weights at `/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`.
+- Temporary M0 spike modules (`crates/app/src/spike_draw.rs`, `crates/app/src/spike_engine.rs`, `crates/engine/src/spike.rs`) remain isolated behind CLI flags and can be retired as M1/M3/M4 land real implementations.
 
 ## Waiting on the user
-- Before running the live Lc0 verification in M0.4, confirm (or locate) the `lc0` binary path and weights file if not discoverable on disk.
+- M0 milestone gate review and go-ahead to begin M1 (`M1.1`).
 
 ## How to run
 - `./scripts/check.sh`
 - `cargo run -p luft` (clean board shell)
-- `cargo run -p luft -- --spike-draw` (M0.3 input & 10 Hz arrow spike)
-- `SLINT_BACKEND=headless SLINT_MCP_PORT=18766 cargo run -p luft --features dev-mcp -- --spike-draw`
+- `cargo run -p luft -- --spike-engine /usr/bin/stockfish --engine-option UCI_ShowWDL=true`
+- `cargo run -p luft -- --spike-engine /home/patrick/chess/lc0/build/release/lc0 --engine-option VerboseMoveStats=true --engine-option LogLiveStats=true --engine-option UCI_ShowWDL=true --engine-option ScoreType=WDL_mu -- --show-hidden --weights=/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`
+- `cargo test -p luft-engine -- --ignored --nocapture`

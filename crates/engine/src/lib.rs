@@ -2,6 +2,8 @@
 //!
 //! This crate intentionally has no UI dependencies.
 
+pub mod spike;
+
 /// Placeholder verification that `luft-engine` links against `luft-core`.
 pub fn core_crate_name() -> &'static str {
     luft_core::CRATE_NAME

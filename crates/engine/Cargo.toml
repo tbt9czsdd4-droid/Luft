@@ -6,7 +6,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+log = "0.4"
 luft-core = { path = "../core" }
+thiserror = "2"
 
 [lints]
 workspace = true
