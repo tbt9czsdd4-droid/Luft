@@ -8,6 +8,10 @@
 //! safe defaults with a clear warning without modifying the user's file, and
 //! any later save backs up the broken file to `config.toml.bak` first before
 //! writing atomically via a sibling temporary file.
+//!
+//! Runtime changes (e.g. the Engine menu's profile switch) re-read the file and patch only
+//! the changed key via `toml_edit` ([`patch_config_file`]), so comments and edits made while
+//! Luft is running are never overwritten.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -358,6 +362,20 @@ impl ConfigStore {
         self.broken_file_on_disk = false;
         Ok(backup)
     }
+
+    /// Select `id` as the active engine in memory and persist only `active_engine` to disk.
+    ///
+    /// The file is re-read and patched in place, so comments, formatting, unknown keys, and
+    /// edits made while Luft is running survive. See [`patch_config_file`] for edge cases.
+    pub fn set_active_engine(&mut self, id: &str) -> Result<Option<PathBuf>> {
+        self.config.active_engine = Some(id.to_owned());
+        let (backup, still_broken) =
+            patch_config_file(&self.path, &self.config, self.broken_file_on_disk, |doc| {
+                set_value_keeping_decor(doc, "active_engine", id);
+            })?;
+        self.broken_file_on_disk = still_broken;
+        Ok(backup)
+    }
 }
 
 /// Resolve Luft's configuration file path (`LUFT_CONFIG` override or OS config dir `config.toml`).
@@ -472,13 +490,6 @@ pub fn save_config_to_path(
     let serialized =
         toml::to_string_pretty(config).context("failed to serialize Luft config to TOML")?;
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create config directory `{}`", parent.display()))?;
-
     let backup_created = if backup_existing_broken && path.exists() {
         let backup_path = backup_path_for(path);
         fs::copy(path, &backup_path).with_context(|| {
@@ -492,6 +503,81 @@ pub fn save_config_to_path(
     } else {
         None
     };
+
+    write_atomically(path, &serialized)?;
+    Ok(backup_created)
+}
+
+/// Apply `edit` to the config file at `path` in place, preserving everything it does not touch
+/// (comments, formatting, key order, unknown keys, and edits made after Luft loaded it).
+///
+/// - Missing file: writes the full `config` (nothing on disk to preserve).
+/// - File unparseable since startup (`broken_at_startup`): keeps the M3.1 rule and backs it up
+///   to `<path>.bak` before writing the full `config`.
+/// - File valid at startup but now not TOML (e.g. half-saved hand edit): returns an error and
+///   leaves the file untouched.
+///
+/// Returns the backup path (if one was made) and whether the file on disk still fails to load
+/// as an [`AppConfig`] after the write.
+pub fn patch_config_file(
+    path: &Path,
+    config: &AppConfig,
+    broken_at_startup: bool,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut),
+) -> Result<(Option<PathBuf>, bool)> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            save_config_to_path(path, config, false)?;
+            return Ok((None, false));
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read config `{}`", path.display()));
+        }
+    };
+
+    let mut doc = match raw.parse::<toml_edit::DocumentMut>() {
+        Ok(doc) => doc,
+        Err(_) if broken_at_startup => {
+            let backup = save_config_to_path(path, config, true)?;
+            return Ok((backup, false));
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "config `{}` is not valid TOML; left it untouched",
+                    path.display()
+                )
+            });
+        }
+    };
+
+    edit(&mut doc);
+    let patched = doc.to_string();
+    write_atomically(path, &patched)?;
+    Ok((None, toml::from_str::<AppConfig>(&patched).is_err()))
+}
+
+/// Set top-level `key` to `value`, keeping an existing value's surrounding whitespace and
+/// trailing comment; a missing key is inserted with default formatting.
+fn set_value_keeping_decor(doc: &mut toml_edit::DocumentMut, key: &str, value: &str) {
+    if let Some(existing) = doc.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        let decor = existing.decor().clone();
+        *existing = toml_edit::Value::from(value);
+        *existing.decor_mut() = decor;
+    } else {
+        doc[key] = toml_edit::value(value);
+    }
+}
+
+/// Write `contents` to a sibling temporary file and rename it over `path`.
+fn write_atomically(path: &Path, contents: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create config directory `{}`", parent.display()))?;
 
     let file_name = path
         .file_name()
@@ -510,7 +596,7 @@ pub fn save_config_to_path(
                 tmp_path.display()
             )
         })?;
-        file.write_all(serialized.as_bytes())
+        file.write_all(contents.as_bytes())
             .with_context(|| format!("failed to write config `{}`", path.display()))?;
         file.flush()
             .with_context(|| format!("failed to flush config `{}`", path.display()))?;
@@ -525,8 +611,7 @@ pub fn save_config_to_path(
         let _ = fs::remove_file(&tmp_path);
     }
 
-    write_result?;
-    Ok(backup_created)
+    write_result
 }
 
 fn slugify_id(raw: &str) -> String {
@@ -783,6 +868,127 @@ some_setting = true
         assert!(!reloaded.broken_file_on_disk);
         assert_eq!(reloaded.config.engines.len(), 1);
         assert_eq!(reloaded.config.engines[0].id, "stockfish");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_switch_patches_only_active_engine_and_keeps_external_edits_and_comments() {
+        let dir = unique_temp_dir("patch");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let original = "# my Luft config\nversion = 1\nactive_engine = \"sf\" # pinned\n\n[[engines]]\nid = \"sf\"\npath = \"/usr/bin/stockfish\"\n\n[engines.uci_options]\nThreads = 4\n";
+        fs::write(&path, original).expect("write config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert_eq!(store.config().engines.len(), 1);
+
+        // The user adds a profile (with a comment) while Luft is running.
+        let added = "\n# GPU net\n[[engines]]\nid = \"lc0\"\npath = \"/opt/lc0\"\nargs = [\"--weights=/nets/bt4.pb.gz\"]\n";
+        let mut edited = original.to_owned();
+        edited.push_str(added);
+        fs::write(&path, &edited).expect("external edit");
+
+        let backup = store.set_active_engine("sf").expect("patch must succeed");
+        assert_eq!(backup, None);
+        assert_eq!(store.config().active_engine.as_deref(), Some("sf"));
+        let on_disk = fs::read_to_string(&path).expect("read patched config");
+        assert_eq!(
+            on_disk, edited,
+            "re-selecting the same engine must be byte-identical"
+        );
+
+        store.set_active_engine("lc0").expect("patch must succeed");
+        let on_disk = fs::read_to_string(&path).expect("read patched config");
+        assert_eq!(
+            on_disk,
+            edited.replace("active_engine = \"sf\"", "active_engine = \"lc0\""),
+            "only the active_engine value may change"
+        );
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.engines.len(), 2);
+        assert_eq!(reloaded.config.active_engine.as_deref(), Some("lc0"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_switch_inserts_missing_key_and_writes_full_config_when_file_is_missing() {
+        let dir = unique_temp_dir("patch_insert");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let original = "# comment\n[[engines]]\nid = \"sf\"\npath = \"/usr/bin/stockfish\"\n";
+        fs::write(&path, original).expect("write config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        store.set_active_engine("sf").expect("patch must succeed");
+        let on_disk = fs::read_to_string(&path).expect("read patched config");
+        // The comment is the `[[engines]]` header's prefix, so it stays attached to it.
+        assert_eq!(
+            on_disk,
+            format!("active_engine = \"sf\"\n{original}"),
+            "on disk: {on_disk}"
+        );
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.config.active_engine.as_deref(), Some("sf"));
+        assert_eq!(reloaded.config.engines.len(), 1);
+
+        let missing = dir.join("new").join("config.toml");
+        let mut store = ConfigStore::load_from_path(missing.clone());
+        store.config_mut().engines.push(EngineProfile {
+            id: "sf".to_string(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        });
+        store
+            .set_active_engine("sf")
+            .expect("full write must succeed");
+        let reloaded = load_config_from_path(&missing);
+        assert_eq!(reloaded.config.active_engine.as_deref(), Some("sf"));
+        assert_eq!(reloaded.config.engines.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_switch_leaves_file_broken_after_startup_untouched_but_backs_up_startup_broken_file() {
+        let dir = unique_temp_dir("patch_broken");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "[[engines]]\nid = \"sf\"\npath = \"/usr/bin/stockfish\"\n",
+        )
+        .expect("write config");
+
+        // Valid at startup, half-edited (not TOML) now: refuse and keep the user's text.
+        let mut store = ConfigStore::load_from_path(path.clone());
+        let half_edited = "[[engines]]\nid = \"sf\"\npath = \"/usr/bin/stock\n";
+        fs::write(&path, half_edited).expect("half edit");
+        let err = store
+            .set_active_engine("sf")
+            .expect_err("unparseable file must not be overwritten");
+        assert!(format!("{err:#}").contains("left it untouched"), "{err:#}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), half_edited);
+        assert!(!backup_path_for(&path).exists());
+
+        // Broken since startup: the M3.1 rule (back up to `.bak`, then write) still applies.
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(store.broken_file_on_disk());
+        store.config_mut().engines.push(EngineProfile {
+            id: "sf".to_string(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        });
+        let backup = store.set_active_engine("sf").expect("save must succeed");
+        assert_eq!(backup, Some(backup_path_for(&path)));
+        assert!(!store.broken_file_on_disk());
+        assert_eq!(
+            fs::read_to_string(backup_path_for(&path)).expect("read backup"),
+            half_edited
+        );
+        assert_eq!(load_config_from_path(&path).warning, None);
 
         let _ = fs::remove_dir_all(&dir);
     }
