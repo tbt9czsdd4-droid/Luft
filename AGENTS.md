@@ -25,7 +25,7 @@ One milestone at a time, one task per session, one commit per task.
    - `cargo fmt --all -- --check` (run `cargo fmt --all` to format)
    - `cargo clippy --all-targets -- -D warnings`
    - `cargo test --workspace`
-   For UI tasks, also write down the concrete manual check (what to click or press, and what must happen) and run it (or inspect via Slint's debug MCP server if enabled).
+   For UI or visual tasks, write down the concrete manual check (exact command, what to click/press, and expected result), inspect via Slint's debug MCP server where possible, and explicitly prompt the user to visually verify/test it at the end of the subtask (or at the start if visual confirmation is needed before proceeding).
 5. **Close:** Tick `- [x]` in `ROADMAP.md`, rewrite `HANDOFF.md` (never append; keep under 500 words via `wc -w HANDOFF.md`), commit as `M<n>.<k>: <summary>`, and end your final reply with a short copy-pasteable one-line prompt (under ~20 words) pointing to `AGENTS.md`, `HANDOFF.md`, and `ROADMAP.md` and naming only the next task ID (or open user decision)—keep all context in `HANDOFF.md`, not the prompt (e.g. `Read AGENTS.md, HANDOFF.md, and ROADMAP.md, then start M0.4.` or `...and decide <topic> with the user before starting M0.4.`).
 
 ## Milestone gate
