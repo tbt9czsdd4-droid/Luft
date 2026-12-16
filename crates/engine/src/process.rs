@@ -1,0 +1,1051 @@
+//! UCI engine process manager.
+//!
+//! [`EngineProcess::spawn`] starts a worker thread that owns the engine child process, with
+//! separate stdout/stderr reader threads so pipes never block. The worker performs the
+//! `uci` / `setoption` / `isready` handshake, forwards parsed output as [`EngineEvent`]s over an
+//! `mpsc` channel, restarts crashed engines (bounded), and shuts down with `stop` + `quit`,
+//! killing the process if it has not exited after [`DEFAULT_QUIT_TIMEOUT`].
+//!
+//! The owner (UI thread) never blocks: commands are queued on a channel and events are drained
+//! with `try_recv`. Raw UCI traffic is logged at `debug` level.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use luft_core::{EngineKind, detect_engine_kind};
+use thiserror::Error;
+
+use crate::parse::{EngineLine, UciOption, parse_line};
+
+/// Time to wait for the engine to exit after `quit` before killing it.
+pub const DEFAULT_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time allowed for each handshake step (`uci` -> `uciok`, `isready` -> `readyok`).
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Automatic restarts allowed after crashes before giving up (manual restart resets it).
+pub const DEFAULT_MAX_AUTO_RESTARTS: u32 = 2;
+/// Uptime after `readyok` after which earlier crashes no longer count towards the limit.
+pub const CRASH_COUNTER_RESET: Duration = Duration::from_secs(60);
+/// Lc0 command-line flag exposing hidden options such as `VerboseMoveStats`.
+pub const SHOW_HIDDEN_FLAG: &str = "--show-hidden";
+
+/// How to launch and configure one engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// `setoption` pairs sent after `uciok`; an empty value sends a button press.
+    /// Options the engine does not advertise are skipped (see [`EngineIdentity::skipped_options`]).
+    pub options: Vec<(String, String)>,
+    /// Forced engine kind, or `None` to detect it from `id name`.
+    pub kind_override: Option<EngineKind>,
+    pub quit_timeout: Duration,
+    pub handshake_timeout: Duration,
+    pub max_auto_restarts: u32,
+}
+
+impl EngineSpec {
+    #[must_use]
+    pub fn new(program: impl Into<PathBuf>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            options: Vec::new(),
+            kind_override: None,
+            quit_timeout: DEFAULT_QUIT_TIMEOUT,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            max_auto_restarts: DEFAULT_MAX_AUTO_RESTARTS,
+        }
+    }
+}
+
+/// What the engine reported about itself during the handshake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineIdentity {
+    pub pid: u32,
+    pub name: Option<String>,
+    pub author: Option<String>,
+    pub kind: EngineKind,
+    pub options: Vec<UciOption>,
+    /// Whether the process was launched with [`SHOW_HIDDEN_FLAG`].
+    pub show_hidden: bool,
+    /// Requested options the engine does not advertise (not sent).
+    pub skipped_options: Vec<String>,
+}
+
+impl EngineIdentity {
+    /// Advertised option with `name` (case-insensitive), if any.
+    #[must_use]
+    pub fn option(&self, name: &str) -> Option<&UciOption> {
+        self.options
+            .iter()
+            .find(|o| o.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Outcome of stopping an engine process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// The process exited on its own (no kill needed).
+    pub clean: bool,
+    pub exit_code: Option<i32>,
+    pub elapsed: Duration,
+}
+
+/// Errors from the engine process manager.
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error("failed to start engine worker thread: {0}")]
+    WorkerThread(#[source] std::io::Error),
+    #[error("failed to start engine `{program}`: {source}")]
+    Spawn {
+        program: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("engine {0} pipe unavailable")]
+    Pipe(&'static str),
+    #[error("failed to send `{command}` to engine: {source}")]
+    Write {
+        command: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("engine did not answer `{command}` within {} s", timeout.as_secs_f32())]
+    HandshakeTimeout {
+        command: &'static str,
+        timeout: Duration,
+    },
+    #[error("engine worker has stopped")]
+    WorkerGone,
+}
+
+/// Events delivered to the owner of an [`EngineProcess`].
+#[derive(Debug)]
+pub enum EngineEvent {
+    /// Handshake finished (`readyok`); `restarts` counts restarts before this one.
+    Ready {
+        identity: EngineIdentity,
+        restarts: u32,
+    },
+    /// Any engine stdout line not consumed by the handshake (info, bestmove, ...).
+    Line(EngineLine),
+    /// A non-empty engine stderr line.
+    Stderr(String),
+    /// The engine exited unexpectedly; `restarting` says whether a restart is under way.
+    Crashed {
+        exit_code: Option<i32>,
+        restarting: bool,
+    },
+    /// Startup or handshake failure; the engine is not running afterwards.
+    Error(EngineError),
+    /// Final event after [`EngineProcess::shutdown`].
+    Exited(ShutdownReport),
+}
+
+enum ControlCommand {
+    Send(String),
+    Restart,
+    Shutdown,
+}
+
+enum WorkerMsg {
+    Control(ControlCommand),
+    Stdout { generation: u64, line: String },
+    StdoutEof { generation: u64 },
+    Stderr { generation: u64, line: String },
+}
+
+/// Handle to an engine worker thread. Dropping it shuts the engine down.
+pub struct EngineProcess {
+    tx: Sender<WorkerMsg>,
+    worker: Option<JoinHandle<ShutdownReport>>,
+}
+
+impl EngineProcess {
+    /// Starts the worker thread, which spawns the engine and runs the handshake.
+    /// Never blocks on the engine; failures arrive as [`EngineEvent::Error`].
+    pub fn spawn(spec: EngineSpec) -> Result<(Self, Receiver<EngineEvent>), EngineError> {
+        let (event_tx, event_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let worker_tx = tx.clone();
+        let worker = thread::Builder::new()
+            .name("luft-engine".into())
+            .spawn(move || Worker::new(spec, worker_tx, event_tx).run(&rx))
+            .map_err(EngineError::WorkerThread)?;
+        Ok((
+            Self {
+                tx,
+                worker: Some(worker),
+            },
+            event_rx,
+        ))
+    }
+
+    /// Sends a raw UCI command. Commands sent before `readyok` are queued until then.
+    pub fn send_line(&self, line: impl Into<String>) -> Result<(), EngineError> {
+        self.control(ControlCommand::Send(line.into()))
+    }
+
+    /// Sends `setoption name <name> [value <value>]` (see [`setoption_command`]).
+    pub fn set_option(&self, name: &str, value: &str) -> Result<(), EngineError> {
+        self.send_line(setoption_command(name, value))
+    }
+
+    /// Stops the current process (if any) and starts a fresh one, resetting the crash counter.
+    pub fn restart(&self) -> Result<(), EngineError> {
+        self.control(ControlCommand::Restart)
+    }
+
+    /// Quits the engine (`stop`, `quit`, kill after the quit timeout) and joins the worker.
+    pub fn shutdown(mut self) -> ShutdownReport {
+        self.shutdown_inner()
+    }
+
+    fn control(&self, command: ControlCommand) -> Result<(), EngineError> {
+        self.tx
+            .send(WorkerMsg::Control(command))
+            .map_err(|_| EngineError::WorkerGone)
+    }
+
+    fn shutdown_inner(&mut self) -> ShutdownReport {
+        let _ = self.tx.send(WorkerMsg::Control(ControlCommand::Shutdown));
+        let fallback = ShutdownReport {
+            clean: false,
+            exit_code: None,
+            elapsed: Duration::ZERO,
+        };
+        self.worker
+            .take()
+            .map_or(fallback, |worker| worker.join().unwrap_or(fallback))
+    }
+}
+
+impl Drop for EngineProcess {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            let _ = self.shutdown_inner();
+        }
+    }
+}
+
+/// Formats a `setoption` command; an empty `value` presses a button option.
+#[must_use]
+pub fn setoption_command(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        format!("setoption name {name}")
+    } else {
+        format!("setoption name {name} value {value}")
+    }
+}
+
+/// Whether `name` (an `id name` or program file name) identifies Lc0, which accepts
+/// [`SHOW_HIDDEN_FLAG`].
+#[must_use]
+pub fn is_lc0_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("lc0") || name.contains("leela")
+}
+
+fn program_looks_like_lc0(program: &Path) -> bool {
+    program
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(is_lc0_name)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Worker
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    WaitUciOk,
+    WaitReadyOk,
+    Ready,
+}
+
+/// One running engine process.
+struct Session {
+    generation: u64,
+    child: Child,
+    stdin: ChildStdin,
+    readers: Vec<JoinHandle<()>>,
+    phase: Phase,
+    deadline: Instant,
+    ready_at: Option<Instant>,
+    name: Option<String>,
+    author: Option<String>,
+    options: Vec<UciOption>,
+}
+
+enum Flow {
+    Continue,
+    Stop(ShutdownReport),
+}
+
+struct Worker {
+    spec: EngineSpec,
+    tx: Sender<WorkerMsg>,
+    events: Sender<EngineEvent>,
+    generation: u64,
+    show_hidden: bool,
+    crashes: u32,
+    restarts: u32,
+    pending: Vec<String>,
+    /// Options skipped at `uciok`, reported in the following `Ready` event.
+    skipped_cache: Vec<String>,
+    session: Option<Session>,
+}
+
+impl Worker {
+    fn new(spec: EngineSpec, tx: Sender<WorkerMsg>, events: Sender<EngineEvent>) -> Self {
+        let show_hidden = spec.args.iter().any(|a| a == SHOW_HIDDEN_FLAG)
+            || program_looks_like_lc0(&spec.program);
+        Self {
+            spec,
+            tx,
+            events,
+            generation: 0,
+            show_hidden,
+            crashes: 0,
+            restarts: 0,
+            pending: Vec::new(),
+            skipped_cache: Vec::new(),
+            session: None,
+        }
+    }
+
+    fn emit(&self, event: EngineEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn run(mut self, rx: &Receiver<WorkerMsg>) -> ShutdownReport {
+        self.start_session();
+        loop {
+            let deadline = self
+                .session
+                .as_ref()
+                .filter(|s| s.phase != Phase::Ready)
+                .map(|s| s.deadline);
+            let msg = match deadline {
+                Some(deadline) => {
+                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        Ok(msg) => msg,
+                        Err(RecvTimeoutError::Timeout) => {
+                            self.handshake_timed_out();
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return self.shutdown(),
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(msg) => msg,
+                    Err(_) => return self.shutdown(),
+                },
+            };
+            if let Flow::Stop(report) = self.handle(msg) {
+                return report;
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: WorkerMsg) -> Flow {
+        let current = self.session.as_ref().map(|s| s.generation);
+        match msg {
+            WorkerMsg::Control(ControlCommand::Shutdown) => return Flow::Stop(self.shutdown()),
+            WorkerMsg::Control(ControlCommand::Restart) => {
+                self.stop_session();
+                self.crashes = 0;
+                self.restarts += 1;
+                self.pending.clear();
+                self.start_session();
+            }
+            WorkerMsg::Control(ControlCommand::Send(line)) => self.send_command(line),
+            WorkerMsg::Stdout { generation, line } if Some(generation) == current => {
+                log::debug!("uci << {line}");
+                self.handle_stdout(&line);
+            }
+            WorkerMsg::Stderr { generation, line } if Some(generation) == current => {
+                log::debug!("uci stderr << {line}");
+                if !line.trim().is_empty() {
+                    self.emit(EngineEvent::Stderr(line));
+                }
+            }
+            WorkerMsg::StdoutEof { generation } if Some(generation) == current => {
+                self.handle_crash();
+            }
+            // Output from a previous generation's process.
+            WorkerMsg::Stdout { .. } | WorkerMsg::Stderr { .. } | WorkerMsg::StdoutEof { .. } => {}
+        }
+        Flow::Continue
+    }
+
+    fn send_command(&mut self, line: String) {
+        let line = line.replace(['\r', '\n'], " ");
+        match self.session.as_mut() {
+            Some(session) if session.phase == Phase::Ready => {
+                if let Err(err) = write_line(&mut session.stdin, &line) {
+                    // A broken pipe means the process died; the stdout EOF triggers crash handling.
+                    log::warn!("{err}");
+                }
+            }
+            Some(_) => self.pending.push(line),
+            None => log::warn!("engine not running; dropped `{line}`"),
+        }
+    }
+
+    fn start_session(&mut self) {
+        self.generation += 1;
+        match self.spawn_session() {
+            Ok(session) => self.session = Some(session),
+            Err(err) => {
+                self.session = None;
+                self.emit(EngineEvent::Error(err));
+            }
+        }
+    }
+
+    fn spawn_session(&self) -> Result<Session, EngineError> {
+        let mut args = self.spec.args.clone();
+        if self.show_hidden && !args.iter().any(|a| a == SHOW_HIDDEN_FLAG) {
+            args.push(SHOW_HIDDEN_FLAG.to_owned());
+        }
+        log::debug!(
+            "spawning engine `{}` with args {args:?}",
+            self.spec.program.display()
+        );
+        let mut child = Command::new(&self.spec.program)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|source| EngineError::Spawn {
+                program: self.spec.program.clone(),
+                source,
+            })?;
+
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(mut stdin), Some(stdout), Some(stderr)) = pipes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(EngineError::Pipe("stdio"));
+        };
+
+        let generation = self.generation;
+        let mut readers = Vec::new();
+        readers.extend(spawn_reader(stdout, self.tx.clone(), generation, true));
+        readers.extend(spawn_reader(stderr, self.tx.clone(), generation, false));
+
+        let session_deadline = Instant::now() + self.spec.handshake_timeout;
+        if let Err(err) = write_line(&mut stdin, "uci") {
+            terminate(child, Some(stdin), readers, self.spec.quit_timeout);
+            return Err(err);
+        }
+        Ok(Session {
+            generation,
+            child,
+            stdin,
+            readers,
+            phase: Phase::WaitUciOk,
+            deadline: session_deadline,
+            ready_at: None,
+            name: None,
+            author: None,
+            options: Vec::new(),
+        })
+    }
+
+    /// Stops the current session (if any) without emitting events.
+    fn stop_session(&mut self) -> Option<ShutdownReport> {
+        let session = self.session.take()?;
+        Some(terminate(
+            session.child,
+            Some(session.stdin),
+            session.readers,
+            self.spec.quit_timeout,
+        ))
+    }
+
+    fn shutdown(&mut self) -> ShutdownReport {
+        let report = self.stop_session().unwrap_or(ShutdownReport {
+            clean: true,
+            exit_code: None,
+            elapsed: Duration::ZERO,
+        });
+        self.emit(EngineEvent::Exited(report));
+        report
+    }
+
+    fn handshake_timed_out(&mut self) {
+        let command = match self.session.as_ref().map(|s| s.phase) {
+            Some(Phase::WaitReadyOk) => "isready",
+            _ => "uci",
+        };
+        self.stop_session();
+        self.pending.clear();
+        self.emit(EngineEvent::Error(EngineError::HandshakeTimeout {
+            command,
+            timeout: self.spec.handshake_timeout,
+        }));
+    }
+
+    fn handle_crash(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let was_ready = session.phase == Phase::Ready;
+        if session
+            .ready_at
+            .is_some_and(|t| t.elapsed() >= CRASH_COUNTER_RESET)
+        {
+            self.crashes = 0;
+        }
+        let report = self.stop_session();
+        self.pending.clear();
+        let restarting = was_ready && self.crashes < self.spec.max_auto_restarts;
+        log::warn!(
+            "engine exited unexpectedly (code {:?}); restarting: {restarting}",
+            report.and_then(|r| r.exit_code)
+        );
+        self.emit(EngineEvent::Crashed {
+            exit_code: report.and_then(|r| r.exit_code),
+            restarting,
+        });
+        if restarting {
+            self.crashes += 1;
+            self.restarts += 1;
+            self.start_session();
+        }
+    }
+
+    fn handle_stdout(&mut self, line: &str) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let parsed = parse_line(line);
+        match (session.phase, parsed) {
+            (Phase::WaitUciOk, EngineLine::IdName(name)) => session.name = Some(name),
+            (Phase::WaitUciOk, EngineLine::IdAuthor(author)) => session.author = Some(author),
+            (Phase::WaitUciOk, EngineLine::Option(option)) => session.options.push(option),
+            (Phase::WaitUciOk, EngineLine::UciOk) => self.on_uciok(),
+            (Phase::WaitReadyOk, EngineLine::ReadyOk) => self.on_readyok(),
+            (_, other) => self.emit(EngineEvent::Line(other)),
+        }
+    }
+
+    fn on_uciok(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let lc0 = session.name.as_deref().is_some_and(is_lc0_name);
+        if lc0 && !self.show_hidden {
+            // Relaunch once with `--show-hidden` so `VerboseMoveStats` etc. are available.
+            log::debug!("Lc0 detected from `id name`; relaunching with {SHOW_HIDDEN_FLAG}");
+            self.show_hidden = true;
+            self.stop_session();
+            self.start_session();
+            return;
+        }
+
+        let mut commands = Vec::new();
+        let mut skipped = Vec::new();
+        for (name, value) in &self.spec.options {
+            match session
+                .options
+                .iter()
+                .find(|o| o.name.eq_ignore_ascii_case(name))
+            {
+                Some(option) => commands.push(setoption_command(&option.name, value)),
+                None => {
+                    log::warn!("engine does not advertise option `{name}`; skipped");
+                    skipped.push(name.clone());
+                }
+            }
+        }
+        commands.push("isready".to_owned());
+        for command in &commands {
+            if let Err(err) = write_line(&mut session.stdin, command) {
+                log::warn!("{err}");
+                break;
+            }
+        }
+        session.phase = Phase::WaitReadyOk;
+        session.deadline = Instant::now() + self.spec.handshake_timeout;
+        self.skipped_cache = skipped;
+    }
+
+    fn on_readyok(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        session.phase = Phase::Ready;
+        session.ready_at = Some(Instant::now());
+        let identity = EngineIdentity {
+            pid: session.child.id(),
+            name: session.name.clone(),
+            author: session.author.clone(),
+            kind: detect_engine_kind(
+                session.name.as_deref().unwrap_or_default(),
+                self.spec.kind_override,
+            ),
+            options: session.options.clone(),
+            show_hidden: self.show_hidden,
+            skipped_options: std::mem::take(&mut self.skipped_cache),
+        };
+        for line in std::mem::take(&mut self.pending) {
+            if let Err(err) = write_line(&mut session.stdin, &line) {
+                log::warn!("{err}");
+                break;
+            }
+        }
+        self.emit(EngineEvent::Ready {
+            identity,
+            restarts: self.restarts,
+        });
+    }
+}
+
+fn write_line(stdin: &mut ChildStdin, line: &str) -> Result<(), EngineError> {
+    log::debug!("uci >> {line}");
+    writeln!(stdin, "{line}")
+        .and_then(|()| stdin.flush())
+        .map_err(|source| EngineError::Write {
+            command: line.to_owned(),
+            source,
+        })
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    reader: R,
+    tx: Sender<WorkerMsg>,
+    generation: u64,
+    is_stdout: bool,
+) -> Option<JoinHandle<()>> {
+    let name = if is_stdout {
+        "luft-engine-stdout"
+    } else {
+        "luft-engine-stderr"
+    };
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_owned();
+                    let msg = if is_stdout {
+                        WorkerMsg::Stdout { generation, line }
+                    } else {
+                        WorkerMsg::Stderr { generation, line }
+                    };
+                    if tx.send(msg).is_err() {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    log::debug!("engine pipe read error ({name}): {err}");
+                    break;
+                }
+            }
+        }
+        if is_stdout {
+            let _ = tx.send(WorkerMsg::StdoutEof { generation });
+        }
+    });
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            log::warn!("failed to spawn {name} reader thread: {err}");
+            None
+        }
+    }
+}
+
+/// Sends `stop` + `quit`, closes stdin, waits up to `quit_timeout`, then kills.
+fn terminate(
+    mut child: Child,
+    stdin: Option<ChildStdin>,
+    readers: Vec<JoinHandle<()>>,
+    quit_timeout: Duration,
+) -> ShutdownReport {
+    let start = Instant::now();
+    if let Some(mut stdin) = stdin {
+        // Errors are expected if the process already died.
+        let _ = write_line(&mut stdin, "stop");
+        let _ = write_line(&mut stdin, "quit");
+    }
+    let poll = Duration::from_millis(10);
+    let (clean, exit_code) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (true, status.code()),
+            Ok(None) if start.elapsed() < quit_timeout => thread::sleep(poll),
+            Ok(None) | Err(_) => {
+                log::debug!(
+                    "engine did not exit within {} ms after `quit`; killing",
+                    quit_timeout.as_millis()
+                );
+                let _ = child.kill();
+                break (false, child.wait().ok().and_then(|s| s.code()));
+            }
+        }
+    };
+    // After a kill a grandchild may still hold the pipes open: detach readers instead of joining.
+    if clean {
+        for reader in readers {
+            let _ = reader.join();
+        }
+    }
+    ShutdownReport {
+        clean,
+        exit_code,
+        elapsed: start.elapsed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::Info;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn next_event(rx: &Receiver<EngineEvent>) -> EngineEvent {
+        rx.recv_timeout(WAIT).expect("engine event before timeout")
+    }
+
+    /// Collects events until `done` returns true for one of them (inclusive).
+    fn collect_until(
+        rx: &Receiver<EngineEvent>,
+        done: impl Fn(&EngineEvent) -> bool,
+    ) -> Vec<EngineEvent> {
+        let mut events = Vec::new();
+        loop {
+            let event = next_event(rx);
+            let stop = done(&event);
+            events.push(event);
+            if stop {
+                return events;
+            }
+        }
+    }
+
+    fn is_ready(event: &EngineEvent) -> bool {
+        matches!(event, EngineEvent::Ready { .. })
+    }
+
+    fn ready(event: EngineEvent) -> (EngineIdentity, u32) {
+        match event {
+            EngineEvent::Ready { identity, restarts } => (identity, restarts),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn mock_spec(script: &str) -> EngineSpec {
+        EngineSpec::new("sh", vec!["-c".into(), script.into()])
+    }
+
+    #[cfg(unix)]
+    const MOCK_ENGINE: &str = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                uci)
+                    printf 'id name MockFish 1\nid author Luft Test\n'
+                    printf 'option name Hash type spin default 16 min 1 max 1024\n'
+                    printf 'option name Clear Hash type button\n'
+                    printf 'uciok\n'
+                    ;;
+                isready) printf 'mock banner\n' >&2; printf 'readyok\n' ;;
+                setoption*) printf 'info string got %s\n' "$line" ;;
+                go*) printf 'info depth 1 score cp 25 pv e2e4\nbestmove e2e4\n' ;;
+                crash) exit 3 ;;
+                quit) exit 0 ;;
+            esac
+        done
+    "#;
+
+    #[test]
+    fn formats_setoption_and_detects_lc0_names() {
+        assert_eq!(
+            setoption_command("Hash", "64"),
+            "setoption name Hash value 64"
+        );
+        assert_eq!(
+            setoption_command("Clear Hash", ""),
+            "setoption name Clear Hash"
+        );
+        assert!(is_lc0_name("Lc0 v0.33.0-rc0"));
+        assert!(is_lc0_name("Leela Chess Zero"));
+        assert!(!is_lc0_name("Ceres 1.0"));
+        assert!(!is_lc0_name("Stockfish 19"));
+        assert!(program_looks_like_lc0(Path::new(
+            "/opt/lc0/build/release/lc0"
+        )));
+        assert!(program_looks_like_lc0(Path::new("C:/engines/Lc0-cuda.exe")));
+        assert!(!program_looks_like_lc0(Path::new("/opt/lc0/stockfish")));
+    }
+
+    #[test]
+    fn missing_binary_reports_spawn_error() {
+        let spec = EngineSpec::new("/nonexistent/luft-missing-engine", Vec::new());
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+        assert!(matches!(
+            next_event(&rx),
+            EngineEvent::Error(EngineError::Spawn { .. })
+        ));
+        assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handshake_sends_advertised_options_and_flushes_queued_commands() {
+        let mut spec = mock_spec(MOCK_ENGINE);
+        spec.options = vec![
+            ("hash".into(), "32".into()),
+            ("Clear Hash".into(), String::new()),
+            ("Nonexistent".into(), "1".into()),
+        ];
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+        // Sent before `readyok`: must be queued, then flushed after the handshake.
+        process.send_line("go depth 1").expect("worker alive");
+
+        let events = collect_until(&rx, |e| {
+            matches!(e, EngineEvent::Line(EngineLine::BestMove { .. }))
+        });
+        let ready_index = events.iter().position(is_ready).expect("Ready event");
+        let lines: Vec<&EngineLine> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::Line(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.contains(&&EngineLine::InfoString(
+            "got setoption name Hash value 32".into()
+        )));
+        assert!(lines.contains(&&EngineLine::InfoString(
+            "got setoption name Clear Hash".into()
+        )));
+        assert!(
+            !lines
+                .iter()
+                .any(|l| matches!(l, EngineLine::InfoString(s) if s.contains("Nonexistent")))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| matches!(l, EngineLine::Info(Info { depth: Some(1), .. })))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Stderr(s) if s == "mock banner"))
+        );
+
+        let (identity, restarts) = ready(events.into_iter().nth(ready_index).expect("ready"));
+        assert_eq!(restarts, 0);
+        assert_eq!(identity.name.as_deref(), Some("MockFish 1"));
+        assert_eq!(identity.author.as_deref(), Some("Luft Test"));
+        assert_eq!(identity.kind, EngineKind::AlphaBeta);
+        assert_eq!(identity.options.len(), 2);
+        assert!(identity.option("clear hash").is_some());
+        assert_eq!(identity.skipped_options, vec!["Nonexistent".to_owned()]);
+        assert!(!identity.show_hidden);
+
+        let report = process.shutdown();
+        assert!(report.clean, "{report:?}");
+        assert_eq!(report.exit_code, Some(0));
+        let last = rx.try_iter().last();
+        assert!(matches!(last, Some(EngineEvent::Exited(r)) if r.clean));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crashed_engine_restarts_up_to_limit_then_manual_restart() {
+        let mut spec = mock_spec(MOCK_ENGINE);
+        spec.max_auto_restarts = 1;
+        spec.kind_override = Some(EngineKind::Mcts);
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+
+        let (identity, restarts) = ready(collect_until(&rx, is_ready).pop().expect("ready"));
+        assert_eq!(restarts, 0);
+        assert_eq!(identity.kind, EngineKind::Mcts);
+        let first_pid = identity.pid;
+
+        process.send_line("crash").expect("worker alive");
+        let events = collect_until(&rx, is_ready);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::Crashed {
+                exit_code: Some(3),
+                restarting: true
+            }
+        )));
+        let (identity, restarts) = ready(events.into_iter().last().expect("ready"));
+        assert_eq!(restarts, 1);
+        assert_ne!(identity.pid, first_pid);
+
+        // Second crash exceeds the limit: no automatic restart.
+        process.send_line("crash").expect("worker alive");
+        let events = collect_until(&rx, |e| matches!(e, EngineEvent::Crashed { .. }));
+        assert!(matches!(
+            events.last(),
+            Some(EngineEvent::Crashed {
+                restarting: false,
+                ..
+            })
+        ));
+        process
+            .send_line("go")
+            .expect("worker alive (command dropped)");
+
+        process.restart().expect("worker alive");
+        let (_, restarts) = ready(collect_until(&rx, is_ready).pop().expect("ready"));
+        assert_eq!(restarts, 2);
+        assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lc0_detected_by_name_is_relaunched_with_show_hidden() {
+        let script = r#"
+            if [ "$0" = "--show-hidden" ]; then hidden=1; else hidden=0; fi
+            while IFS= read -r line; do
+                case "$line" in
+                    uci)
+                        printf 'id name Lc0 v0.33 mock\n'
+                        if [ "$hidden" = 1 ]; then
+                            printf 'option name VerboseMoveStats type check default false\n'
+                        fi
+                        printf 'uciok\n'
+                        ;;
+                    isready) printf 'readyok\n' ;;
+                    setoption*) printf 'info string got %s\n' "$line" ;;
+                    quit) exit 0 ;;
+                esac
+            done
+        "#;
+        let mut spec = mock_spec(script);
+        spec.options = vec![("VerboseMoveStats".into(), "true".into())];
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+
+        let events = collect_until(&rx, is_ready);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Crashed { .. } | EngineEvent::Error(_)))
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::Line(EngineLine::InfoString(s))
+                if s == "got setoption name VerboseMoveStats value true"
+        )));
+        let (identity, restarts) = ready(events.into_iter().last().expect("ready"));
+        assert_eq!(restarts, 0);
+        assert!(identity.show_hidden);
+        assert_eq!(identity.kind, EngineKind::Mcts);
+        assert!(identity.option("VerboseMoveStats").is_some());
+        assert!(identity.skipped_options.is_empty());
+        assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hung_engine_is_killed_after_quit_timeout() {
+        let script = r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    uci) printf 'id name Hung\nuciok\n' ;;
+                    isready) printf 'readyok\n' ;;
+                    quit) exec sleep 30 ;;
+                esac
+            done
+        "#;
+        let mut spec = mock_spec(script);
+        spec.quit_timeout = Duration::from_millis(150);
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+        collect_until(&rx, is_ready);
+
+        let report = process.shutdown();
+        assert!(!report.clean, "hung engine must be killed: {report:?}");
+        assert!(report.elapsed >= Duration::from_millis(140));
+        assert!(report.elapsed < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_engine_times_out_during_handshake() {
+        let mut spec = mock_spec("while IFS= read -r line; do :; done");
+        spec.handshake_timeout = Duration::from_millis(200);
+        let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+        match next_event(&rx) {
+            EngineEvent::Error(EngineError::HandshakeTimeout { command, .. }) => {
+                assert_eq!(command, "uci");
+            }
+            other => panic!("expected handshake timeout, got {other:?}"),
+        }
+        process
+            .send_line("go")
+            .expect("worker alive (command dropped)");
+        assert!(process.shutdown().clean);
+    }
+
+    /// Live check against local engines (opt-in via `--ignored`).
+    /// Paths: `LUFT_TEST_STOCKFISH`, `LUFT_TEST_LC0`, `LUFT_TEST_LC0_WEIGHTS`.
+    #[test]
+    #[ignore = "requires local Stockfish and Lc0 binaries + weights"]
+    fn live_stockfish_and_lc0_process_manager() {
+        let stockfish =
+            std::env::var("LUFT_TEST_STOCKFISH").unwrap_or_else(|_| "/usr/bin/stockfish".into());
+        let lc0 = std::env::var("LUFT_TEST_LC0").unwrap_or_else(|_| "lc0".into());
+        let weights = std::env::var("LUFT_TEST_LC0_WEIGHTS").ok();
+
+        let mut sf = EngineSpec::new(stockfish, Vec::new());
+        sf.options = vec![("UCI_ShowWDL".into(), "true".into())];
+        let mut lc0_spec = EngineSpec::new(
+            lc0,
+            weights
+                .map(|w| vec![format!("--weights={w}")])
+                .unwrap_or_default(),
+        );
+        lc0_spec.options = vec![
+            ("VerboseMoveStats".into(), "true".into()),
+            ("UCI_ShowWDL".into(), "true".into()),
+            ("ContemptMode".into(), "white_side_analysis".into()),
+        ];
+
+        for (spec, kind) in [(sf, EngineKind::AlphaBeta), (lc0_spec, EngineKind::Mcts)] {
+            let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
+            let events = collect_until(&rx, |e| is_ready(e) || matches!(e, EngineEvent::Error(_)));
+            let (identity, _) = ready(events.into_iter().last().expect("ready"));
+            assert_eq!(identity.kind, kind);
+            if kind == EngineKind::Mcts {
+                assert!(identity.show_hidden);
+                assert!(identity.option("VerboseMoveStats").is_some());
+            }
+            process
+                .send_line("position startpos moves e2e4")
+                .expect("alive");
+            process.send_line("go nodes 200").expect("alive");
+            let events = collect_until(&rx, |e| {
+                matches!(e, EngineEvent::Line(EngineLine::BestMove { .. }))
+            });
+            eprintln!(
+                "{:?}: {} events, skipped {:?}",
+                identity.name,
+                events.len(),
+                identity.skipped_options
+            );
+            let report = process.shutdown();
+            assert!(report.clean, "{report:?}");
+        }
+    }
+}

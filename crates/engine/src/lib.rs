@@ -3,11 +3,15 @@
 //! This crate intentionally has no UI dependencies.
 
 pub mod parse;
+pub mod process;
 pub mod spike;
 
 pub use parse::{
     EngineLine, Info, UciOption, UciOptionKind, VerboseBound, VerboseMoveStats, VerboseTarget,
     parse_line, parse_verbose_move_stats,
+};
+pub use process::{
+    EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, ShutdownReport,
 };
 
 /// Placeholder verification that `luft-engine` links against `luft-core`.
