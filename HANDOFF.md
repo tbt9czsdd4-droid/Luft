@@ -4,7 +4,7 @@
 - Milestone: **M4 Arrows, eval bar, line preview (3/5)**.
 - Last commit: `M4.3` evaluation bar.
 - Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 160 offline tests, 3 `#[ignore]` live tests).
-- M4.3 manual check (below) is **pending user confirmation**. Machine engine paths are in Claude's memory, not in the repo.
+- M4.3 manual check (below) confirmed by the user with Stockfish (all passed). Machine engine paths are in Claude's memory, not in the repo.
 - Still open from M4.2: Lc0-only checks (arrows filter at N >= 1%; Visits % / Policy labels; no stutter).
 
 ## Done in M4.3
@@ -15,7 +15,7 @@
 - `main.slint`: `EvalBar` struct property; bar width `clamp(content-height * 3.5%, 18px, 30px)` is reserved before sizing the board (board shifts right when the bar is left); White `#f2f2f2`, Black `#403d39`, midpoint tick, 200 ms animation.
 - Tests: `eval_bar` unit tests, state test, headless UI test (score, flip, side menu, `B`, neutral). Headless screenshots looked right.
 
-## M4.3 manual check (ask the user)
+## M4.3 manual check (passed)
 `cargo run -p luft`, press `Space` with Stockfish:
 1. Bar left of the board; White's part at the bottom grows with White's advantage; score shown at the leading side's end.
 2. `F` flips the bar with the board; `B` hides it (board recentres); View -> Evaluation Bar Side -> Right moves it.
