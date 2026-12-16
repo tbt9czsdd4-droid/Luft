@@ -1,0 +1,365 @@
+//! Top-level menu command identifiers and enabled-state projection.
+//!
+//! Keeps Slint's `MenuBar` purely presentational: every menu item emits a stable
+//! command identifier resolved here into the same [`Action`] enum used by keyboard
+//! shortcuts and board/move-list interactions.
+
+use crate::action::Action;
+use crate::keymap::Keymap;
+use crate::state::AppState;
+
+/// Commands exposed in Luft's top-level `MenuBar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuCommand {
+    // File
+    NewGame,
+    // View
+    FlipBoard,
+    // Navigate
+    FirstMove,
+    PrevMove,
+    NextMove,
+    LastMove,
+    PrevVariation,
+    NextVariation,
+    VariationBranchPoint,
+    ReturnToMainLine,
+    // Variations
+    PromoteVariation,
+    PromoteToMainLine,
+    DeleteFromHere,
+}
+
+impl MenuCommand {
+    /// Every top-level menu command in menu order.
+    pub const ALL: [Self; 13] = [
+        Self::NewGame,
+        Self::FlipBoard,
+        Self::FirstMove,
+        Self::PrevMove,
+        Self::NextMove,
+        Self::LastMove,
+        Self::PrevVariation,
+        Self::NextVariation,
+        Self::VariationBranchPoint,
+        Self::ReturnToMainLine,
+        Self::PromoteVariation,
+        Self::PromoteToMainLine,
+        Self::DeleteFromHere,
+    ];
+
+    /// Stable string identifier passed from Slint `MenuItem.activated` callbacks.
+    pub const fn as_id(self) -> &'static str {
+        match self {
+            Self::NewGame => "new-game",
+            Self::FlipBoard => "flip-board",
+            Self::FirstMove => "first-move",
+            Self::PrevMove => "prev-move",
+            Self::NextMove => "next-move",
+            Self::LastMove => "last-move",
+            Self::PrevVariation => "prev-variation",
+            Self::NextVariation => "next-variation",
+            Self::VariationBranchPoint => "variation-branch-point",
+            Self::ReturnToMainLine => "return-to-main-line",
+            Self::PromoteVariation => "promote-variation",
+            Self::PromoteToMainLine => "promote-to-main-line",
+            Self::DeleteFromHere => "delete-from-here",
+        }
+    }
+
+    /// Resolve a Slint menu command identifier back into a [`MenuCommand`].
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "new-game" => Some(Self::NewGame),
+            "flip-board" => Some(Self::FlipBoard),
+            "first-move" => Some(Self::FirstMove),
+            "prev-move" => Some(Self::PrevMove),
+            "next-move" => Some(Self::NextMove),
+            "last-move" => Some(Self::LastMove),
+            "prev-variation" => Some(Self::PrevVariation),
+            "next-variation" => Some(Self::NextVariation),
+            "variation-branch-point" => Some(Self::VariationBranchPoint),
+            "return-to-main-line" => Some(Self::ReturnToMainLine),
+            "promote-variation" => Some(Self::PromoteVariation),
+            "promote-to-main-line" => Some(Self::PromoteToMainLine),
+            "delete-from-here" => Some(Self::DeleteFromHere),
+            _ => None,
+        }
+    }
+
+    /// Convert this menu command into the unified [`Action`] handled by [`AppState::apply`].
+    pub const fn to_action(self) -> Action {
+        match self {
+            Self::NewGame => Action::NewGame,
+            Self::FlipBoard => Action::FlipBoard,
+            Self::FirstMove => Action::FirstMove,
+            Self::PrevMove => Action::PrevMove,
+            Self::NextMove => Action::NextMove,
+            Self::LastMove => Action::LastMove,
+            Self::PrevVariation => Action::PrevVariation,
+            Self::NextVariation => Action::NextVariation,
+            Self::VariationBranchPoint => Action::VariationBranchPoint,
+            Self::ReturnToMainLine => Action::ReturnToMainLine,
+            Self::PromoteVariation => Action::PromoteVariation,
+            Self::PromoteToMainLine => Action::PromoteToMainLine,
+            Self::DeleteFromHere => Action::DeleteFromHere,
+        }
+    }
+
+    /// Human-readable menu item title (without shortcut suffix).
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::NewGame => "New Game",
+            Self::FlipBoard => "Flip Board",
+            Self::FirstMove => "First Move",
+            Self::PrevMove => "Previous Move",
+            Self::NextMove => "Next Move",
+            Self::LastMove => "Last Move",
+            Self::PrevVariation => "Previous Variation",
+            Self::NextVariation => "Next Variation",
+            Self::VariationBranchPoint => "Variation Branch Point",
+            Self::ReturnToMainLine => "Return to Main Line",
+            Self::PromoteVariation => "Promote Variation",
+            Self::PromoteToMainLine => "Promote to Main Line",
+            Self::DeleteFromHere => "Delete From Here",
+        }
+    }
+
+    /// Format the menu title with its active shortcut label from `keymap` (e.g. `"New Game\tCtrl+N"`
+    /// or `"Flip Board (F)"`), falling back to [`Self::title`] if unbound.
+    pub fn shortcut_label(self, keymap: &Keymap, is_macos: bool) -> Option<String> {
+        keymap
+            .chord_for(&self.to_action())
+            .map(|chord| chord.display_label(is_macos))
+    }
+
+    /// Whether this command is currently actionable given `menu_state`.
+    pub const fn is_enabled(self, menu_state: &MenuState) -> bool {
+        match self {
+            Self::NewGame | Self::FlipBoard => true,
+            Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
+            Self::NextMove | Self::LastMove => menu_state.can_go_forward,
+            Self::PrevVariation => menu_state.can_prev_variation,
+            Self::NextVariation => menu_state.can_next_variation,
+            Self::VariationBranchPoint
+            | Self::ReturnToMainLine
+            | Self::PromoteVariation
+            | Self::PromoteToMainLine => menu_state.is_in_variation,
+            Self::DeleteFromHere => menu_state.can_delete_from_here,
+        }
+    }
+}
+
+/// Presentational menu state projected from [`AppState`] for Slint's `MenuBar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuState {
+    pub board_flipped: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub can_prev_variation: bool,
+    pub can_next_variation: bool,
+    pub is_in_variation: bool,
+    pub can_delete_from_here: bool,
+}
+
+/// Project enabled and checked states for the top-level `MenuBar` from `state`.
+pub fn project_menu_state(state: &AppState) -> MenuState {
+    let tree = state.tree();
+    let current = state.current_node_id();
+    let is_at_root = current == tree.root();
+
+    MenuState {
+        board_flipped: state.board_flipped(),
+        can_go_back: !is_at_root,
+        can_go_forward: tree.main_child(current).ok().flatten().is_some(),
+        can_prev_variation: tree.prev_variation(current).ok().flatten().is_some(),
+        can_next_variation: tree.next_variation(current).ok().flatten().is_some(),
+        is_in_variation: tree.variation_entry(current).ok().flatten().is_some(),
+        can_delete_from_here: !is_at_root,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn menu_command_ids_round_trip_and_match_keymap_actions() {
+        let keymap = Keymap::default();
+        let mut seen_ids = HashSet::new();
+        let mut seen_actions = HashSet::new();
+
+        for cmd in MenuCommand::ALL {
+            let id = cmd.as_id();
+            assert!(seen_ids.insert(id), "duplicate menu command id: {id}");
+            assert_eq!(MenuCommand::from_id(id), Some(cmd));
+
+            let action = cmd.to_action();
+            assert!(
+                seen_actions.insert(format!("{action:?}")),
+                "duplicate action mapped by menu: {action:?}"
+            );
+
+            // Every M1.5 menu command has a corresponding default keyboard shortcut.
+            let chord = keymap
+                .chord_for(&action)
+                .unwrap_or_else(|| panic!("expected default shortcut for menu command {cmd:?}"));
+            assert_eq!(keymap.lookup(chord, false), Some(&action));
+            assert_eq!(
+                cmd.shortcut_label(&keymap, false),
+                Some(chord.display_label(false))
+            );
+        }
+
+        assert_eq!(MenuCommand::from_id("nonexistent-command"), None);
+    }
+
+    #[test]
+    fn menu_state_tracks_navigation_variations_and_flip_across_tree() {
+        let mut state = AppState::new();
+
+        // At empty root: only NewGame and FlipBoard are enabled.
+        let root_menu = project_menu_state(&state);
+        assert!(!root_menu.board_flipped);
+        assert!(MenuCommand::NewGame.is_enabled(&root_menu));
+        assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
+        for cmd in [
+            MenuCommand::FirstMove,
+            MenuCommand::PrevMove,
+            MenuCommand::NextMove,
+            MenuCommand::LastMove,
+            MenuCommand::PrevVariation,
+            MenuCommand::NextVariation,
+            MenuCommand::VariationBranchPoint,
+            MenuCommand::ReturnToMainLine,
+            MenuCommand::PromoteVariation,
+            MenuCommand::PromoteToMainLine,
+            MenuCommand::DeleteFromHere,
+        ] {
+            assert!(
+                !cmd.is_enabled(&root_menu),
+                "{cmd:?} must be disabled at empty root"
+            );
+        }
+
+        // Build 1. e4 e5 (1... c5 2. Nf3) (1... e6).
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        let e4 = state.current_node_id();
+        state.apply(Action::PlaySanMove("e5".to_string()));
+        let e5 = state.current_node_id();
+
+        state.apply(Action::SelectNode(e4));
+        state.apply(Action::PlaySanMove("c5".to_string()));
+        let c5 = state.current_node_id();
+        state.apply(Action::PlaySanMove("Nf3".to_string()));
+        let nf3 = state.current_node_id();
+
+        state.apply(Action::SelectNode(e4));
+        state.apply(Action::PlaySanMove("e6".to_string()));
+        let e6 = state.current_node_id();
+
+        // On main-line leaf `1... e5` with sibling variations below it:
+        state.apply(Action::SelectNode(e5));
+        let e5_menu = project_menu_state(&state);
+        assert!(e5_menu.can_go_back);
+        assert!(!e5_menu.can_go_forward);
+        assert!(!e5_menu.can_prev_variation);
+        assert!(e5_menu.can_next_variation);
+        assert!(!e5_menu.is_in_variation);
+        assert!(e5_menu.can_delete_from_here);
+
+        // On middle sibling variation `1... c5` (has both prev and next variation, plus child Nf3):
+        state.apply(Action::SelectNode(c5));
+        let c5_menu = project_menu_state(&state);
+        assert!(c5_menu.can_go_back);
+        assert!(c5_menu.can_go_forward);
+        assert!(c5_menu.can_prev_variation);
+        assert!(c5_menu.can_next_variation);
+        assert!(c5_menu.is_in_variation);
+        assert!(c5_menu.can_delete_from_here);
+
+        // Deeper inside variation (`2. Nf3`): still in variation, no sibling at ply 3.
+        state.apply(Action::SelectNode(nf3));
+        let nf3_menu = project_menu_state(&state);
+        assert!(nf3_menu.can_go_back);
+        assert!(!nf3_menu.can_go_forward);
+        assert!(!nf3_menu.can_prev_variation);
+        assert!(!nf3_menu.can_next_variation);
+        assert!(nf3_menu.is_in_variation);
+        assert!(MenuCommand::PromoteVariation.is_enabled(&nf3_menu));
+        assert!(MenuCommand::PromoteToMainLine.is_enabled(&nf3_menu));
+        assert!(MenuCommand::VariationBranchPoint.is_enabled(&nf3_menu));
+        assert!(MenuCommand::ReturnToMainLine.is_enabled(&nf3_menu));
+
+        // On last sibling variation `1... e6`: can go prev variation, not next.
+        state.apply(Action::SelectNode(e6));
+        let e6_menu = project_menu_state(&state);
+        assert!(e6_menu.can_prev_variation);
+        assert!(!e6_menu.can_next_variation);
+        assert!(e6_menu.is_in_variation);
+
+        // Flipping board reflects in MenuState.
+        state.apply(MenuCommand::FlipBoard.to_action());
+        assert!(project_menu_state(&state).board_flipped);
+    }
+
+    #[test]
+    fn menu_commands_and_keyboard_shortcuts_produce_identical_state_transitions() {
+        let keymap = Keymap::default();
+        let mut via_menu = AppState::new();
+        let mut via_keys = AppState::new();
+
+        // Populate identical games with nested variations.
+        for state in [&mut via_menu, &mut via_keys] {
+            state.apply(Action::PlaySanMove("e4".to_string()));
+            let e4 = state.current_node_id();
+            state.apply(Action::PlaySanMove("e5".to_string()));
+            state.apply(Action::PlaySanMove("Nf3".to_string()));
+            state.apply(Action::SelectNode(e4));
+            state.apply(Action::PlaySanMove("c5".to_string()));
+            let c5 = state.current_node_id();
+            state.apply(Action::PlaySanMove("Nf3".to_string()));
+            state.apply(Action::SelectNode(c5));
+            state.apply(Action::PlaySanMove("Nc3".to_string()));
+            state.apply(Action::SelectNode(e4));
+            state.apply(Action::PlaySanMove("e6".to_string()));
+        }
+
+        let sequence = [
+            MenuCommand::PrevVariation,
+            MenuCommand::NextMove,
+            MenuCommand::NextVariation,
+            MenuCommand::PromoteVariation,
+            MenuCommand::VariationBranchPoint,
+            MenuCommand::NextMove,
+            MenuCommand::NextVariation,
+            MenuCommand::PromoteToMainLine,
+            MenuCommand::ReturnToMainLine,
+            MenuCommand::FlipBoard,
+            MenuCommand::FirstMove,
+            MenuCommand::LastMove,
+            MenuCommand::PrevMove,
+            MenuCommand::DeleteFromHere,
+            MenuCommand::NewGame,
+        ];
+
+        for cmd in sequence {
+            let menu_action = cmd.to_action();
+            let chord = keymap
+                .chord_for(&menu_action)
+                .expect("menu command must exist in default keymap");
+            let key_action = keymap
+                .lookup(chord, false)
+                .expect("chord must resolve to action")
+                .clone();
+            assert_eq!(menu_action, key_action);
+
+            let menu_effects = via_menu.apply(menu_action);
+            let key_effects = via_keys.apply(key_action);
+            assert_eq!(menu_effects, key_effects, "diverged on {cmd:?}");
+            assert_eq!(via_menu, via_keys, "state diverged after {cmd:?}");
+        }
+    }
+}

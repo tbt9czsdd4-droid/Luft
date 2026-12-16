@@ -6,6 +6,7 @@
 pub mod action;
 pub mod board;
 pub mod keymap;
+pub mod menu;
 pub mod movelist;
 pub mod state;
 
@@ -16,6 +17,7 @@ pub use board::{
     project_squares, promotion_role_from_index, square_to_grid,
 };
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
+pub use menu::{MenuCommand, MenuState, project_menu_state};
 pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,

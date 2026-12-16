@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AppState, BoardPointerController, Effect, Key, KeyChord, Keymap, Modifiers,
-    MoveListView, MoveRowKind, PointerMoveUpdate, piece_asset_code, project_move_list,
-    project_promotion_choices, project_squares, promotion_role_from_index,
+    Action, AppState, BoardPointerController, Effect, Key, KeyChord, Keymap, MenuCommand,
+    Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, piece_asset_code, project_menu_state,
+    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
 };
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -201,6 +201,18 @@ impl UiController {
     fn sync_all(&mut self, window: &MainWindow) {
         self.sync_board(window);
         self.sync_move_list(window);
+        self.sync_menu(window);
+    }
+
+    fn sync_menu(&self, window: &MainWindow) {
+        let menu = project_menu_state(&self.state);
+        window.set_menu_board_flipped(menu.board_flipped);
+        window.set_menu_can_go_back(menu.can_go_back);
+        window.set_menu_can_go_forward(menu.can_go_forward);
+        window.set_menu_can_prev_variation(menu.can_prev_variation);
+        window.set_menu_can_next_variation(menu.can_next_variation);
+        window.set_menu_is_in_variation(menu.is_in_variation);
+        window.set_menu_can_delete_from_here(menu.can_delete_from_here);
     }
 
     fn sync_drag_ghost(&self, window: &MainWindow) {
@@ -284,6 +296,9 @@ impl UiController {
         }
         if needs_move_list {
             self.sync_move_list(window);
+        }
+        if needs_board || needs_move_list {
+            self.sync_menu(window);
         }
     }
 
@@ -531,6 +546,19 @@ fn wire_ui_callbacks(
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_menu_action(move |command_id| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            if let Some(cmd) = MenuCommand::from_id(command_id.as_str()) {
+                controller.borrow_mut().dispatch(&win, cmd.to_action());
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_key_pressed_event(move |text, ctrl_mod, meta, alt, shift| {
             let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
                 return false;
@@ -667,5 +695,142 @@ mod tests {
         assert_eq!(slint_text_to_key("\u{000e}", true), Some(Key::char('n')));
         assert_eq!(slint_text_to_key("\u{0012}", false), None);
         assert_eq!(slint_text_to_key("", false), None);
+    }
+
+    struct HeadlessPlatform {
+        window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    }
+
+    impl slint::platform::Platform for HeadlessPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            Ok(Rc::clone(&self.window) as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+
+    #[test]
+    fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
+        use slint::platform::WindowEvent;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        let sw_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        sw_window.set_size(slint::PhysicalSize::new(1020, 700));
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform {
+            window: Rc::clone(&sw_window),
+        }));
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
+        let controller = Rc::new(RefCell::new(UiController::new(pieces)));
+        let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+
+        // Initial menu state at root.
+        assert!(!window.get_menu_board_flipped());
+        assert!(!window.get_menu_can_go_back());
+        assert!(!window.get_menu_can_go_forward());
+        assert!(!window.get_menu_is_in_variation());
+
+        // Pressing 'f' must flip the board EXACTLY ONCE (no double-fire between MenuBar shortcut and FocusScope).
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("f"),
+        });
+        assert!(
+            controller.borrow().state.board_flipped(),
+            "pressing 'f' must flip the board once, not toggle twice"
+        );
+        assert!(window.get_menu_board_flipped());
+
+        // Invoking the menu callback flips it back via the exact same UiController::dispatch path.
+        window.invoke_menu_action(SharedString::from(MenuCommand::FlipBoard.as_id()));
+        assert!(!controller.borrow().state.board_flipped());
+        assert!(!window.get_menu_board_flipped());
+
+        // Play 1. e4 e5 (1... c5 2. Nf3) (1... e6) to exercise Navigate and Variations menu items.
+        {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.dispatch(&window, Action::PlaySanMove("e4".to_string()));
+            let e4 = ctrl.state.current_node_id();
+            ctrl.dispatch(&window, Action::PlaySanMove("e5".to_string()));
+            ctrl.dispatch(&window, Action::SelectNode(e4));
+            ctrl.dispatch(&window, Action::PlaySanMove("c5".to_string()));
+            ctrl.dispatch(&window, Action::PlaySanMove("Nf3".to_string()));
+            ctrl.dispatch(&window, Action::SelectNode(e4));
+            ctrl.dispatch(&window, Action::PlaySanMove("e6".to_string()));
+            // Jump back to 2. Nf3 in the Sicilian variation.
+            ctrl.dispatch(&window, Action::PrevVariation);
+            ctrl.dispatch(&window, Action::NextMove);
+        }
+        assert!(window.get_menu_can_go_back());
+        assert!(!window.get_menu_can_go_forward());
+        assert!(window.get_menu_is_in_variation());
+        assert!(window.get_menu_can_delete_from_here());
+
+        // LeftArrow must step back ONCE (from 2. Nf3 to 1... c5), not twice!
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::LeftArrow),
+        });
+        assert_eq!(
+            controller
+                .borrow()
+                .state
+                .current_node()
+                .incoming()
+                .map(|m| m.san.as_str()),
+            Some("c5"),
+            "LeftArrow must move back exactly one ply, not double-fire"
+        );
+        assert!(window.get_menu_can_go_forward());
+        assert!(window.get_menu_can_prev_variation());
+        assert!(window.get_menu_can_next_variation());
+
+        // DownArrow moves to 1... e6 (last variation); then Ctrl+Up promotes it ONE level (to middle, not main line!).
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::DownArrow),
+        });
+        assert_eq!(
+            controller
+                .borrow()
+                .state
+                .current_node()
+                .incoming()
+                .map(|m| m.san.as_str()),
+            Some("e6")
+        );
+        assert!(window.get_menu_can_prev_variation());
+        assert!(!window.get_menu_can_next_variation());
+
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::UpArrow),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        // If Ctrl+Up double-fired, 1... e6 would have jumped two slots all the way to the main line!
+        assert!(
+            window.get_menu_is_in_variation(),
+            "Ctrl+Up must promote exactly one slot (not double-fire to main line)"
+        );
+        assert!(window.get_menu_can_prev_variation());
+        assert!(window.get_menu_can_next_variation());
+
+        // Promote to Main Line via MenuBar callback.
+        window.invoke_menu_action(SharedString::from(MenuCommand::PromoteToMainLine.as_id()));
+        assert!(!window.get_menu_is_in_variation());
+        assert!(!window.get_menu_can_prev_variation());
+        assert!(window.get_menu_can_next_variation());
+
+        // New Game via MenuBar callback resets tree and menu enabled states.
+        window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));
+        assert_eq!(controller.borrow().state.tree().len(), 1);
+        assert!(!window.get_menu_can_go_back());
+        assert!(!window.get_menu_can_go_forward());
+        assert!(!window.get_menu_can_delete_from_here());
     }
 }

@@ -115,6 +115,15 @@ export component MainWindow inherits Window {
     in property <bool> move-can-go-back: false;
     in property <bool> move-can-go-forward: false;
 
+    // Menu bar state projected from Rust `MenuState`.
+    in-out property <bool> menu-board-flipped: false;
+    in property <bool> menu-can-go-back: false;
+    in property <bool> menu-can-go-forward: false;
+    in property <bool> menu-can-prev-variation: false;
+    in property <bool> menu-can-next-variation: false;
+    in property <bool> menu-is-in-variation: false;
+    in property <bool> menu-can-delete-from-here: false;
+
     // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
     in property <bool> spike-draw-enabled: false;
     in property <string> spike-status: "";
@@ -140,15 +149,16 @@ export component MainWindow inherits Window {
     callback nav-next();
     callback nav-last();
     callback nav-flip();
+    callback menu-action(string);
     callback key-pressed-event(string, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
     property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
     property <length> engine-hud-height: root.spike-engine-enabled ? 46px : 0px;
     property <length> hud-height: draw-hud-height + engine-hud-height;
-    property <length> content-height: Math.max(0px, root.height - hud-height);
-    property <length> panel-width: Math.max(260px, Math.min(340px, root.width * 0.31));
-    property <length> board-area-width: Math.max(0px, root.width - panel-width);
+    property <length> content-height: Math.max(0px, key-handler.height - hud-height);
+    property <length> panel-width: Math.max(260px, Math.min(340px, key-handler.width * 0.31));
+    property <length> board-area-width: Math.max(0px, key-handler.width - panel-width);
     property <length> available-size: Math.max(
         0px,
         Math.min(
@@ -174,6 +184,160 @@ export component MainWindow inherits Window {
 
     init => {
         key-handler.focus();
+    }
+
+    MenuBar {
+        Menu {
+            title: "File";
+
+            MenuItem {
+                title: "New Game";
+                shortcut: @keys(Control + N);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("new-game");
+                }
+            }
+        }
+
+        Menu {
+            title: "View";
+
+            MenuItem {
+                title: "Flip Board";
+                checkable: true;
+                checked <=> root.menu-board-flipped;
+                shortcut: @keys(F);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("flip-board");
+                }
+            }
+        }
+
+        Menu {
+            title: "Navigate";
+
+            MenuItem {
+                title: "First Move";
+                enabled: root.menu-can-go-back;
+                shortcut: @keys(Home);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("first-move");
+                }
+            }
+
+            MenuItem {
+                title: "Previous Move";
+                enabled: root.menu-can-go-back;
+                shortcut: @keys(LeftArrow);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("prev-move");
+                }
+            }
+
+            MenuItem {
+                title: "Next Move";
+                enabled: root.menu-can-go-forward;
+                shortcut: @keys(RightArrow);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("next-move");
+                }
+            }
+
+            MenuItem {
+                title: "Last Move";
+                enabled: root.menu-can-go-forward;
+                shortcut: @keys(End);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("last-move");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Previous Variation";
+                enabled: root.menu-can-prev-variation;
+                shortcut: @keys(UpArrow);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("prev-variation");
+                }
+            }
+
+            MenuItem {
+                title: "Next Variation";
+                enabled: root.menu-can-next-variation;
+                shortcut: @keys(DownArrow);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("next-variation");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Variation Branch Point";
+                enabled: root.menu-is-in-variation;
+                shortcut: @keys(Backspace);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("variation-branch-point");
+                }
+            }
+
+            MenuItem {
+                title: "Return to Main Line";
+                enabled: root.menu-is-in-variation;
+                shortcut: @keys(Control + R);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("return-to-main-line");
+                }
+            }
+        }
+
+        Menu {
+            title: "Variations";
+
+            MenuItem {
+                title: "Promote Variation";
+                enabled: root.menu-is-in-variation;
+                shortcut: @keys(Control + UpArrow);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("promote-variation");
+                }
+            }
+
+            MenuItem {
+                title: "Promote to Main Line";
+                enabled: root.menu-is-in-variation;
+                shortcut: @keys(Control + L);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("promote-to-main-line");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Delete From Here";
+                enabled: root.menu-can-delete-from-here;
+                shortcut: @keys(Control + Backspace);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("delete-from-here");
+                }
+            }
+        }
     }
 
     key-handler := FocusScope {
@@ -742,56 +906,56 @@ export component MainWindow inherits Window {
             y: board-y + root.drag-y * board-size - self.height / 2;
             image-fit: contain;
         }
-    }
 
-    if root.spike-draw-enabled : spike-hud := Rectangle {
-        x: 0px;
-        y: root.height - hud-height;
-        width: root.width;
-        height: draw-hud-height;
-        background: #15171a;
+        if root.spike-draw-enabled : spike-hud := Rectangle {
+            x: 0px;
+            y: parent.height - hud-height;
+            width: parent.width;
+            height: draw-hud-height;
+            background: #15171a;
 
-        Text {
-            x: 12px;
-            width: parent.width - 24px;
-            height: parent.height;
-            vertical-alignment: center;
-            color: #d4d8df;
-            font-size: 12px;
-            overflow: elide;
-            text: root.spike-status;
-        }
-    }
-
-    if root.spike-engine-enabled : spike-engine-hud := Rectangle {
-        x: 0px;
-        y: root.height - engine-hud-height;
-        width: root.width;
-        height: engine-hud-height;
-        background: #111418;
-
-        Text {
-            x: 12px;
-            y: 4px;
-            width: parent.width - 24px;
-            height: 18px;
-            vertical-alignment: center;
-            color: #9ec5fe;
-            font-size: 12px;
-            overflow: elide;
-            text: root.spike-engine-header;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                vertical-alignment: center;
+                color: #d4d8df;
+                font-size: 12px;
+                overflow: elide;
+                text: root.spike-status;
+            }
         }
 
-        Text {
-            x: 12px;
-            y: 24px;
-            width: parent.width - 24px;
-            height: 18px;
-            vertical-alignment: center;
-            color: #d4d8df;
-            font-size: 11px;
-            overflow: elide;
-            text: root.spike-engine-info;
+        if root.spike-engine-enabled : spike-engine-hud := Rectangle {
+            x: 0px;
+            y: parent.height - engine-hud-height;
+            width: parent.width;
+            height: engine-hud-height;
+            background: #111418;
+
+            Text {
+                x: 12px;
+                y: 4px;
+                width: parent.width - 24px;
+                height: 18px;
+                vertical-alignment: center;
+                color: #9ec5fe;
+                font-size: 12px;
+                overflow: elide;
+                text: root.spike-engine-header;
+            }
+
+            Text {
+                x: 12px;
+                y: 24px;
+                width: parent.width - 24px;
+                height: 18px;
+                vertical-alignment: center;
+                color: #d4d8df;
+                font-size: 11px;
+                overflow: elide;
+                text: root.spike-engine-info;
+            }
         }
     }
 }
