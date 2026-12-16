@@ -22,10 +22,12 @@ export struct BoardArrow {
 }
 
 export struct ArrowHeadLabel {
-    // Head centre in board fractions (0..1).
+    // Head base centre in board fractions (0..1).
     x: float,
     y: float,
     text: string,
+    // Pill colour (the arrow's class colour, opaque).
+    fill: color,
 }
 
 // Evaluation bar projected from Rust `eval_bar_view` (already flip-aware).
@@ -848,17 +850,25 @@ export component MainWindow inherits Window {
                 fill: arrow.fill;
             }
 
-            for label in root.engine-arrow-labels : Text {
-                width: square-size * 0.5;
-                height: square-size * 0.3;
+            // Head labels: small pills on the head base, in the arrow's colour.
+            for label in root.engine-arrow-labels : Rectangle {
+                height: Math.max(10px, square-size * 0.17);
+                width: label-text.preferred-width + self.height * 0.6;
                 x: label.x * board-size - self.width / 2;
                 y: label.y * board-size - self.height / 2;
-                text: label.text;
-                font-size: Math.max(7px, square-size * 0.13);
-                font-weight: 700;
-                color: #000000;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                border-radius: self.height / 2;
+                background: label.fill;
+
+                label-text := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: label.text;
+                    font-size: Math.max(7px, square-size * 0.115);
+                    font-weight: 700;
+                    color: #000000;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
 
             // Board pointer capture overlay (omit `moved =>` so right-button drag events flow cleanly).

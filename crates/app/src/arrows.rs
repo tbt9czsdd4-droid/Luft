@@ -6,12 +6,17 @@
 //!   0.10 expected score against the best line. The best line always gets an arrow.
 //! - Colour by expected-score loss vs the best line, from the side to move's point of view:
 //!   best, good (`< 0.02`), bad (`< 0.04`), terrible.
-//! - Only the best-ranked arrow to a square gets the head (circle + label); arrows are returned
-//!   longest (Manhattan) first so long arrows sit underneath, ties with fewer visits first.
+//! - Only the best-ranked arrow to a square owns the head square (label + one-click move);
+//!   arrows are returned longest (Manhattan) first so long arrows sit underneath, ties with
+//!   fewer visits first.
 //! - Castling arrows run king -> king destination; knight arrows are straight.
 //!
-//! [`arrow_layer`] turns the arrows into paint-ordered paths (all shafts, then all heads), head
-//! labels ([`ArrowLabel`]), and the one-click moves of the head squares.
+//! Luft draws them lichess-style rather than Nibbler-style (user choice, M4.5): one
+//! semi-transparent outline per arrow (round tail, shaft, pointed head), slimmer than lichess,
+//! the best arrow widest and the others thinning with their loss.
+//!
+//! [`arrow_layer`] turns the arrows into paint-ordered paths, head labels ([`ArrowLabel`], small
+//! pills at the head base), and the one-click moves of the head squares.
 //!
 //! Luft's played-move arrow (optional) differs from Nibbler: when the move actually played next
 //! is not one of the kept engine arrows it is still drawn, in its own [`ArrowClass::NextMove`]
@@ -30,10 +35,24 @@ use crate::board::square_to_grid;
 /// Side of the square viewbox the arrow geometry is expressed in (100 units per square).
 pub const ARROW_VIEWBOX_SIZE: f32 = 800.0;
 const SQUARE_SIZE: f32 = ARROW_VIEWBOX_SIZE / 8.0;
-/// Shaft width in viewbox units (Nibbler: 8 px on 80 px squares).
-pub const ARROW_SHAFT_WIDTH: f32 = 10.0;
-/// Head circle radius in viewbox units (Nibbler: 12 px on 80 px squares).
-pub const ARROW_HEAD_RADIUS: f32 = 15.0;
+/// Shaft width of the best arrow in viewbox units (10% of a square).
+pub const ARROW_BEST_WIDTH: f32 = 10.0;
+/// Shaft width of other arrows without loss; they thin linearly to [`ARROW_MIN_WIDTH`] at
+/// [`ARROW_WIDTH_LOSS_RANGE`] expected-score loss.
+pub const ARROW_MAX_WIDTH: f32 = 8.0;
+/// Thinnest shaft width in viewbox units.
+pub const ARROW_MIN_WIDTH: f32 = 4.0;
+/// Shaft width of an arrow whose loss is unknown (no score, or not an engine line).
+pub const ARROW_UNKNOWN_LOSS_WIDTH: f32 = 6.0;
+/// Loss at which non-best arrows reach [`ARROW_MIN_WIDTH`] (alpha-beta's hiding threshold).
+pub const ARROW_WIDTH_LOSS_RANGE: f64 = 0.10;
+/// Alpha of every engine arrow fill (70%).
+pub const ARROW_ALPHA: u8 = 179;
+/// Pointed head: length and half base are 3x and 1.8x the shaft width, at least these.
+const HEAD_MIN_LENGTH: f32 = 24.0;
+const HEAD_MIN_HALF_BASE: f32 = 13.0;
+/// Gap between the head tip and the centre of the target square.
+const TIP_GAP: f32 = 2.0;
 
 /// Colour class of an engine arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +70,7 @@ pub enum ArrowClass {
 }
 
 impl ArrowClass {
-    /// Fill colour as `0xRRGGBB` (Nibbler's palette).
+    /// Fill colour as `0xRRGGBB` (Nibbler's palette); drawn at [`ARROW_ALPHA`].
     #[must_use]
     pub const fn rgb(self) -> u32 {
         match self {
@@ -146,8 +165,11 @@ pub struct EngineArrow {
     /// Where the arrow ends (castling: the king's destination).
     pub to: Square,
     pub class: ArrowClass,
-    /// Whether this arrow owns the head on `to` (best-ranked arrow to that square).
+    /// Whether this arrow owns the head square `to` (best-ranked arrow to it): its label is
+    /// drawn and a click there plays it.
     pub has_head: bool,
+    /// Expected-score loss against the best line (side to move); `None` if unknown.
+    pub loss: Option<f64>,
     /// Whether this is the move played next in the game.
     pub is_next_move: bool,
     /// Visit count `N` (MCTS lines only).
@@ -182,10 +204,11 @@ pub fn engine_arrows(
         if is_best {
             best_e = e;
         }
-        let loss = match (best_e, e) {
-            (Some(best), Some(e)) => best - e,
-            _ => 0.0,
+        let known_loss = match (best_e, e) {
+            (Some(best), Some(e)) => Some(best - e),
+            _ => None,
         };
+        let loss = known_loss.unwrap_or(0.0);
         let kept = is_best
             || match analysis.kind {
                 EngineKind::AlphaBeta => loss < options.alpha_beta_max_loss,
@@ -218,6 +241,7 @@ pub fn engine_arrows(
                 line.visits(),
             ));
             if let Some(last) = arrows.last_mut() {
+                last.loss = if is_best { Some(0.0) } else { known_loss };
                 last.is_next_move = is_next_move;
             }
         }
@@ -258,8 +282,27 @@ fn arrow(
         to,
         class,
         has_head: false,
+        loss: None,
         is_next_move: false,
         visits,
+    }
+}
+
+impl EngineArrow {
+    /// Shaft width in viewbox units: the best arrow is widest, others thin with their loss.
+    #[must_use]
+    pub fn width(&self) -> f32 {
+        if self.class == ArrowClass::Best {
+            return ARROW_BEST_WIDTH;
+        }
+        match self.loss {
+            #[allow(clippy::cast_possible_truncation)] // fraction in 0..=1
+            Some(loss) => {
+                let t = (loss / ARROW_WIDTH_LOSS_RANGE).clamp(0.0, 1.0) as f32;
+                ARROW_MAX_WIDTH - (ARROW_MAX_WIDTH - ARROW_MIN_WIDTH) * t
+            }
+            None => ARROW_UNKNOWN_LOSS_WIDTH,
+        }
     }
 }
 
@@ -281,65 +324,68 @@ fn manhattan(a: Square, b: Square) -> u32 {
     (file(a) - file(b)).unsigned_abs() + (rank(a) - rank(b)).unsigned_abs()
 }
 
-/// Slint `Path` commands for one arrow in a [`ARROW_VIEWBOX_SIZE`] square viewbox.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArrowShapes {
-    /// Shaft rectangle from the centre of `from` to the centre of `to` (empty if they match).
-    pub shaft: String,
-    /// Head circle on the centre of `to`, if the arrow owns the head.
-    pub head: Option<String>,
+/// Slint `Path` outline of one arrow in a [`ARROW_VIEWBOX_SIZE`] square viewbox.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrowShape {
+    /// One closed outline (round tail, shaft, pointed head), so a translucent fill stays even.
+    pub path: String,
+    /// Centre of the head base (where shaft and head meet), in viewbox units.
+    pub head_base: (f32, f32),
 }
 
-/// Geometry of `arrow` for the board orientation (`flipped` = Black at the bottom).
+/// Geometry of `arrow` for the board orientation (`flipped` = Black at the bottom); `None` if
+/// it starts and ends on the same square.
 #[must_use]
-pub fn arrow_shapes(arrow: &EngineArrow, flipped: bool) -> ArrowShapes {
+pub fn arrow_shape(arrow: &EngineArrow, flipped: bool) -> Option<ArrowShape> {
     let (x1, y1) = square_centre(arrow.from, flipped);
     let (x2, y2) = square_centre(arrow.to, flipped);
-    let (dx, dy) = (x2 - x1, y2 - y1);
-    let length = dx.hypot(dy);
-    let shaft = if length < 1.0 {
-        String::new()
-    } else {
-        // Perpendicular offset of half the shaft width.
-        let half = ARROW_SHAFT_WIDTH / 2.0;
-        let (px, py) = (-dy / length * half, dx / length * half);
-        format!(
-            "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z",
-            x1 + px,
-            y1 + py,
-            x2 + px,
-            y2 + py,
-            x2 - px,
-            y2 - py,
-            x1 - px,
-            y1 - py
-        )
-    };
-    let head = arrow.has_head.then(|| {
-        let r = ARROW_HEAD_RADIUS;
-        format!(
-            "M {:.1} {y2:.1} A {r:.1} {r:.1} 0 1 0 {:.1} {y2:.1} A {r:.1} {r:.1} 0 1 0 {:.1} {y2:.1} Z",
-            x2 - r,
-            x2 + r,
-            x2 - r
-        )
-    });
-    ArrowShapes { shaft, head }
+    let length = (x2 - x1).hypot(y2 - y1);
+    if length <= TIP_GAP + 1.0 {
+        return None;
+    }
+    let (ux, uy) = ((x2 - x1) / length, (y2 - y1) / length);
+    // Left-hand normal (screen coordinates, y down).
+    let (nx, ny) = (-uy, ux);
+    let width = arrow.width();
+    let half = width / 2.0;
+    let head_length = (3.0 * width)
+        .max(HEAD_MIN_LENGTH)
+        .min((length - TIP_GAP) / 2.0);
+    let half_base = (1.8 * width).max(HEAD_MIN_HALF_BASE);
+    let (tx, ty) = (x2 - ux * TIP_GAP, y2 - uy * TIP_GAP);
+    let (bx, by) = (tx - ux * head_length, ty - uy * head_length);
+    let pt = |x: f32, y: f32| format!("{x:.1} {y:.1}");
+    let path = format!(
+        "M {} L {} L {} L {} L {} L {} A {half:.1} {half:.1} 0 0 0 {} Z",
+        pt(bx + nx * half, by + ny * half),
+        pt(bx + nx * half_base, by + ny * half_base),
+        pt(tx, ty),
+        pt(bx - nx * half_base, by - ny * half_base),
+        pt(bx - nx * half, by - ny * half),
+        pt(x1 - nx * half, y1 - ny * half),
+        pt(x1 + nx * half, y1 + ny * half),
+    );
+    Some(ArrowShape {
+        path,
+        head_base: (bx, by),
+    })
 }
 
-/// A label drawn centred on an arrowhead.
+/// A label pill drawn centred on an arrow's head base.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadLabel {
-    /// Head centre in board fractions (`0..1`, left to right, top to bottom).
+    /// Head base centre in board fractions (`0..1`, left to right, top to bottom).
     pub x: f32,
     pub y: f32,
     pub text: String,
+    /// Class of the labelled arrow (pill colour).
+    pub class: ArrowClass,
 }
 
 /// Everything the engine-arrow layer of the board needs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrowLayer {
-    /// `Path` commands and their class in paint order: every shaft, then every head.
+    /// `Path` commands and their class in paint order (one outline per arrow).
     pub paths: Vec<(String, ArrowClass)>,
     /// Head labels (painted above the paths).
     pub labels: Vec<HeadLabel>,
@@ -361,28 +407,26 @@ pub fn arrow_layer(
     let lines = analysis.ranked_lines();
     let total = analysis.total_visits().filter(|&n| n > 0);
     let mut layer = ArrowLayer::default();
-    let mut heads = Vec::new();
     for arrow in &arrows {
-        let shapes = arrow_shapes(arrow, flipped);
-        if !shapes.shaft.is_empty() {
-            layer.paths.push((shapes.shaft, arrow.class));
-        }
-        if let Some(head) = shapes.head {
-            heads.push((head, arrow.class));
+        let Some(shape) = arrow_shape(arrow, flipped) else {
+            continue;
+        };
+        layer.paths.push((shape.path, arrow.class));
+        if arrow.has_head {
             let line = arrow.rank.and_then(|rank| lines.get(rank).copied());
             let text = label_text(arrow, line, total, label);
             if !text.is_empty() {
-                let (x, y) = square_centre(arrow.to, flipped);
+                let (x, y) = shape.head_base;
                 layer.labels.push(HeadLabel {
                     x: x / ARROW_VIEWBOX_SIZE,
                     y: y / ARROW_VIEWBOX_SIZE,
                     text,
+                    class: arrow.class,
                 });
             }
             layer.head_moves.push((arrow.to, arrow.uci.clone()));
         }
     }
-    layer.paths.extend(heads);
     layer
 }
 
@@ -746,48 +790,85 @@ mod tests {
     }
 
     #[test]
-    fn shapes_follow_board_orientation_and_head_ownership() {
+    fn widths_shrink_with_loss_and_best_is_widest() {
+        let base = 0.55;
+        let lines = vec![
+            line("e2e4", 1, Some(cp_for_white_e(base)), None),
+            line("d2d4", 2, Some(cp_for_white_e(base)), None),
+            line("c2c4", 3, Some(cp_for_white_e(base - 0.05)), None),
+            line("f2f3", 4, Some(cp_for_white_e(base - 0.30)), None),
+            line("b2b3", 5, None, None),
+        ];
         let root = PositionState::initial();
-        let mut e4 = arrow(
+        let options = ArrowOptions {
+            alpha_beta_max_loss: 1.0,
+            next_move: Some(root.parse_uci("g1f3").expect("legal")),
+            ..ArrowOptions::default()
+        };
+        let arrows = engine_arrows(&analysis(EngineKind::AlphaBeta, lines), &root, &options);
+        let width = |uci: &str| {
+            arrows
+                .iter()
+                .find(|a| a.uci == uci)
+                .map(EngineArrow::width)
+                .expect("arrow")
+        };
+        assert!((width("e2e4") - ARROW_BEST_WIDTH).abs() < 1e-6);
+        assert!((width("d2d4") - ARROW_MAX_WIDTH).abs() < 0.05);
+        // Half the loss range: half way between the widths (rounding of `cp` aside).
+        assert!((width("c2c4") - 6.0).abs() < 0.1, "{}", width("c2c4"));
+        assert!((width("f2f3") - ARROW_MIN_WIDTH).abs() < 1e-6);
+        // No score (b3) or no line at all (the played Nf3): middle width.
+        assert!((width("b2b3") - ARROW_UNKNOWN_LOSS_WIDTH).abs() < 1e-6);
+        assert!((width("g1f3") - ARROW_UNKNOWN_LOSS_WIDTH).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shape_is_one_outline_following_board_orientation() {
+        let root = PositionState::initial();
+        let e4 = arrow(
             root.parse_uci("e2e4").expect("legal"),
             "e2e4".to_owned(),
             Some(0),
             ArrowClass::Best,
             None,
         );
-        e4.has_head = true;
 
-        // White at the bottom: e2 centre (450, 650), e4 centre (450, 450).
-        let shapes = arrow_shapes(&e4, false);
+        // White at the bottom: e2 centre (450, 650), e4 centre (450, 450). Width 10: head 30
+        // long and 36 wide, tip 2 short of the centre, round tail around e2's centre.
+        let shape = arrow_shape(&e4, false).expect("shape");
         assert_eq!(
-            shapes.shaft,
-            "M 455.0 650.0 L 455.0 450.0 L 445.0 450.0 L 445.0 650.0 Z"
+            shape.path,
+            "M 455.0 482.0 L 468.0 482.0 L 450.0 452.0 L 432.0 482.0 L 445.0 482.0 \
+             L 445.0 650.0 A 5.0 5.0 0 0 0 455.0 650.0 Z"
         );
-        assert_eq!(
-            shapes.head.as_deref(),
-            Some("M 435.0 450.0 A 15.0 15.0 0 1 0 465.0 450.0 A 15.0 15.0 0 1 0 435.0 450.0 Z")
-        );
+        assert_eq!(shape.head_base, (450.0, 482.0));
 
         // Flipped: e2 centre (350, 150), e4 centre (350, 350).
-        let flipped = arrow_shapes(&e4, true);
-        assert!(
-            flipped.shaft.starts_with("M 345.0 150.0 L 345.0 350.0"),
-            "{}",
-            flipped.shaft
-        );
+        let flipped = arrow_shape(&e4, true).expect("shape");
         assert!(
             flipped
-                .head
-                .as_deref()
-                .is_some_and(|h| h.contains("335.0 350.0"))
+                .path
+                .starts_with("M 345.0 318.0 L 332.0 318.0 L 350.0 348.0"),
+            "{}",
+            flipped.path
         );
 
-        e4.has_head = false;
-        assert_eq!(arrow_shapes(&e4, false).head, None);
+        // Thin arrows keep a visible head.
+        let mut thin = e4.clone();
+        thin.class = ArrowClass::Terrible;
+        thin.loss = Some(1.0);
+        let thin = arrow_shape(&thin, false).expect("shape");
+        assert!(
+            thin.path
+                .contains("L 463.0 476.0 L 450.0 452.0 L 437.0 476.0"),
+            "{}",
+            thin.path
+        );
     }
 
     #[test]
-    fn layer_paints_shafts_then_heads_with_labels_and_head_moves() {
+    fn layer_paints_one_outline_per_arrow_with_labels_and_head_moves() {
         let mut lines = vec![
             line("g1f3", 1, Some(31), Some(600)),
             line("e2e4", 2, Some(-4), Some(300)),
@@ -802,10 +883,14 @@ mod tests {
         let layer = |label| arrow_layer(&node, &root, &ArrowOptions::default(), label, false);
 
         let score = layer(ArrowLabel::Score);
-        // Three shafts (drawn longest first), then three heads.
-        assert_eq!(score.paths.len(), 6);
-        assert!(score.paths[..3].iter().all(|(c, _)| !c.contains(" A ")));
-        assert!(score.paths[3..].iter().all(|(c, _)| c.contains(" A ")));
+        // One translucent outline per arrow, in draw order.
+        assert_eq!(score.paths.len(), 3);
+        assert!(
+            score
+                .paths
+                .iter()
+                .all(|(c, _)| c.matches(" A ").count() == 1)
+        );
         assert_eq!(
             score.head_moves,
             // Draw order: equal lengths put fewer visits (d4) first.
@@ -824,8 +909,24 @@ mod tests {
         };
         // d4 has no score at all: no label.
         assert_eq!(texts(&score), ["+0.3", "0.0"]);
-        // f3 head centre in board fractions.
-        assert_eq!((score.labels[0].x, score.labels[0].y), (0.6875, 0.6875));
+        // Labels sit on the head base, in the arrow's class.
+        let base = arrow_shape(
+            engine_arrows(&node, &root, &ArrowOptions::default())
+                .iter()
+                .find(|a| a.uci == "g1f3")
+                .expect("Nf3"),
+            false,
+        )
+        .expect("shape")
+        .head_base;
+        assert_eq!(
+            (score.labels[0].x, score.labels[0].y, score.labels[0].class),
+            (
+                base.0 / ARROW_VIEWBOX_SIZE,
+                base.1 / ARROW_VIEWBOX_SIZE,
+                ArrowClass::Best
+            )
+        );
 
         assert_eq!(texts(&layer(ArrowLabel::Visits)), ["60", "10", "30"]);
         assert_eq!(texts(&layer(ArrowLabel::Rank)), ["1", "3", "2"]);

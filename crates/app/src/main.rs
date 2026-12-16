@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, ArrowOptions,
+    ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, ArrowOptions,
     BoardPointerController, BoardPreview, ConfigStore, DrainReport, Effect, EngineProfile,
     EngineSession, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
     LineHover, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, arrow_layer,
@@ -572,7 +572,7 @@ impl UiController {
         }
     }
 
-    /// Engine arrows (shafts, heads, labels) of the current node's analysis.
+    /// Engine arrows (outlines and head labels) of the current node's analysis.
     fn sync_engine_arrows(&mut self, window: &MainWindow) {
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
@@ -598,7 +598,7 @@ impl UiController {
             .into_iter()
             .map(|(commands, class)| BoardArrow {
                 commands: SharedString::from(commands),
-                fill: slint::Color::from_argb_encoded(0xff00_0000 | class.rgb()),
+                fill: slint::Color::from_argb_encoded((u32::from(ARROW_ALPHA) << 24) | class.rgb()),
             })
             .collect();
         let labels: Vec<ArrowHeadLabel> = layer
@@ -608,6 +608,7 @@ impl UiController {
                 x: label.x,
                 y: label.y,
                 text: SharedString::from(label.text),
+                fill: slint::Color::from_argb_encoded(0xff00_0000 | label.class.rgb()),
             })
             .collect();
         window.set_engine_arrows(ModelRc::new(VecModel::from(paths)));
@@ -1742,13 +1743,14 @@ mod tests {
             "display options never touch the engine"
         );
 
-        // Arrows: two shafts, then two heads, each head labelled with the White-POV score.
+        // Arrows: one 70%-opaque outline each, labelled with the White-POV score in an opaque
+        // pill of the arrow's colour.
         let arrow_fills = || -> Vec<u32> {
             use slint::Model;
             window
                 .get_engine_arrows()
                 .iter()
-                .map(|a| a.fill.as_argb_encoded() & 0x00ff_ffff)
+                .map(|a| a.fill.as_argb_encoded())
                 .collect()
         };
         let labels = || -> Vec<String> {
@@ -1761,10 +1763,19 @@ mod tests {
         };
         assert_eq!(
             arrow_fills(),
-            [0x66aaaa, 0x66aa66, 0x66aaaa, 0x66aa66],
+            [0xb366_aaaa, 0xb366_aa66],
             "best e4 and good d4"
         );
         assert_eq!(labels(), ["+0.3", "+0.2"]);
+        {
+            use slint::Model;
+            let pills: Vec<u32> = window
+                .get_engine_arrow_labels()
+                .iter()
+                .map(|l| l.fill.as_argb_encoded())
+                .collect();
+            assert_eq!(pills, [0xff66_aaaa, 0xff66_aa66]);
+        }
         // `A` hides arrows and labels; the View menu shows them again.
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("a"),
@@ -1773,7 +1784,7 @@ mod tests {
         assert!(arrow_fills().is_empty() && labels().is_empty());
         window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineArrows.as_id()));
         assert!(window.get_menu_show_engine_arrows());
-        assert_eq!(arrow_fills().len(), 4);
+        assert_eq!(arrow_fills().len(), 2);
         // Label choice from the View menu; the radio items follow it.
         window.invoke_menu_action(SharedString::from(
             MenuCommand::ArrowLabel(ArrowLabel::Rank).as_id(),
@@ -1861,7 +1872,7 @@ mod tests {
         assert!(square(3, 4).has_piece && square(3, 3).has_piece && square(3, 1).is_last_move);
         window.invoke_analysis_line_unhovered(1, 0);
         assert!(!square(3, 4).has_piece && square(3, 6).has_piece && square(4, 1).has_piece);
-        assert_eq!(arrow_fills().len(), 4);
+        assert_eq!(arrow_fills().len(), 2);
         assert!(link.take().is_empty(), "previews never touch the engine");
 
         // Clicking the e4 arrowhead plays 1. e4. Navigating stops the search once; stale output

@@ -26,8 +26,8 @@ pub use analysis::{
     san_line_moves,
 };
 pub use arrows::{
-    ARROW_HEAD_RADIUS, ARROW_SHAFT_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
-    ArrowOptions, ArrowShapes, EngineArrow, HeadLabel, arrow_layer, arrow_shapes, engine_arrows,
+    ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
+    ArrowOptions, ArrowShape, EngineArrow, HeadLabel, arrow_layer, arrow_shape, engine_arrows,
 };
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
