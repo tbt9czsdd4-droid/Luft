@@ -1,0 +1,21 @@
+# UCI transcripts
+
+Raw engine stdout (GUI commands not included), recorded 2026-12-16 for the parser tests in
+`crates/engine/src/parse.rs`. Trailing whitespace is part of the recordings; keep it.
+
+- `stockfish19_multipv.txt`: Stockfish 19, full output. Commands: `uci`,
+  `setoption UCI_ShowWDL true`, `MultiPV 3`, `position startpos moves e2e4` + `go depth 22`
+  (Black to move); `MultiPV 1`, `position fen 6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1` + `go depth 8`
+  (mate in 1); `position fen 3R2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1` + `go depth 5` (checkmated:
+  `score mate 0`, `bestmove (none)`).
+- `stockfish19_lowerbound.txt`: Stockfish 19, last lines of `go movetime 5000` with Black to move
+  in `r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP1B1PPP/R2QKB1R w KQ - 0 8 moves c4d5`
+  (contains a `lowerbound` line).
+- `lc0_v033_verbose.txt`: Lc0 v0.33.0-rc0 (`--show-hidden`, BT4 net, CUDA), trimmed to the
+  handshake plus the last iteration of two searches. Options: `VerboseMoveStats`, `LogLiveStats`,
+  `UCI_ShowWDL` = true, `ScoreType WDL_mu`, `MultiPV 500`, `SmartPruningFactor 0`,
+  `MoveOverheadMs 0`. Searches: `position startpos moves e2e4` + `go nodes 1500` (Black to move),
+  then the mate-in-1 FEN above + `go nodes 200` (`(T)` terminal marker). The `WeightsFile`
+  default path was replaced with `/path/to/nets/`.
+  `VerboseMoveStats` values (WL, Q, V, ...) are from the root side-to-move's point of view,
+  including the `node` line (e.g. Black's `g7g5` shows `WL -0.71551`).

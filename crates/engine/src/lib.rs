@@ -2,7 +2,13 @@
 //!
 //! This crate intentionally has no UI dependencies.
 
+pub mod parse;
 pub mod spike;
+
+pub use parse::{
+    EngineLine, Info, UciOption, UciOptionKind, VerboseBound, VerboseMoveStats, VerboseTarget,
+    parse_line, parse_verbose_move_stats,
+};
 
 /// Placeholder verification that `luft-engine` links against `luft-core`.
 pub fn core_crate_name() -> &'static str {
