@@ -1,30 +1,28 @@
-# Handoff: 2026-12-16, after M1.2
+# Handoff: 2026-12-16, after M1.3
 
 ## State
-- Milestone: M1 Board, game tree, navigation (2/5 tasks done)
-- Last commit: `M1.2` Unified `Action` enum, headless `AppState::apply` returning `Effect`s, and default navigation/board `Keymap` in `crates/app`
-- Build and tests: green (`./scripts/check.sh` passes; 35/35 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: M1 Board, game tree, navigation (3/5 tasks done)
+- Last commit: `M1.3` Interactive Slint chess board (click-click, drag-drop with drag ghost, legal-move indicators, promotion picker, last-move/check highlights, board flip `F`, coordinates)
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass; 41/41 offline tests green, 1 `#[ignore]` live engine test)
 
 ## Done this session
-- Added headless library entry `crates/app/src/lib.rs` exporting `action`, `state`, and `keymap` with zero Slint window dependency.
-- Implemented `crates/app/src/action.rs` (`Action` enum covering game lifecycle, board move input/click-click/promotion, tree navigation, variation edits, per-node annotations/drawings, and board/view toggles).
-- Implemented `crates/app/src/state.rs` (`AppState`, `PendingPromotion`, `Effect`, and `AppState::apply`) with invariant-backed `current_node`, click-click selection with castling-before-reselect (Standard and Chess960), promotion picker state, variation promotion/deletion, annotation edits, dirty tracking, and UI query helpers (`legal_targets_for_selection`, `last_move_squares`, `checked_king_square`).
-- Implemented `crates/app/src/keymap.rs` (`Modifiers`, `Key`, `KeyChord`, `ShortcutScope`, `KeyBinding`, `Keymap`) mapping all M1/core default shortcuts from `ROADMAP.md` with macOS `Cmd` / Linux-Windows `Ctrl` normalization, display labels, and `text_input_focused` suppression for single keys and `Ctrl+Backspace`.
-- Added 8 headless unit tests across `state` and `keymap` exercising keyboard-only nested variation creation/promotion/deletion, navigation, click-click/castling/promotion flows, annotations, view toggles, and keymap scoping without opening a window.
-- Ticked `M1.2` in `ROADMAP.md` and logged M1.2 decisions in `AGENTS.md`.
+- Added headless `crates/app/src/board.rs` (exported from `crates/app/src/lib.rs`): `square_to_grid`/`grid_to_square`/`normalized_to_square`, `project_squares`, `project_promotion_choices` (Queen anchored on landing square, expanding inward in both orientations), `BoardPointerController` (unifying click-click, re-click deselect, drag-drop with 0.015 threshold, snap-back on illegal/off-board drops, castling, and promotion), plus 5 headless unit tests.
+- Updated `crates/app/ui/main.slint` with purely presentational board layers: light/dark squares, last-move/selected/check (`@radial-gradient`)/drag-hover highlights, contrasting rank/file edge coordinates, pieces (origin hidden during drag), legal-move dots & capture rings, user-drawing/engine-arrow `Path` layers, unclipped drag ghost overlay, promotion picker overlay, and root `FocusScope` key forwarding.
+- Updated `crates/app/src/main.rs` to wire `AppState`, `BoardPointerController`, `Keymap`, `slint_text_to_key`, and scalar fast-path drag ghost updates while keeping `--spike-draw` and `--spike-engine` working cleanly.
+- Ticked `M1.3` in `ROADMAP.md` and logged M1.3 decisions in `AGENTS.md`.
 
 ## Next
-- Task: **M1.3** Build interactive Slint board: click-click and drag-drop moves with drag ghost, legal-move dots, promotion picker, last-move and check highlights, board flip (`F`), and rank/file coordinates.
-- First step: Wire `luft::AppState` and `luft::Keymap` into `crates/app/src/main.rs` and `crates/app/ui/main.slint` (keeping the `.slint` layer purely presentational), adding board projection from `AppState` (flipped/unflipped coords, rank/file labels, last-move/check/selection highlights, legal-move dots, drag ghost, promotion picker overlay, and `F` flip shortcut). Remember to include a concrete manual visual check and inspect via `dev-mcp` where possible.
+- Task: **M1.4** Add move list panel with nested variations and click-to-jump navigation, wired to `AppState` and all navigation/variation shortcuts (`Left`, `Right`, `Up`, `Down`, `Home`, `End`, `Backspace`, `Ctrl+R`, `Ctrl+Up`, `Ctrl+L`, `Ctrl+Backspace`).
+- First step: Build a pure-Rust move-list projection in `crates/app` (linearising `GameTree` main line + nested variations into clickable tokens/rows with stable `NodeId`s, move numbers, SAN, NAGs, and active-node highlight), add a side panel in `crates/app/ui/main.slint` (`HorizontalLayout` with responsive board + scrollable move list), and wire `Effect::SyncMoveList` + move-click -> `Action::SelectNode(id)`.
 
 ## Open issues and gotchas
-- Keep temporary M0 spike modules (`spike_draw.rs`, `spike_engine.rs`, `crates/engine/src/spike.rs`) behind their CLI flags until superseded (M1.3 replaces static board rendering for normal launch; keep `--spike-draw` / `--spike-engine` compiling or cleanly isolated).
-- `crates/app` now has both `src/lib.rs` (`luft` lib) and `src/main.rs` (`luft` bin); import `luft::{Action, AppState, Effect, Keymap, ...}` from `main.rs` instead of re-declaring `mod action`/`mod state`/`mod keymap` in `main.rs`.
+- Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
+- M1.3 UI changes await the user's quick visual check (`cargo run -p luft`).
 
 ## Waiting on the user
-- None.
+- Visual verification of M1.3 interactive board (`cargo run -p luft`: click-click, drag-drop ghost, legal dots/capture rings, promotion picker, check/last-move highlights, `F` flip, coordinates).
 
 ## How to run
 - `./scripts/check.sh`
-- `cargo test -p luft --lib`
 - `cargo run -p luft`
+- `cargo run --features dev-mcp -p luft`

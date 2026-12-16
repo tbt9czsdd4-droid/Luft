@@ -1,0 +1,643 @@
+//! Pure-Rust chess board projection, coordinate conversion, promotion picker layout,
+//! and click-click + drag-drop pointer state machine.
+//!
+//! Kept headless inside `luft` lib so all board geometry and pointer transitions
+//! are unit-tested without opening a Slint window.
+
+use luft_core::{Color, File, Piece, Rank, Role, Square};
+
+use crate::action::Action;
+use crate::state::{AppState, Effect, PendingPromotion};
+
+/// Normalized board pointer movement distance (fraction of board width) before a press becomes a drag.
+const DRAG_THRESHOLD_NORM: f32 = 0.015;
+
+/// Canonical promotion piece order (Queen first so it sits directly on the landing square).
+pub const PROMOTION_ROLES: [Role; 4] = [Role::Queen, Role::Knight, Role::Rook, Role::Bishop];
+
+/// Convert a chess [`Square`] to display grid coordinates `(col, row)` in `0..8`.
+///
+/// `col = 0` is the left edge, `row = 0` is the top edge.
+pub fn square_to_grid(square: Square, flipped: bool) -> (u8, u8) {
+    let file = u8::from(square.file());
+    let rank = u8::from(square.rank());
+    if flipped {
+        (7 - file, rank)
+    } else {
+        (file, 7 - rank)
+    }
+}
+
+/// Convert display grid coordinates `(col, row)` in `0..8` to a chess [`Square`].
+pub fn grid_to_square(col: u8, row: u8, flipped: bool) -> Option<Square> {
+    if col >= 8 || row >= 8 {
+        return None;
+    }
+    let file_idx = if flipped { 7 - col } else { col };
+    let rank_idx = if flipped { row } else { 7 - row };
+    let file = File::new(u32::from(file_idx));
+    let rank = Rank::new(u32::from(rank_idx));
+    Some(Square::from_coords(file, rank))
+}
+
+/// Map normalized board pointer coordinates `(nx, ny)` in `[0.0, 1.0)` to a [`Square`].
+pub fn normalized_to_square(nx: f32, ny: f32, flipped: bool) -> Option<Square> {
+    if !(0.0..1.0).contains(&nx) || !(0.0..1.0).contains(&ny) {
+        return None;
+    }
+    let col = (nx * 8.0).floor().clamp(0.0, 7.0) as u8;
+    let row = (ny * 8.0).floor().clamp(0.0, 7.0) as u8;
+    grid_to_square(col, row, flipped)
+}
+
+/// Map a [`Piece`] to its bundled SVG asset code (`"wK"` .. `"bP"`).
+pub const fn piece_asset_code(piece: Piece) -> &'static str {
+    match (piece.color, piece.role) {
+        (Color::White, Role::King) => "wK",
+        (Color::White, Role::Queen) => "wQ",
+        (Color::White, Role::Rook) => "wR",
+        (Color::White, Role::Bishop) => "wB",
+        (Color::White, Role::Knight) => "wN",
+        (Color::White, Role::Pawn) => "wP",
+        (Color::Black, Role::King) => "bK",
+        (Color::Black, Role::Queen) => "bQ",
+        (Color::Black, Role::Rook) => "bR",
+        (Color::Black, Role::Bishop) => "bB",
+        (Color::Black, Role::Knight) => "bN",
+        (Color::Black, Role::Pawn) => "bP",
+    }
+}
+
+/// One projected square ready to render in Slint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SquareView {
+    pub square: Square,
+    pub col: u8,
+    pub row: u8,
+    pub is_light: bool,
+    pub is_last_move: bool,
+    pub is_selected: bool,
+    pub is_check: bool,
+    pub is_legal_target: bool,
+    pub is_drag_target: bool,
+    pub piece: Option<Piece>,
+    pub hide_piece: bool,
+    pub rank_label: Option<char>,
+    pub file_label: Option<char>,
+}
+
+/// One tile in the promotion picker overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromotionChoiceView {
+    pub col: u8,
+    pub row: u8,
+    pub role: Role,
+    pub piece: Piece,
+}
+
+/// Build the 64 display squares in row-major order (`row 0..8`, `col 0..8`) from [`AppState`]
+/// and the current [`BoardPointerController`] drag state.
+pub fn project_squares(state: &AppState, pointer: &BoardPointerController) -> Vec<SquareView> {
+    let flipped = state.board_flipped();
+    let position = state.current_position();
+    let last_move = state.last_move_squares();
+    let selected = state.selected_square();
+    let checked_king = state.checked_king_square();
+    let legal_targets = state.legal_targets_for_selection();
+    let drag_origin = pointer.dragging_from();
+    let drag_hover = pointer.dragging_hover_square(flipped);
+
+    let mut out = Vec::with_capacity(64);
+    for row in 0..8_u8 {
+        for col in 0..8_u8 {
+            let Some(square) = grid_to_square(col, row, flipped) else {
+                continue;
+            };
+            let is_light = (col + row).is_multiple_of(2);
+            let is_last_move = last_move.is_some_and(|(from, to)| square == from || square == to);
+            let is_selected = selected == Some(square);
+            let is_check = checked_king == Some(square);
+            let is_legal_target = legal_targets.contains(&square);
+            let is_drag_target = drag_hover == Some(square) && drag_origin != Some(square);
+            let piece = position.piece_at(square);
+            let hide_piece = drag_origin == Some(square);
+
+            let rank_label = if col == 0 {
+                Some(square.rank().char())
+            } else {
+                None
+            };
+            let file_label = if row == 7 {
+                Some(square.file().char())
+            } else {
+                None
+            };
+
+            out.push(SquareView {
+                square,
+                col,
+                row,
+                is_light,
+                is_last_move,
+                is_selected,
+                is_check,
+                is_legal_target,
+                is_drag_target,
+                piece,
+                hide_piece,
+                rank_label,
+                file_label,
+            });
+        }
+    }
+    out
+}
+
+/// Compute the 4 promotion picker tiles anchored at `pending.to`, expanding inward so Queen
+/// is always placed directly on the landing square and all 4 choices remain inside the board.
+pub fn project_promotion_choices(
+    pending: PendingPromotion,
+    flipped: bool,
+) -> [PromotionChoiceView; 4] {
+    let (col, to_row) = square_to_grid(pending.to, flipped);
+    let step: i8 = if to_row <= 3 { 1 } else { -1 };
+
+    std::array::from_fn(|idx| {
+        let row = (i8::try_from(to_row).unwrap_or(0) + step * (idx as i8)).clamp(0, 7) as u8;
+        let role = PROMOTION_ROLES[idx];
+        PromotionChoiceView {
+            col,
+            row,
+            role,
+            piece: Piece {
+                color: pending.color,
+                role,
+            },
+        }
+    })
+}
+
+/// Convert a promotion tile index (`0..4`) back to a [`Role`].
+pub fn promotion_role_from_index(index: i32) -> Option<Role> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| PROMOTION_ROLES.get(i).copied())
+}
+
+/// Snapshot of an active piece drag ghost for Slint rendering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragGhostView {
+    pub piece: Piece,
+    pub x_norm: f32,
+    pub y_norm: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActivePress {
+    from: Square,
+    piece: Piece,
+    start_x: f32,
+    start_y: f32,
+    current_x: f32,
+    current_y: f32,
+    is_dragging: bool,
+    was_already_selected: bool,
+}
+
+/// Result of a pointer move event so the UI shell knows whether to update only the drag ghost
+/// position (fast scalar path) or also re-sync the 64-square model (when drag starts or hover
+/// square changes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerMoveUpdate {
+    None,
+    GhostOnly,
+    BoardAndGhost,
+}
+
+/// Coordinates click-click and drag-drop left-button interactions on the chess board,
+/// dispatching all chess state mutations through [`AppState::apply`].
+#[derive(Debug, Default, Clone)]
+pub struct BoardPointerController {
+    press: Option<ActivePress>,
+}
+
+impl BoardPointerController {
+    pub const fn new() -> Self {
+        Self { press: None }
+    }
+
+    /// Square whose piece is actively being dragged off the board (should be hidden on its square).
+    pub fn dragging_from(&self) -> Option<Square> {
+        self.press.filter(|p| p.is_dragging).map(|p| p.from)
+    }
+
+    /// Square currently hovered under an active drag, if inside the board.
+    pub fn dragging_hover_square(&self, flipped: bool) -> Option<Square> {
+        let press = self.press.filter(|p| p.is_dragging)?;
+        normalized_to_square(press.current_x, press.current_y, flipped)
+    }
+
+    /// Active drag ghost overlay state, if the pointer has passed the drag threshold.
+    pub fn drag_ghost(&self) -> Option<DragGhostView> {
+        let press = self.press.filter(|p| p.is_dragging)?;
+        Some(DragGhostView {
+            piece: press.piece,
+            x_norm: press.current_x,
+            y_norm: press.current_y,
+        })
+    }
+
+    /// Reset any in-flight drag press (e.g. when a keyboard action changes the position).
+    pub fn reset(&mut self) -> bool {
+        self.press.take().is_some()
+    }
+
+    /// Handle left mouse button press at normalized board coordinates `(nx, ny)`.
+    pub fn on_left_down(&mut self, nx: f32, ny: f32, state: &mut AppState) -> Vec<Effect> {
+        self.press = None;
+        let flipped = state.board_flipped();
+        let Some(square) = normalized_to_square(nx, ny, flipped) else {
+            return state.apply(Action::CancelInteraction);
+        };
+
+        // Clicking the board while a promotion picker is open dismisses it.
+        if state.pending_promotion().is_some() {
+            return state.apply(Action::ClickSquare(square));
+        }
+
+        // If a square is already selected and this square is a legal move (including castling
+        // king-onto-rook or pawn promotion), execute immediately on click-down.
+        if let Some(selected) = state.selected_square() {
+            if selected == square {
+                if let Some(piece) = state.current_position().piece_at(square) {
+                    // Defer deselection to mouse-up so the user can still drag an already-selected piece.
+                    self.press = Some(ActivePress {
+                        from: square,
+                        piece,
+                        start_x: nx,
+                        start_y: ny,
+                        current_x: nx,
+                        current_y: ny,
+                        is_dragging: false,
+                        was_already_selected: true,
+                    });
+                }
+                return Vec::new();
+            }
+
+            let pos = state.current_position();
+            if pos.needs_promotion(selected, square)
+                || pos.resolve_ui_move(selected, square, None).is_ok()
+            {
+                return state.apply(Action::ClickSquare(square));
+            }
+        }
+
+        // Otherwise, if pressing on a side-to-move piece, select it and arm potential drag.
+        let side_to_move = state.current_position().turn();
+        if let Some(piece) = state.current_position().piece_at(square)
+            && piece.color == side_to_move
+        {
+            self.press = Some(ActivePress {
+                from: square,
+                piece,
+                start_x: nx,
+                start_y: ny,
+                current_x: nx,
+                current_y: ny,
+                is_dragging: false,
+                was_already_selected: false,
+            });
+            return state.apply(Action::ClickSquare(square));
+        }
+
+        // Pressing on an empty or opponent square with no legal move clears selection.
+        state.apply(Action::ClickSquare(square))
+    }
+
+    /// Handle pointer movement at normalized board coordinates `(nx, ny)`.
+    pub fn on_pointer_move(&mut self, nx: f32, ny: f32, flipped: bool) -> PointerMoveUpdate {
+        let Some(press) = self.press.as_mut() else {
+            return PointerMoveUpdate::None;
+        };
+
+        let prev_hover = if press.is_dragging {
+            normalized_to_square(press.current_x, press.current_y, flipped)
+        } else {
+            None
+        };
+
+        press.current_x = nx;
+        press.current_y = ny;
+
+        if !press.is_dragging {
+            let moved_dist = (nx - press.start_x).hypot(ny - press.start_y);
+            let left_origin_square = normalized_to_square(nx, ny, flipped) != Some(press.from);
+            if moved_dist >= DRAG_THRESHOLD_NORM || left_origin_square {
+                press.is_dragging = true;
+                return PointerMoveUpdate::BoardAndGhost;
+            }
+            return PointerMoveUpdate::None;
+        }
+
+        let new_hover = normalized_to_square(nx, ny, flipped);
+        if new_hover != prev_hover {
+            PointerMoveUpdate::BoardAndGhost
+        } else {
+            PointerMoveUpdate::GhostOnly
+        }
+    }
+
+    /// Handle left mouse button release at normalized board coordinates `(nx, ny)`.
+    pub fn on_left_up(&mut self, nx: f32, ny: f32, state: &mut AppState) -> Vec<Effect> {
+        let Some(press) = self.press.take() else {
+            return Vec::new();
+        };
+
+        if !press.is_dragging {
+            // Simple click without dragging: toggle off if the piece was already selected before down.
+            if press.was_already_selected {
+                return state.apply(Action::ClickSquare(press.from));
+            }
+            return Vec::new();
+        }
+
+        let flipped = state.board_flipped();
+        let target = normalized_to_square(nx, ny, flipped);
+
+        match target {
+            Some(to) if to == press.from => {
+                // Dropped back onto origin square: keep selected, just snap piece back onto square.
+                vec![Effect::SyncBoard]
+            }
+            Some(to) => {
+                let pos = state.current_position();
+                if pos.needs_promotion(press.from, to)
+                    || pos.resolve_ui_move(press.from, to, None).is_ok()
+                {
+                    state.apply(Action::PlayMove {
+                        from: press.from,
+                        to,
+                        promotion: None,
+                    })
+                } else {
+                    // Dropped onto an illegal square: snap piece back and clear selection.
+                    let mut effects = state.apply(Action::CancelInteraction);
+                    if !effects.contains(&Effect::SyncBoard) {
+                        effects.push(Effect::SyncBoard);
+                    }
+                    effects
+                }
+            }
+            None => {
+                // Released outside the board: cancel drag and clear selection.
+                let mut effects = state.apply(Action::CancelInteraction);
+                if !effects.contains(&Effect::SyncBoard) {
+                    effects.push(Effect::SyncBoard);
+                }
+                effects
+            }
+        }
+    }
+
+    /// Handle pointer cancel (e.g. window lost focus mid-drag).
+    pub fn on_cancel(&mut self) -> bool {
+        self.press.take().is_some_and(|p| p.is_dragging)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use luft_core::CastlingMode;
+
+    use super::*;
+
+    fn square_center_norm(sq: Square, flipped: bool) -> (f32, f32) {
+        let (col, row) = square_to_grid(sq, flipped);
+        ((f32::from(col) + 0.5) / 8.0, (f32::from(row) + 0.5) / 8.0)
+    }
+
+    #[test]
+    fn grid_and_normalized_coordinates_round_trip_both_orientations() {
+        for flipped in [false, true] {
+            for row in 0..8_u8 {
+                for col in 0..8_u8 {
+                    let sq = grid_to_square(col, row, flipped).expect("valid grid coord");
+                    assert_eq!(square_to_grid(sq, flipped), (col, row));
+
+                    let (nx, ny) = square_center_norm(sq, flipped);
+                    assert_eq!(normalized_to_square(nx, ny, flipped), Some(sq));
+                }
+            }
+        }
+
+        // Verify corner anchors and flip symmetry.
+        assert_eq!(square_to_grid(Square::A8, false), (0, 0));
+        assert_eq!(square_to_grid(Square::H1, false), (7, 7));
+        assert_eq!(square_to_grid(Square::A8, true), (7, 7));
+        assert_eq!(square_to_grid(Square::H1, true), (0, 0));
+
+        // Out-of-bounds normalized coordinates return None.
+        assert_eq!(normalized_to_square(-0.01, 0.5, false), None);
+        assert_eq!(normalized_to_square(1.0, 0.5, false), None);
+        assert_eq!(normalized_to_square(0.5, -0.01, true), None);
+        assert_eq!(normalized_to_square(0.5, 1.0, true), None);
+    }
+
+    #[test]
+    fn projection_sets_coordinates_highlights_legal_targets_and_flip() {
+        let mut state = AppState::new();
+        let pointer = BoardPointerController::new();
+
+        // Initial unflipped coordinates: left edge 8..1, bottom edge a..h.
+        let squares = project_squares(&state, &pointer);
+        assert_eq!(squares.len(), 64);
+        assert_eq!(squares[0].square, Square::A8);
+        assert!(squares[0].is_light);
+        assert_eq!(squares[0].rank_label, Some('8'));
+        assert_eq!(squares[0].file_label, None);
+        assert_eq!(squares[56].square, Square::A1);
+        assert!(!squares[56].is_light);
+        assert_eq!(squares[56].rank_label, Some('1'));
+        assert_eq!(squares[56].file_label, Some('a'));
+        assert_eq!(squares[63].square, Square::H1);
+        assert!(squares[63].is_light);
+        assert_eq!(squares[63].file_label, Some('h'));
+
+        // Flip board: top-left becomes h1 (rank 1), bottom-left becomes h8 (rank 8, file h),
+        // bottom-right becomes a8 (file a).
+        state.apply(Action::FlipBoard);
+        let flipped_squares = project_squares(&state, &pointer);
+        assert_eq!(flipped_squares[0].square, Square::H1);
+        assert!(flipped_squares[0].is_light);
+        assert_eq!(flipped_squares[0].rank_label, Some('1'));
+        assert_eq!(flipped_squares[56].square, Square::H8);
+        assert_eq!(flipped_squares[56].rank_label, Some('8'));
+        assert_eq!(flipped_squares[56].file_label, Some('h'));
+        assert_eq!(flipped_squares[63].square, Square::A8);
+        assert_eq!(flipped_squares[63].file_label, Some('a'));
+
+        // Play Fool's Mate to verify last-move and check highlights.
+        state.apply(Action::FlipBoard); // back to White at bottom
+        for san in ["f3", "e5", "g4", "Qh4#"] {
+            state.apply(Action::PlaySanMove(san.to_string()));
+        }
+        let checkmate_squares = project_squares(&state, &pointer);
+        let d8 = checkmate_squares
+            .iter()
+            .find(|s| s.square == Square::D8)
+            .expect("d8");
+        let h4 = checkmate_squares
+            .iter()
+            .find(|s| s.square == Square::H4)
+            .expect("h4");
+        let e1 = checkmate_squares
+            .iter()
+            .find(|s| s.square == Square::E1)
+            .expect("e1");
+        assert!(d8.is_last_move);
+        assert!(h4.is_last_move);
+        assert!(e1.is_check);
+    }
+
+    #[test]
+    fn promotion_picker_places_queen_on_landing_square_and_expands_inward() {
+        // White promotes on a8 (unflipped: row 0 -> expands downward 0, 1, 2, 3).
+        let white_promo = PendingPromotion {
+            from: Square::A7,
+            to: Square::A8,
+            color: Color::White,
+        };
+        let unflipped = project_promotion_choices(white_promo, false);
+        assert_eq!(
+            unflipped.map(|c| (c.col, c.row)),
+            [(0, 0), (0, 1), (0, 2), (0, 3)]
+        );
+        assert_eq!(unflipped.map(|c| c.role), PROMOTION_ROLES);
+
+        // Same promotion while board is flipped (a8 is at col 7, row 7 -> expands upward 7, 6, 5, 4).
+        let flipped = project_promotion_choices(white_promo, true);
+        assert_eq!(
+            flipped.map(|c| (c.col, c.row)),
+            [(7, 7), (7, 6), (7, 5), (7, 4)]
+        );
+        assert_eq!(flipped[0].role, Role::Queen);
+
+        // Black promotes on h1 (unflipped: col 7, row 7 -> expands upward 7, 6, 5, 4).
+        let black_promo = PendingPromotion {
+            from: Square::H2,
+            to: Square::H1,
+            color: Color::Black,
+        };
+        let black_unflipped = project_promotion_choices(black_promo, false);
+        assert_eq!(
+            black_unflipped.map(|c| (c.col, c.row)),
+            [(7, 7), (7, 6), (7, 5), (7, 4)]
+        );
+        assert_eq!(black_unflipped[0].piece.color, Color::Black);
+    }
+
+    #[test]
+    fn pointer_controller_supports_click_click_drag_drop_and_re_click_deselect() {
+        let mut state = AppState::new();
+        let mut pointer = BoardPointerController::new();
+
+        // Click e2 down + up without moving -> e2 stays selected.
+        let (e2x, e2y) = square_center_norm(Square::E2, false);
+        assert_eq!(
+            pointer.on_left_down(e2x, e2y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(state.selected_square(), Some(Square::E2));
+        assert!(pointer.on_left_up(e2x, e2y, &mut state).is_empty());
+        assert_eq!(state.selected_square(), Some(Square::E2));
+
+        // Second click on e2 down + up without dragging -> deselects e2.
+        assert!(pointer.on_left_down(e2x, e2y, &mut state).is_empty());
+        assert_eq!(
+            pointer.on_left_up(e2x, e2y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(state.selected_square(), None);
+
+        // Drag e2 -> e4: crossing threshold activates ghost and hides e2 piece.
+        pointer.on_left_down(e2x, e2y, &mut state);
+        let (e4x, e4y) = square_center_norm(Square::E4, false);
+        assert_eq!(
+            pointer.on_pointer_move(e4x, e4y, false),
+            PointerMoveUpdate::BoardAndGhost
+        );
+        assert_eq!(pointer.dragging_from(), Some(Square::E2));
+        assert_eq!(pointer.dragging_hover_square(false), Some(Square::E4));
+        assert!(pointer.drag_ghost().is_some());
+
+        let squares = project_squares(&state, &pointer);
+        assert!(
+            squares
+                .iter()
+                .find(|s| s.square == Square::E2)
+                .expect("e2")
+                .hide_piece
+        );
+        assert!(
+            squares
+                .iter()
+                .find(|s| s.square == Square::E4)
+                .expect("e4")
+                .is_drag_target
+        );
+
+        let effects = pointer.on_left_up(e4x, e4y, &mut state);
+        assert!(matches!(effects.first(), Some(Effect::PositionChanged(_))));
+        assert_eq!(
+            state.current_node().incoming().map(|m| m.san.as_str()),
+            Some("e4")
+        );
+        assert!(pointer.drag_ghost().is_none());
+
+        // Drag Black pawn e7 to an illegal square e4 -> snaps back and clears selection without error.
+        let (e7x, e7y) = square_center_norm(Square::E7, false);
+        pointer.on_left_down(e7x, e7y, &mut state);
+        pointer.on_pointer_move(e4x, e4y, false);
+        let effects = pointer.on_left_up(e4x, e4y, &mut state);
+        assert_eq!(effects, vec![Effect::SyncBoard]);
+        assert_eq!(state.selected_square(), None);
+        assert_eq!(state.current_node().ply(), 1);
+    }
+
+    #[test]
+    fn drag_drop_promotion_and_flipped_castling_work() {
+        let mut state = AppState::new();
+        let mut pointer = BoardPointerController::new();
+
+        // Load promotion position, flip board, drag a7 -> a8.
+        state.apply(Action::LoadFen {
+            fen: "7k/P7/8/8/8/8/8/7K w - - 0 1".to_string(),
+            castling_mode: CastlingMode::Standard,
+        });
+        state.apply(Action::FlipBoard);
+
+        let (a7x, a7y) = square_center_norm(Square::A7, true);
+        let (a8x, a8y) = square_center_norm(Square::A8, true);
+        pointer.on_left_down(a7x, a7y, &mut state);
+        pointer.on_pointer_move(a8x, a8y, true);
+        let effects = pointer.on_left_up(a8x, a8y, &mut state);
+        assert_eq!(effects, vec![Effect::SyncBoard]);
+        assert_eq!(
+            state.pending_promotion(),
+            Some(PendingPromotion {
+                from: Square::A7,
+                to: Square::A8,
+                color: Color::White,
+            })
+        );
+
+        // Complete promotion via role index 0 (Queen).
+        let role = promotion_role_from_index(0).expect("queen index");
+        state.apply(Action::ChoosePromotion(role));
+        assert_eq!(
+            state.current_node().incoming().map(|m| m.san.as_str()),
+            Some("a8=Q+")
+        );
+    }
+}

@@ -2,13 +2,28 @@ export struct BoardSquare {
     col: int,
     row: int,
     is-light: bool,
+    is-last-move: bool,
+    is-selected: bool,
+    is-check: bool,
+    is-legal-target: bool,
+    is-drag-target: bool,
     has-piece: bool,
+    hide-piece: bool,
     piece: image,
+    rank-label: string,
+    file-label: string,
 }
 
 export struct BoardArrow {
     commands: string,
     fill: color,
+}
+
+export struct PromotionChoice {
+    col: int,
+    row: int,
+    role-index: int,
+    piece: image,
 }
 
 export component MainWindow inherits Window {
@@ -19,11 +34,22 @@ export component MainWindow inherits Window {
     min-height: 360px;
     background: #1f2226;
 
+    // Board state projected from Rust `AppState`.
     in property <[BoardSquare]> squares;
     in property <[BoardArrow]> user-drawings;
     in property <[BoardArrow]> engine-arrows;
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
+
+    // Drag ghost overlay (updated directly as scalars for smooth dragging).
+    in property <bool> drag-active: false;
+    in property <float> drag-x: 0.0;
+    in property <float> drag-y: 0.0;
+    in property <image> drag-piece;
+
+    // Promotion picker overlay.
+    in property <bool> promotion-active: false;
+    in property <[PromotionChoice]> promotion-choices;
 
     // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
     in property <bool> spike-draw-enabled: false;
@@ -34,11 +60,17 @@ export component MainWindow inherits Window {
     in property <string> spike-engine-header: "";
     in property <string> spike-engine-info: "";
 
+    // Pointer & keyboard callbacks into Rust.
+    callback board-left-down(float, float);
+    callback board-left-up(float, float);
+    callback board-left-cancel();
     callback board-right-down(float, float);
     callback board-right-up(float, float);
     callback board-right-cancel();
-    callback board-left-down(float, float);
     callback board-pointer-move(float, float);
+    callback promotion-chosen(int);
+    callback promotion-cancelled();
+    callback key-pressed-event(string, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
     property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
@@ -53,84 +85,245 @@ export component MainWindow inherits Window {
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     property <length> board-size: square-size * 8;
+    property <length> board-x: (root.width - board-size) / 2;
+    property <length> board-y: (root.height - hud-height - board-size) / 2;
+    property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
-    board := Rectangle {
-        width: board-size;
-        height: board-size;
-        x: (root.width - self.width) / 2;
-        y: (root.height - hud-height - self.height) / 2;
-        clip: true;
+    init => {
+        key-handler.focus();
+    }
 
-        // Layer 1 & 2: Squares and pieces.
-        for sq in root.squares : Rectangle {
-            x: sq.col * square-size;
-            y: sq.row * square-size;
-            width: square-size;
-            height: square-size;
-            background: sq.is-light ? root.light-square-color : root.dark-square-color;
+    key-handler := FocusScope {
+        width: 100%;
+        height: 100%;
 
-            if sq.has-piece : Image {
-                source: sq.piece;
-                width: parent.width;
-                height: parent.height;
-                image-fit: contain;
+        key-pressed(event) => {
+            if (root.key-pressed-event(
+                event.text,
+                event.modifiers.control,
+                event.modifiers.meta,
+                event.modifiers.alt,
+                event.modifiers.shift
+            )) {
+                accept
+            } else {
+                reject
             }
         }
 
-        // Layer 3: User drawings (beneath engine arrows).
-        for drawing in root.user-drawings : Path {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-            viewbox-x: 0;
-            viewbox-y: 0;
-            viewbox-width: 800;
-            viewbox-height: 800;
-            commands: drawing.commands;
-            fill: drawing.fill;
-        }
+        board := Rectangle {
+            width: board-size;
+            height: board-size;
+            x: board-x;
+            y: board-y;
+            clip: true;
 
-        // Layer 4: Engine arrows.
-        for arrow in root.engine-arrows : Path {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-            viewbox-x: 0;
-            viewbox-y: 0;
-            viewbox-width: 800;
-            viewbox-height: 800;
-            commands: arrow.commands;
-            fill: arrow.fill;
-        }
+            // Layers 1, 2, 3: Squares, highlights (last move, selection, check, drag hover),
+            // coordinates, pieces, and legal-move indicators.
+            for sq in root.squares : Rectangle {
+                x: sq.col * square-size;
+                y: sq.row * square-size;
+                width: square-size;
+                height: square-size;
+                background: sq.is-light ? root.light-square-color : root.dark-square-color;
 
-        // Temporary M0.3 input capture overlay.
-        if root.spike-draw-enabled : board-input := TouchArea {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
+                // Last-move highlight.
+                if sq.is-last-move : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: #9bc70068;
+                }
 
-            pointer-event(event) => {
-                if (board-size > 0px) {
-                    if (event.kind == PointerEventKind.down) {
-                        if (event.button == PointerEventButton.right) {
-                            root.board-right-down(self.mouse-x / board-size, self.mouse-y / board-size);
-                        } else if (event.button == PointerEventButton.left) {
-                            root.board-left-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                // Selected-square highlight.
+                if sq.is-selected : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: #14551e75;
+                }
+
+                // Checked-king highlight.
+                if sq.is-check : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: @radial-gradient(circle, #ff2020dd 0%, #d41414aa 55%, #b8000033 100%);
+                }
+
+                // Subtle frame around square currently hovered during drag.
+                if sq.is-drag-target : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    border-width: Math.max(2px, square-size * 0.045);
+                    border-color: #ffffff88;
+                }
+
+                // Rank coordinate (top-left of leftmost file).
+                if sq.rank-label != "" : Text {
+                    x: Math.max(2px, square-size * 0.05);
+                    y: Math.max(1px, square-size * 0.03);
+                    text: sq.rank-label;
+                    font-size: coord-font-size;
+                    font-weight: 700;
+                    color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                }
+
+                // File coordinate (bottom-right of bottom rank).
+                if sq.file-label != "" : Text {
+                    x: parent.width - self.width - Math.max(3px, square-size * 0.06);
+                    y: parent.height - self.height - Math.max(1px, square-size * 0.03);
+                    text: sq.file-label;
+                    font-size: coord-font-size;
+                    font-weight: 700;
+                    color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                }
+
+                // Chess piece SVG (hidden on origin square while dragging).
+                if sq.has-piece && !sq.hide-piece : Image {
+                    source: sq.piece;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: contain;
+                }
+
+                // Legal-move dot on empty square.
+                if sq.is-legal-target && !sq.has-piece : Rectangle {
+                    width: square-size * 0.30;
+                    height: square-size * 0.30;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    background: #14551e66;
+                }
+
+                // Legal capture ring on occupied square.
+                if sq.is-legal-target && sq.has-piece : Rectangle {
+                    width: square-size * 0.92;
+                    height: square-size * 0.92;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    border-width: Math.max(3px, square-size * 0.085);
+                    border-color: #14551e75;
+                }
+            }
+
+            // Layer 4: User drawings (beneath engine arrows).
+            for drawing in root.user-drawings : Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 800;
+                viewbox-height: 800;
+                commands: drawing.commands;
+                fill: drawing.fill;
+            }
+
+            // Layer 5: Engine arrows.
+            for arrow in root.engine-arrows : Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 800;
+                viewbox-height: 800;
+                commands: arrow.commands;
+                fill: arrow.fill;
+            }
+
+            // Board pointer capture overlay (omit `moved =>` so right-button drag events flow cleanly).
+            board-input := TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+
+                pointer-event(event) => {
+                    if (board-size > 0px) {
+                        if (event.kind == PointerEventKind.down) {
+                            key-handler.focus();
+                            if (event.button == PointerEventButton.right) {
+                                root.board-right-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                            } else if (event.button == PointerEventButton.left) {
+                                root.board-left-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                            }
+                        } else if (event.kind == PointerEventKind.up) {
+                            if (event.button == PointerEventButton.right) {
+                                root.board-right-up(self.mouse-x / board-size, self.mouse-y / board-size);
+                            } else if (event.button == PointerEventButton.left) {
+                                root.board-left-up(self.mouse-x / board-size, self.mouse-y / board-size);
+                            }
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            root.board-right-cancel();
+                            root.board-left-cancel();
+                        } else if (event.kind == PointerEventKind.move) {
+                            root.board-pointer-move(self.mouse-x / board-size, self.mouse-y / board-size);
                         }
-                    } else if (event.kind == PointerEventKind.up) {
-                        if (event.button == PointerEventButton.right) {
-                            root.board-right-up(self.mouse-x / board-size, self.mouse-y / board-size);
-                        }
-                    } else if (event.kind == PointerEventKind.cancel) {
-                        root.board-right-cancel();
-                    } else if (event.kind == PointerEventKind.move) {
-                        root.board-pointer-move(self.mouse-x / board-size, self.mouse-y / board-size);
                     }
                 }
             }
+
+            // Promotion picker overlay (topmost inside board).
+            if root.promotion-active : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                background: #00000070;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => {
+                        key-handler.focus();
+                        root.promotion-cancelled();
+                    }
+                }
+
+                for choice in root.promotion-choices : Rectangle {
+                    x: choice.col * square-size;
+                    y: choice.row * square-size;
+                    width: square-size;
+                    height: square-size;
+                    background: choice-touch.has-hover ? #e2e8f0 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #475569;
+                    drop-shadow-blur: 10px;
+                    drop-shadow-color: #00000080;
+
+                    Image {
+                        source: choice.piece;
+                        width: parent.width * 0.92;
+                        height: parent.height * 0.92;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+
+                    choice-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            key-handler.focus();
+                            root.promotion-chosen(choice.role-index);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Layer 6: Drag ghost (positioned relative to board so it isn't clipped at edges).
+        if root.drag-active : Image {
+            source: root.drag-piece;
+            width: square-size * 1.06;
+            height: square-size * 1.06;
+            x: board-x + root.drag-x * board-size - self.width / 2;
+            y: board-y + root.drag-y * board-size - self.height / 2;
+            image-fit: contain;
         }
     }
 

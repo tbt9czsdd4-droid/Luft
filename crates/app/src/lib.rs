@@ -4,9 +4,15 @@
 //! navigation command, and keymap lookup is testable without opening a window.
 
 pub mod action;
+pub mod board;
 pub mod keymap;
 pub mod state;
 
 pub use action::Action;
+pub use board::{
+    BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
+    SquareView, grid_to_square, normalized_to_square, piece_asset_code, project_promotion_choices,
+    project_squares, promotion_role_from_index, square_to_grid,
+};
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
 pub use state::{AppState, Effect, PendingPromotion};
