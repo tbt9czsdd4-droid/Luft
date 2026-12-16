@@ -12,10 +12,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use luft::{
     Action, AnalysisCache, AppState, ArrowLabel, ArrowOptions, BoardPointerController, ConfigStore,
-    DrainReport, Effect, EngineProfile, EngineSession, FileIoEvent, FileIoRequest, FileIoWorker,
-    Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate,
-    arrow_layer, format_progress, piece_asset_code, project_analysis_rows, project_menu_state,
-    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
+    DrainReport, Effect, EngineProfile, EngineSession, EvalBarSide, FileIoEvent, FileIoRequest,
+    FileIoWorker, Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind,
+    PointerMoveUpdate, arrow_layer, eval_bar_view, format_progress, piece_asset_code,
+    project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
+    project_squares, promotion_role_from_index,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -31,7 +32,7 @@ mod ui {
 }
 
 use ui::{
-    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, GamePickerItem,
+    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, EvalBar, GamePickerItem,
     MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice,
 };
 
@@ -398,6 +399,16 @@ impl UiController {
             })
             .collect();
         window.set_arrow_label_choices(ModelRc::new(VecModel::from(choices)));
+        window.set_menu_show_eval_bar(menu.show_eval_bar);
+        let sides: Vec<MenuChoice> = EvalBarSide::ALL
+            .into_iter()
+            .map(|side| MenuChoice {
+                id: SharedString::from(MenuCommand::EvalBarSide(side).as_id()),
+                title: SharedString::from(side.title()),
+                active: side == menu.eval_bar_side,
+            })
+            .collect();
+        window.set_eval_bar_side_choices(ModelRc::new(VecModel::from(sides)));
     }
 
     fn sync_engine_menu(&self, window: &MainWindow) {
@@ -494,6 +505,22 @@ impl UiController {
         self.head_moves = layer.head_moves;
     }
 
+    /// Evaluation bar of the current node's analysis (neutral without one).
+    fn sync_eval_bar(&self, window: &MainWindow) {
+        let view = eval_bar_view(
+            self.analysis.get(self.state.current_node_id()),
+            self.state.board_flipped(),
+        );
+        window.set_eval_bar(EvalBar {
+            visible: self.state.show_eval_bar(),
+            left: self.state.eval_bar_side() == EvalBarSide::Left,
+            bottom_share: view.bottom_share,
+            bottom_is_white: view.bottom_is_white,
+            text: SharedString::from(view.text),
+            text_at_bottom: view.text_at_bottom,
+        });
+    }
+
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
     fn sync_engine(&mut self, window: &MainWindow) {
         if self.state.analysis_enabled() && self.engine.is_none() {
@@ -510,6 +537,7 @@ impl UiController {
         }
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
+        self.sync_eval_bar(window);
     }
 
     fn start_engine(&mut self, window: &MainWindow) {
@@ -580,6 +608,7 @@ impl UiController {
         }
         if report.analysis_changed || self.engine.is_none() {
             self.sync_engine_arrows(window);
+            self.sync_eval_bar(window);
         }
     }
 
@@ -648,6 +677,7 @@ impl UiController {
         window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
         self.sync_drag_ghost(window);
         self.sync_engine_arrows(window);
+        self.sync_eval_bar(window);
 
         if let Some(pending) = self.state.pending_promotion() {
             let choices: Vec<PromotionChoice> =
@@ -1583,6 +1613,44 @@ mod tests {
             MenuCommand::ArrowLabel(ArrowLabel::Score).as_id(),
         ));
 
+        // Eval bar: best line's White `E`, score at White's (bottom) end; flip, side, and `B`.
+        let bar = || window.get_eval_bar();
+        let e25 = luft_core::cp_to_expected_score(25);
+        assert!(bar().visible && bar().left && bar().bottom_is_white);
+        assert!((f64::from(bar().bottom_share) - e25).abs() < 1e-4);
+        assert_eq!(bar().text.as_str(), "+0.3");
+        assert!(bar().text_at_bottom);
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("f"),
+        });
+        assert!(!bar().bottom_is_white && !bar().text_at_bottom);
+        assert!((f64::from(bar().bottom_share) - (1.0 - e25)).abs() < 1e-4);
+        window.invoke_menu_action(SharedString::from(MenuCommand::FlipBoard.as_id()));
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::EvalBarSide(EvalBarSide::Right).as_id(),
+        ));
+        assert!(bar().visible && !bar().left);
+        {
+            use slint::Model;
+            let active: Vec<_> = window
+                .get_eval_bar_side_choices()
+                .iter()
+                .filter(|c| c.active)
+                .map(|c| c.title.to_string())
+                .collect();
+            assert_eq!(active, ["Right"]);
+        }
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("b"),
+        });
+        assert!(!bar().visible && !window.get_menu_show_eval_bar());
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowEvalBar.as_id()));
+        assert!(bar().visible && window.get_menu_show_eval_bar());
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::EvalBarSide(EvalBarSide::Left).as_id(),
+        ));
+        assert!(link.take().is_empty(), "bar options never touch the engine");
+
         // Clicking the e4 arrowhead plays 1. e4. Navigating stops the search once; stale output
         // is dropped; then the new node is searched.
         let e4 = (4.5 / 8.0, 4.5 / 8.0);
@@ -1600,12 +1668,15 @@ mod tests {
         assert_eq!(link.take(), ["stop"]);
         assert!(arrow_fills().is_empty(), "no analysis for the new node yet");
         assert!(rows().is_empty());
+        assert_eq!(bar().text.as_str(), "", "neutral bar without analysis");
+        assert!((bar().bottom_share - 0.5).abs() < 1e-6);
         send(line("info depth 13 score cp 99 pv d2d4"));
         send(line("bestmove e2e4"));
         assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
         send(line("info depth 9 score cp -20 pv e7e5 g1f3"));
         // Black to move: -0.20 for Black is +0.20 for White.
         assert_eq!(rows(), ["+0.20|9|1... e5 2. Nf3"]);
+        assert_eq!(bar().text.as_str(), "+0.2");
 
         // Space stops analysis; the cached line stays visible.
         press_space();

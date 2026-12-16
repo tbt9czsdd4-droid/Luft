@@ -28,6 +28,17 @@ export struct ArrowHeadLabel {
     text: string,
 }
 
+// Evaluation bar projected from Rust `eval_bar_view` (already flip-aware).
+export struct EvalBar {
+    visible: bool,
+    left: bool,
+    // Share of the bar height filled from the bottom (0..1).
+    bottom-share: float,
+    bottom-is-white: bool,
+    text: string,
+    text-at-bottom: bool,
+}
+
 export struct PromotionChoice {
     col: int,
     row: int,
@@ -133,6 +144,7 @@ export component MainWindow inherits Window {
     // Engine arrows in paint order (all shafts, then all heads) and their head labels.
     in property <[BoardArrow]> engine-arrows;
     in property <[ArrowHeadLabel]> engine-arrow-labels;
+    in property <EvalBar> eval-bar: { visible: true, left: true, bottom-share: 0.5, bottom-is-white: true };
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
 
@@ -171,6 +183,8 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-show-engine-arrows: true;
     in-out property <bool> menu-show-next-move-arrow: false;
     in property <[MenuChoice]> arrow-label-choices;
+    in-out property <bool> menu-show-eval-bar: true;
+    in property <[MenuChoice]> eval-bar-side-choices;
 
     // Analysis panel: engine status (name · state · progress) and ranked lines of the current node.
     in property <bool> engine-visible: false;
@@ -226,16 +240,20 @@ export component MainWindow inherits Window {
     property <length> content-height: Math.max(0px, key-handler.height - hud-height);
     property <length> panel-width: Math.max(260px, Math.min(340px, key-handler.width * 0.31));
     property <length> board-area-width: Math.max(0px, key-handler.width - panel-width);
+    // Evaluation bar beside the board; its width depends only on the window height.
+    property <length> eval-bar-width: Math.round(Math.max(18px, Math.min(30px, content-height * 0.035)) / 1px) * 1px;
+    property <length> eval-bar-gap: 6px;
+    property <length> eval-bar-space: root.eval-bar.visible ? eval-bar-width + eval-bar-gap : 0px;
     property <length> available-size: Math.max(
         0px,
         Math.min(
-            board-area-width - 2 * board-padding,
+            board-area-width - 2 * board-padding - eval-bar-space,
             content-height - 2 * board-padding
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     property <length> board-size: square-size * 8;
-    property <length> board-x: (board-area-width - board-size) / 2;
+    property <length> board-x: (board-area-width - board-size - eval-bar-space) / 2 + (root.eval-bar.left ? eval-bar-space : 0px);
     property <length> board-y: (content-height - board-size) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
@@ -388,6 +406,35 @@ export component MainWindow inherits Window {
                 title: "Arrow Labels";
 
                 for choice in root.arrow-label-choices : MenuItem {
+                    title: choice.title;
+                    enabled: !root.game-picker-open;
+                    checkable: true;
+                    checked: choice.active;
+                    activated => {
+                        key-handler.focus();
+                        root.menu-action(choice.id);
+                    }
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Evaluation Bar";
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked <=> root.menu-show-eval-bar;
+                shortcut: @keys(B);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-eval-bar");
+                }
+            }
+
+            Menu {
+                title: "Evaluation Bar Side";
+
+                for choice in root.eval-bar-side-choices : MenuItem {
                     title: choice.title;
                     enabled: !root.game-picker-open;
                     checkable: true;
@@ -587,6 +634,50 @@ export component MainWindow inherits Window {
                 accept
             } else {
                 reject
+            }
+        }
+
+        // Evaluation bar: White's share of `E`, flip-aware; score at the leading side's end.
+        if root.eval-bar.visible : Rectangle {
+            property <color> white-color: #f2f2f2;
+            property <color> black-color: #403d39;
+            property <length> text-inset: Math.max(2px, eval-bar-width * 0.15);
+            x: root.eval-bar.left ? board-x - eval-bar-gap - eval-bar-width : board-x + board-size + eval-bar-gap;
+            y: board-y;
+            width: eval-bar-width;
+            height: board-size;
+            clip: true;
+            background: root.eval-bar.bottom-is-white ? black-color : white-color;
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                height: parent.height * Math.max(0, Math.min(1, root.eval-bar.bottom-share));
+                background: root.eval-bar.bottom-is-white ? white-color : black-color;
+                animate height { duration: 200ms; easing: ease-out; }
+            }
+
+            // Midpoint tick.
+            Rectangle {
+                x: 0px;
+                y: parent.height / 2 - 1px;
+                width: parent.width;
+                height: 2px;
+                background: #80808099;
+            }
+
+            Text {
+                x: 0px;
+                y: root.eval-bar.text-at-bottom ? parent.height - self.height - text-inset : text-inset;
+                width: parent.width;
+                text: root.eval-bar.text;
+                font-size: Math.max(8px, Math.round(eval-bar-width * 0.40 / 1px) * 1px);
+                font-weight: 700;
+                horizontal-alignment: center;
+                overflow: clip;
+                // Dark text on White's segment, light text on Black's.
+                color: root.eval-bar.text-at-bottom == root.eval-bar.bottom-is-white ? #303030 : #e8e8e8;
             }
         }
 

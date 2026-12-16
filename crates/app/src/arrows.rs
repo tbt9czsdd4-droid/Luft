@@ -416,7 +416,7 @@ fn label_text(
 }
 
 /// White-POV score short enough for a head: tenths of a pawn below 10, whole pawns above.
-fn compact_score(eval: Eval) -> String {
+pub(crate) fn compact_score(eval: Eval) -> String {
     match eval.score {
         Some(Score::Cp(cp)) => {
             let tenths = (f64::from(cp) / 10.0).round();
@@ -437,7 +437,7 @@ fn compact_score(eval: Eval) -> String {
 }
 
 /// White-POV expected score in whole percent; `100` and `0` are kept for mates.
-fn winrate(eval: Eval) -> String {
+pub(crate) fn winrate(eval: Eval) -> String {
     let Some(e) = eval.expected_score() else {
         return String::new();
     };

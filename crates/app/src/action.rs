@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use crate::arrows::ArrowLabel;
+use crate::eval_bar::EvalBarSide;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
 /// A single command handled by [`crate::state::AppState::apply`].
@@ -117,6 +118,8 @@ pub enum Action {
     ToggleNextMoveArrow,
     /// Show or hide the evaluation bar (`B`).
     ToggleEvalBar,
+    /// Put the evaluation bar left or right of the board (View menu, session only).
+    SetEvalBarSide(EvalBarSide),
 
     // --- Engine analysis ---
     /// Start or stop continuous analysis of the displayed position (`Space`).

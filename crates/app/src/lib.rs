@@ -9,6 +9,7 @@ pub mod arrows;
 pub mod board;
 pub mod config;
 pub mod engine_session;
+pub mod eval_bar;
 pub mod file_io;
 pub mod keymap;
 pub mod menu;
@@ -37,6 +38,7 @@ pub use config::{
     load_config_from_path, resolve_config_path, save_config_to_path,
 };
 pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
+pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, read_and_parse_pgn_file, write_pgn_file,
 };

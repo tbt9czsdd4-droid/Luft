@@ -13,6 +13,7 @@ use luft_core::{
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
+use crate::eval_bar::EvalBarSide;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 
@@ -84,6 +85,7 @@ pub struct AppState {
     arrow_label: ArrowLabel,
     show_next_move_arrow: bool,
     show_eval_bar: bool,
+    eval_bar_side: EvalBarSide,
     analysis_enabled: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
@@ -117,6 +119,7 @@ impl AppState {
             arrow_label: ArrowLabel::default(),
             show_next_move_arrow: false,
             show_eval_bar: true,
+            eval_bar_side: EvalBarSide::default(),
             analysis_enabled: false,
             show_engine_stats: false,
             game_picker_open: false,
@@ -236,6 +239,11 @@ impl AppState {
     /// Whether the evaluation bar is enabled.
     pub const fn show_eval_bar(&self) -> bool {
         self.show_eval_bar
+    }
+
+    /// Which side of the board the evaluation bar sits on.
+    pub const fn eval_bar_side(&self) -> EvalBarSide {
+        self.eval_bar_side
     }
 
     /// Whether continuous engine analysis of the displayed position is on (`Space`).
@@ -500,6 +508,11 @@ impl AppState {
             }
             Action::ToggleEvalBar => {
                 self.show_eval_bar = !self.show_eval_bar;
+                vec![Effect::SyncBoard]
+            }
+            Action::SetEvalBarSide(side) => {
+                // Always re-sync, like `SetArrowLabel`, so the menu radio items stay correct.
+                self.eval_bar_side = side;
                 vec![Effect::SyncBoard]
             }
             Action::ToggleAnalysis => self.apply(Action::SetAnalysis(!self.analysis_enabled)),
@@ -1280,6 +1293,16 @@ mod tests {
         assert!(!state.show_engine_arrows());
         assert_eq!(state.apply(Action::ToggleEvalBar), vec![Effect::SyncBoard]);
         assert!(!state.show_eval_bar());
+        assert_eq!(state.eval_bar_side(), EvalBarSide::Left);
+        assert_eq!(
+            state.apply(Action::SetEvalBarSide(EvalBarSide::Right)),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(state.eval_bar_side(), EvalBarSide::Right);
+        assert!(
+            !state.show_eval_bar(),
+            "choosing a side keeps the bar hidden"
+        );
 
         // Move NAG on root is ignored; ClearDrawings when empty is a no-op.
         assert!(state.apply(Action::SetMoveNag(Some(Nag::GOOD))).is_empty());

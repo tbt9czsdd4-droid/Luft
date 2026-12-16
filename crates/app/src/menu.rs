@@ -6,6 +6,7 @@
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
+use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
 use crate::state::AppState;
 
@@ -27,6 +28,8 @@ pub enum MenuCommand {
     ShowEngineArrows,
     ShowNextMoveArrow,
     ArrowLabel(ArrowLabel),
+    ShowEvalBar,
+    EvalBarSide(EvalBarSide),
     ShowEngineStats,
     // Engine
     ToggleAnalysis,
@@ -47,7 +50,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -65,6 +68,9 @@ impl MenuCommand {
         Self::ArrowLabel(ArrowLabel::Policy),
         Self::ArrowLabel(ArrowLabel::Rank),
         Self::ArrowLabel(ArrowLabel::None),
+        Self::ShowEvalBar,
+        Self::EvalBarSide(EvalBarSide::Left),
+        Self::EvalBarSide(EvalBarSide::Right),
         Self::ShowEngineStats,
         Self::ToggleAnalysis,
         Self::FirstMove,
@@ -102,6 +108,11 @@ impl MenuCommand {
                 ArrowLabel::Rank => "arrow-label-rank",
                 ArrowLabel::None => "arrow-label-none",
             },
+            Self::ShowEvalBar => "show-eval-bar",
+            Self::EvalBarSide(side) => match side {
+                EvalBarSide::Left => "eval-bar-left",
+                EvalBarSide::Right => "eval-bar-right",
+            },
             Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
             Self::FirstMove => "first-move",
@@ -138,6 +149,9 @@ impl MenuCommand {
             "arrow-label-policy" => Some(Self::ArrowLabel(ArrowLabel::Policy)),
             "arrow-label-rank" => Some(Self::ArrowLabel(ArrowLabel::Rank)),
             "arrow-label-none" => Some(Self::ArrowLabel(ArrowLabel::None)),
+            "show-eval-bar" => Some(Self::ShowEvalBar),
+            "eval-bar-left" => Some(Self::EvalBarSide(EvalBarSide::Left)),
+            "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
             "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
             "first-move" => Some(Self::FirstMove),
@@ -170,6 +184,8 @@ impl MenuCommand {
             Self::ShowEngineArrows => Action::ToggleArrows,
             Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
             Self::ArrowLabel(label) => Action::SetArrowLabel(label),
+            Self::ShowEvalBar => Action::ToggleEvalBar,
+            Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
             Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::FirstMove => Action::FirstMove,
@@ -201,6 +217,8 @@ impl MenuCommand {
             Self::ShowEngineArrows => "Engine Arrows",
             Self::ShowNextMoveArrow => "Played-Move Arrow",
             Self::ArrowLabel(label) => label.title(),
+            Self::ShowEvalBar => "Evaluation Bar",
+            Self::EvalBarSide(side) => side.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
             Self::FirstMove => "First Move",
@@ -239,6 +257,8 @@ impl MenuCommand {
             | Self::ShowEngineArrows
             | Self::ShowNextMoveArrow
             | Self::ArrowLabel(_)
+            | Self::ShowEvalBar
+            | Self::EvalBarSide(_)
             | Self::ShowEngineStats
             | Self::ToggleAnalysis => true,
             Self::ChooseGame => menu_state.has_multiple_games,
@@ -264,6 +284,8 @@ pub struct MenuState {
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
     pub arrow_label: ArrowLabel,
+    pub show_eval_bar: bool,
+    pub eval_bar_side: EvalBarSide,
     pub show_engine_stats: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -286,6 +308,8 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
         arrow_label: state.arrow_label(),
+        show_eval_bar: state.show_eval_bar(),
+        eval_bar_side: state.eval_bar_side(),
         show_engine_stats: state.show_engine_stats(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
@@ -327,6 +351,7 @@ mod tests {
                     | MenuCommand::ShowEngineStats
                     | MenuCommand::ShowNextMoveArrow
                     | MenuCommand::ArrowLabel(_)
+                    | MenuCommand::EvalBarSide(_)
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
             } else {
