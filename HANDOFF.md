@@ -4,7 +4,8 @@
 - Milestone: **M4 Arrows, eval bar, line preview (2/4)**.
 - Last commit: `M4.2` engine arrows on the board.
 - Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 155 offline tests, 3 `#[ignore]` live tests).
-- **Pending user check:** M4.2 manual visual test (below), not yet confirmed by the user.
+- M4.2 manual check confirmed by the user with Stockfish ("all OK"); Lc0-only checks (Visits %, Policy) still untested. Machine engine paths are in Claude's memory, not in the repo.
+- User request: lichess-like arrows (thinner, slightly transparent), queued as **M4.5**.
 
 ## Done in M4.2
 - User decisions: Nibbler colours (`ArrowClass::rgb`), default head label = White-POV score, played-move arrow off, label type and played-move toggle are session-only View menu items (persist with M5.2).
@@ -17,13 +18,8 @@
 - Tests: arrows layer/labels/palette, head click, state options, headless UI test (colours, labels, `A`, label menu, click e4 head plays 1. e4).
 - Headless software-renderer screenshots looked right (heads on targets, labels fit, flip OK).
 
-## Manual check (ask the user)
-`cargo run -p luft`, Space with Stockfish, then Lc0:
-1. Coloured arrows with score labels follow the panel; best line teal.
-2. `A` hides/shows arrows; View -> Arrow Labels switches label types; Visits/Policy show percentages with Lc0.
-3. Click an arrowhead (nothing selected) -> that move is played.
-4. View -> Played-Move Arrow in a loaded game: tan arrow for the game move when the engine does not show it.
-5. No stutter at full engine speed.
+## Lc0 manual check (still open)
+With an Lc0 profile: arrows filter at N >= 1%; View -> Arrow Labels -> Visits % / Policy show percentages; no stutter.
 
 ## Next: M4.3 (evaluation bar)
 - `E`-driven bar, mate display, flip-aware, placement left/right/hidden, `ToggleEvalBar` (`B`, state exists).
