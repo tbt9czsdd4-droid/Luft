@@ -117,7 +117,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ## M9: Polish and release
 
-- [ ] **M9.1** Add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
+- [ ] **M9.1** Review and refine default keyboard shortcuts with the user (including `Home`, `End`, `Backspace`, and navigation/variation bindings), add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
 - [ ] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
 - [ ] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
 - [ ] **M9.4** Set up release packaging (binary + `assets/`) for Linux, macOS, and Windows, and write user-facing `README.md` with screenshots and setup guide.
@@ -166,7 +166,7 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 - **Chess.com:** Re-check PubAPI for a single-game endpoint first; otherwise resolve players & month via `https://www.chess.com/callback/live/game/{id}` (or daily variant), then fetch `https://api.chess.com/pub/player/{user}/games/{YYYY}/{MM}` and match by numeric game ID against both `url` and PGN `Link` tag. Always send a `User-Agent` with app + contact info.
 
 ### Default keyboard shortcuts
-(`Ctrl` = `Cmd` on macOS; single-key shortcuts fire only when no text field has focus.)
+(`Ctrl` = `Cmd` on macOS; single-key shortcuts fire only when no text field has focus; defaults such as `Home`, `End`, and `Backspace` are provisional and scheduled for user review/refinement in `M9.1`.)
 
 | Action | Default |
 | --- | --- |
