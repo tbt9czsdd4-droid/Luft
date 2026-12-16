@@ -63,6 +63,9 @@ After completing a milestone's final task:
 
 ## Decisions log
 
-- 2026-12-16: Initialised project docs (`AGENTS.md`, `ROADMAP.md`, `HANDOFF.md`) ahead of M0; waiting on user licence decision (GPL-3.0 vs MIT/Apache) before scaffolding crates.
+- 2026-12-16: Initialised project docs (`AGENTS.md`, `ROADMAP.md`, `HANDOFF.md`) ahead of M0.
 - 2026-12-16: No async runtime (`std::thread` + channels + blocking `ureq` on worker thread) to keep build times, binary size, and state ownership simple.
 - 2026-12-16: Antigravity natively discovers `AGENTS.md`, so no separate `GEMINI.md` / `CLAUDE.md` pointer file was needed.
+- 2026-12-16: Licence set to GPL-3.0-or-later (Option A): use `shakmaty` (0.30.3), `pgn-reader` (0.29.2), and Slint (1.19.x) under GPLv3; Nibbler code porting is permitted.
+- 2026-12-16: Simple clickable move-number vs evaluation graph (`M7.4`) is required in v1; Slint debug MCP server approved behind a debug-only cargo feature (`dev-mcp`) in `M0.2`.
+- 2026-12-16: Named workspace packages `luft-core`, `luft-engine`, and `luft` (Rust edition 2024) to avoid shadowing `::core` and produce a `luft` binary; enforced `unwrap_used`/`expect_used` outside tests via workspace lints + `clippy.toml`.

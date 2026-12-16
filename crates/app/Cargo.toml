@@ -1,0 +1,13 @@
+[package]
+name = "luft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luft-core = { path = "../core" }
+luft-engine = { path = "../engine" }
+
+[lints]
+workspace = true

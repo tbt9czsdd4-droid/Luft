@@ -2,20 +2,20 @@
 
 Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <summary>`). Complete milestones in order and stop at each `Done when:` gate for review.
 
-## Proposed refinements (flagged for review before M0)
+## Confirmed roadmap refinements
 
-1. **Reorder — Minimal TOML config in M3 (`M3.1`):** The brief says M3 loads engine profiles from the config file while Preferences/TOML appears in M5. Pulling minimal TOML config loading (profiles + safe defaults) into `M3.1` avoids throwaway hardcoded profiles and lets M5 build the UI cleanly on top.
-2. **Reorder — `Action` + `AppState` before board input (`M1.2`) and early `MenuBar` (`M1.5`):** Putting the action bus first in M1 avoids rewriting board/move-list callbacks later and ensures menus and shortcuts share one code path from day one.
-3. **Cut / defer candidate — Optional eval graph (`M7.4`):** The product brief places a winrate graph under "Not in v1 / can come later", while M7 lists an optional clickable eval graph. Recommend deferring `M7.4` to post-v1 unless you want it in v1.
-4. **Merge / boundary — Preferences Shortcuts tab (`M5.2` vs `M9.1`):** Keep M5's Shortcuts tab read-only (displaying active defaults) and implement remapping + the `?` cheat-sheet overlay together in `M9.1` to avoid duplicate work.
-5. **Spike hygiene (`M0.3`, `M0.4`):** Keep M0 spikes isolated behind temporary demo/CLI flags so M1 starts cleanly without throwaway code entangled in `AppState`.
-6. **Verify crate versions in `M0.1`:** Confirm the latest published Slint 1.x version on crates.io (brief notes 1.19) and verify `MenuBar`, `KeyBinding`, drag-and-drop, and optional debug MCP server support before locking M0.2–M0.3 details.
+1. **Minimal TOML config in M3 (`M3.1`):** Minimal TOML config loading (engine profiles + safe defaults) lands at the start of M3 so M3 uses real config-backed profiles and M5 builds Preferences cleanly on top.
+2. **`Action` + `AppState` first in M1 (`M1.2`) and early `MenuBar` (`M1.5`):** Putting the action bus first avoids rewriting UI callbacks later and keeps menus and shortcuts on one code path.
+3. **Eval graph required in M7 (`M7.4`):** Keep a simple, clickable move-number vs evaluation graph under the move list as a v1 requirement.
+4. **Shortcuts boundary (`M5.2` vs `M9.1`):** Keep Preferences → Shortcuts read-only in M5; implement remapping + `?` cheat sheet together in `M9.1`.
+5. **Spike hygiene (`M0.3`, `M0.4`):** Isolate M0 spikes behind temporary flags/views so M1 starts from a clean app shell.
+6. **Verified crate versions (`M0.1`):** `slint` 1.19.x, `shakmaty` 0.30.3, `pgn-reader` 0.29.2 (GPL-3.0-or-later).
 
 ---
 
 ## M0: Bootstrap and spikes
 
-- [ ] **M0.1** Initialise Cargo workspace (`crates/core`, `crates/engine`, `crates/app`), root `LICENSE` (per licence decision), `.gitignore`, `assets/` and `tests/fixtures/` placeholders, and a check script (`scripts/check.sh`) running `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace`.
+- [x] **M0.1** Initialise Cargo workspace (`crates/core`, `crates/engine`, `crates/app`), root `LICENSE` (per licence decision), `.gitignore`, `assets/` and `tests/fixtures/` placeholders, and a check script (`scripts/check.sh`) running `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace`.
 - [ ] **M0.2** Build a minimal Slint window displaying a static 8x8 board with one bundled SVG piece set (with its licence file); optionally wire Slint's embedded MCP server behind a debug-only cargo feature (`dev-mcp`) for automated UI checks.
 - [ ] **M0.3** Input & drawing spike: capture right-button drag on the board and redraw ~20 Slint `Path` arrows at 10 Hz via a `Timer`; verify smoothness and log findings in `AGENTS.md`.
 - [ ] **M0.4** Engine I/O spike: spawn Stockfish and Lc0 from `crates/engine` on a worker thread, complete `uci`/`isready` handshake (including `--show-hidden` check for Lc0), stream throttled `info` lines into a Slint label, confirm clean shutdown, and log findings in `AGENTS.md`.
@@ -99,9 +99,9 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [ ] **M7.1** Implement move classification and auto-annotation in `crates/core`: classify moves by `E` lost (configurable thresholds, defaulting near 0.05 / 0.10 / 0.20 for `?!`, `?`, `??`), emit NAGs, `[%eval]` tags, short notes, and best-line variations, tagged so generated annotations can be stripped in one action without overwriting user annotations; unit tests.
 - [ ] **M7.2** Build batch game-analysis runner in `crates/engine`: iterate move range and selected sides in chosen direction (backwards default for alpha-beta, forwards for Lc0), apply per-move limit (`movetime`, `depth` for alpha-beta, or `nodes` for Lc0), report progress, and handle cancellation cleanly.
 - [ ] **M7.3** Build Whole-Game Analysis dialog (`Ctrl+Shift+A`) and progress/cancel controls: engine and limit pickers (hiding depth for MCTS), range/sides/direction options, live board following, per-node cache population, and "Remove auto-annotations" action.
-- [ ] **M7.4** *(Optional — proposed to defer post-v1)* Clickable evaluation graph under the move list.
+- [ ] **M7.4** Add a simple clickable move-number vs evaluation graph under the move list showing `E` across the main line.
 
-**Done when:** Analysing a 40-move game at 1 s per move produces a sensible annotated PGN and allows removing generated annotations without touching manual ones.
+**Done when:** Analysing a 40-move game at 1 s per move produces a sensible annotated PGN, displays the eval graph, and allows removing generated annotations without touching manual ones.
 
 ---
 
@@ -118,7 +118,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 ## M9: Polish and release
 
 - [ ] **M9.1** Add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
-- [ ] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog (including `AboutSlint` if using Slint's royalty-free licence).
+- [ ] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
 - [ ] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
 - [ ] **M9.4** Set up release packaging (binary + `assets/`) for Linux, macOS, and Windows, and write user-facing `README.md` with screenshots and setup guide.
 
@@ -132,7 +132,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - Fast, lightweight, single binary + `assets/` folder; ~1 s startup; stays smooth under heavy engine output.
 - No database, accounts, or telemetry. Files in/out: PGN, FEN, one TOML config. Network strictly on explicit link import.
 - Both alpha-beta (Stockfish) and MCTS (Lc0) are first-class citizens.
-- **Not in v1:** game database/search, opening explorer, play vs engine, engine matches, cloud evals, Chess960 UI (keep move model 960-ready), `searchmoves` focus, winrate graph (unless `M7.4` is kept).
+- **Not in v1:** game database/search, opening explorer, play vs engine, engine matches, cloud evals, Chess960 UI (keep move model 960-ready), `searchmoves` focus.
 
 ### Workspace & architecture
 ```text
@@ -144,9 +144,9 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 ```
 - **Board layers (bottom to top):** squares -> highlights (last move, check, selection) -> pieces -> user drawings -> engine arrows (`Path`, geometry computed in Rust) -> drag ghost.
 
-### Suggested crates (confirm licence before M0.1)
-- **UI:** `slint` (latest 1.x; check `MenuBar`, `ContextMenu`, `KeyBinding`, drag-and-drop, debug MCP server).
-- **Chess rules & PGN:** Option A (GPL-3.0, default): `shakmaty` + `pgn-reader`. Option B (MIT/Apache): `cozy-chess` + custom SAN/FEN/PGN + Slint royalty-free (`AboutSlint`).
+### Confirmed crates (GPL-3.0-or-later)
+- **UI:** `slint` (1.19.x; `MenuBar`, `ContextMenu`, `KeyBinding`, drag-and-drop, debug `dev-mcp` feature).
+- **Chess rules & PGN:** `shakmaty` (0.30.x) + `pgn-reader` (0.29.x).
 - **System / utility:** `rfd`, `arboard`, `serde`, `toml`, `directories`, `ureq` (with `rustls`), `std::sync::mpsc` (or `crossbeam-channel`), `thiserror`, `anyhow`, `log`, `env_logger`.
 
 ### Engines: classical (Stockfish) vs MCTS (Lc0)
