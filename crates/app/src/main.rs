@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AppState, BoardPointerController, ConfigStore, Effect, FileIoEvent, FileIoRequest,
-    FileIoWorker, Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind,
-    PointerMoveUpdate, piece_asset_code, project_menu_state, project_move_list,
+    Action, AnalysisCache, AppState, BoardPointerController, ConfigStore, DrainReport, Effect,
+    EngineProfile, EngineSession, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
+    MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, format_best_line,
+    format_progress, piece_asset_code, project_menu_state, project_move_list,
     project_promotion_choices, project_squares, promotion_role_from_index,
 };
+use luft_engine::{SearchLimit, SearchRequest};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
@@ -27,10 +29,19 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{BoardSquare, GamePickerItem, MainWindow, MoveListRow, MoveToken, PromotionChoice};
+use ui::{
+    BoardSquare, EngineMenuItem, GamePickerItem, MainWindow, MoveListRow, MoveToken,
+    PromotionChoice,
+};
 
 const DEFAULT_PIECE_SET: &str = "cburnett";
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
+/// Engine output is drained and the analysis view refreshed at most this often.
+const ENGINE_DRAIN_INTERVAL: Duration = Duration::from_millis(150);
+/// Prefix of `menu-action` ids that select an engine profile (`engine:<id>`).
+const ENGINE_MENU_PREFIX: &str = "engine:";
+/// Moves of the best line shown in the engine status strip.
+const STATUS_LINE_MOVES: usize = 8;
 
 const PIECE_CODES: [&str; 12] = [
     "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
@@ -243,8 +254,11 @@ impl FileIoSink for FileIoWorker {
     }
 }
 
+/// Launches an engine profile (real process, or a scripted session in tests).
+type EngineFactory = Box<dyn Fn(&EngineProfile) -> Result<EngineSession>>;
+
 /// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
-/// clipboard handle, file I/O worker, and cached move-list lookup.
+/// clipboard handle, file I/O worker, engine session, analysis cache, and cached move-list lookup.
 struct UiController {
     state: AppState,
     config: ConfigStore,
@@ -254,6 +268,10 @@ struct UiController {
     move_list: MoveListView,
     clipboard: Box<dyn ClipboardSink>,
     file_io: Box<dyn FileIoSink>,
+    engine_factory: EngineFactory,
+    /// Launched lazily on the first `Space`.
+    engine: Option<EngineSession>,
+    analysis: AnalysisCache,
 }
 
 impl UiController {
@@ -283,7 +301,16 @@ impl UiController {
             move_list,
             clipboard,
             file_io,
+            engine_factory: Box::new(EngineSession::spawn),
+            engine: None,
+            analysis: AnalysisCache::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn with_engine_factory(mut self, factory: EngineFactory) -> Self {
+        self.engine_factory = factory;
+        self
     }
 
     fn sync_all(&mut self, window: &MainWindow) {
@@ -292,6 +319,8 @@ impl UiController {
         self.sync_menu(window);
         self.sync_game_picker(window);
         self.sync_window_title(window);
+        self.sync_engine_menu(window);
+        self.sync_analysis_view(window);
         if let Some(warning) = self.config.startup_warning() {
             eprintln!("luft: {warning}");
             Self::set_status_banner(window, warning, true);
@@ -349,6 +378,149 @@ impl UiController {
         window.set_menu_can_next_variation(menu.can_next_variation);
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
+        window.set_menu_analysis_enabled(menu.analysis_enabled);
+    }
+
+    fn sync_engine_menu(&self, window: &MainWindow) {
+        let config = self.config.config();
+        let active = config.active_engine_profile().map(|p| p.id.as_str());
+        let items: Vec<EngineMenuItem> = config
+            .engines
+            .iter()
+            .map(|profile| EngineMenuItem {
+                id: SharedString::from(profile.id.as_str()),
+                title: SharedString::from(profile.display_name()),
+                active: Some(profile.id.as_str()) == active,
+            })
+            .collect();
+        window.set_engine_profiles(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Engine status strip: name, state, progress, and the best line of the current node.
+    fn sync_analysis_view(&self, window: &MainWindow) {
+        let Some(session) = &self.engine else {
+            window.set_engine_visible(false);
+            return;
+        };
+        window.set_engine_visible(true);
+        let mut status = format!("{} · {}", session.display_name(), session.state_label());
+        let current = self.state.current_node_id();
+        let mut best = String::new();
+        if let Some(analysis) = self.analysis.get(current) {
+            let progress = format_progress(analysis);
+            if !progress.is_empty() {
+                status.push_str(" · ");
+                status.push_str(&progress);
+            }
+            best = format_best_line(analysis, self.state.current_position(), STATUS_LINE_MOVES);
+        }
+        window.set_engine_status(SharedString::from(status));
+        window.set_engine_best_line(SharedString::from(best));
+    }
+
+    /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
+    fn sync_engine(&mut self, window: &MainWindow) {
+        if self.state.analysis_enabled() && self.engine.is_none() {
+            self.start_engine(window);
+        }
+        let request = if self.state.analysis_enabled() {
+            self.search_request()
+        } else {
+            None
+        };
+        if let Some(session) = &mut self.engine {
+            let report = session.set_desired(request, &mut self.analysis);
+            self.handle_engine_report(&report, window);
+        }
+        self.sync_analysis_view(window);
+    }
+
+    fn start_engine(&mut self, window: &MainWindow) {
+        let started = match self.config.config().active_engine_profile() {
+            None => Err(anyhow::anyhow!(
+                "No engine configured: add an [[engines]] entry with a `path` to {}",
+                self.config.path().display()
+            )),
+            Some(profile) => (self.engine_factory)(profile),
+        };
+        match started {
+            Ok(session) => {
+                self.analysis.clear();
+                self.engine = Some(session);
+            }
+            Err(err) => {
+                eprintln!("luft: {err:#}");
+                Self::set_status_banner(window, &format!("{err:#}"), true);
+                self.state.apply(Action::SetAnalysis(false));
+                self.sync_menu(window);
+            }
+        }
+    }
+
+    /// Search for the displayed node with the session profile's node limit (`None` if game over).
+    fn search_request(&self) -> Option<SearchRequest> {
+        let session = self.engine.as_ref()?;
+        let node_limit = self
+            .config
+            .config()
+            .engine_by_id(session.profile_id())
+            .and_then(EngineProfile::effective_node_limit);
+        let tree = self.state.tree();
+        SearchRequest::for_node(
+            tree,
+            self.state.current_node_id(),
+            SearchLimit::from_node_limit(node_limit),
+        )
+        .unwrap_or_else(|err| {
+            eprintln!("luft: cannot analyse this node: {err}");
+            None
+        })
+    }
+
+    /// Shows engine errors; a failed engine is shut down and analysis switched off.
+    fn handle_engine_report(&mut self, report: &DrainReport, window: &MainWindow) {
+        if let Some(error) = report.errors.last() {
+            eprintln!("luft: {error}");
+            Self::set_status_banner(window, error, true);
+        }
+        if self.engine.as_ref().is_some_and(|s| s.failure().is_some()) {
+            if let Some(session) = self.engine.take() {
+                session.shutdown_in_background();
+            }
+            self.state.apply(Action::SetAnalysis(false));
+            self.sync_menu(window);
+        }
+    }
+
+    fn poll_engine(&mut self, window: &MainWindow) {
+        let Some(session) = &mut self.engine else {
+            return;
+        };
+        let report = session.drain(&mut self.analysis);
+        self.handle_engine_report(&report, window);
+        if report.analysis_changed || report.status_changed || self.engine.is_none() {
+            self.sync_analysis_view(window);
+        }
+    }
+
+    fn switch_engine(&mut self, id: &str, window: &MainWindow) {
+        if self.config.config().engine_by_id(id).is_none() {
+            Self::set_status_banner(window, &format!("Unknown engine profile \"{id}\""), true);
+            return;
+        }
+        self.config.config_mut().active_engine = Some(id.to_owned());
+        if let Err(err) = self.config.save() {
+            eprintln!("luft: {err:#}");
+            Self::set_status_banner(window, "Failed to save the engine choice to config", true);
+        }
+        if self.engine.as_ref().is_some_and(|s| s.profile_id() != id)
+            && let Some(session) = self.engine.take()
+        {
+            session.shutdown_in_background();
+            self.analysis.clear();
+        }
+        self.sync_engine_menu(window);
+        self.sync_engine(window);
     }
 
     fn set_status_banner(window: &MainWindow, message: &str, is_error: bool) {
@@ -444,6 +616,8 @@ impl UiController {
         let mut needs_window_title = false;
         let mut status_update: Option<(&str, bool)> = None;
         let mut game_replaced = false;
+        let mut needs_engine = false;
+        let mut switch_engine: Option<&str> = None;
 
         for effect in effects {
             match effect {
@@ -464,9 +638,16 @@ impl UiController {
                 Effect::PositionChanged(_) => {
                     needs_board = true;
                     needs_move_list = true;
+                    needs_engine = true;
                 }
+                Effect::SyncAnalysis => {
+                    needs_engine = true;
+                    needs_board = true;
+                }
+                Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::GameReplaced => {
                     game_replaced = true;
+                    needs_engine = true;
                     needs_board = true;
                     needs_move_list = true;
                     needs_game_picker = true;
@@ -550,6 +731,19 @@ impl UiController {
         }
         if needs_board || needs_move_list || needs_game_picker {
             self.sync_menu(window);
+        }
+        if game_replaced {
+            // `NodeId`s restart in a new tree: cached analysis no longer applies.
+            self.analysis.clear();
+            if let Some(session) = &mut self.engine {
+                let report = session.new_game(&mut self.analysis);
+                self.handle_engine_report(&report, window);
+            }
+        }
+        if let Some(id) = switch_engine {
+            self.switch_engine(id, window);
+        } else if needs_engine {
+            self.sync_engine(window);
         }
     }
 
@@ -803,6 +997,10 @@ fn wire_ui_callbacks(
             };
             if let Some(cmd) = MenuCommand::from_id(command_id.as_str()) {
                 controller.borrow_mut().dispatch(&win, cmd.to_action());
+            } else if let Some(id) = command_id.strip_prefix(ENGINE_MENU_PREFIX) {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::SelectEngine(id.to_owned()));
             }
         });
     }
@@ -902,6 +1100,16 @@ fn main() -> Result<()> {
         file_io_timer.start(TimerMode::Repeated, FILE_IO_POLL_INTERVAL, move || {
             if let Some(win) = win_weak.upgrade() {
                 controller.borrow_mut().poll_file_io(&win);
+            }
+        });
+    }
+    let engine_timer = Timer::default();
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        engine_timer.start(TimerMode::Repeated, ENGINE_DRAIN_INTERVAL, move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().poll_engine(&win);
             }
         });
     }
@@ -1055,6 +1263,256 @@ mod tests {
         fn drain_events(&mut self) -> Vec<FileIoEvent> {
             std::mem::take(&mut *self.events.borrow_mut())
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingLink(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl RecordingLink {
+        fn take(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .map(|mut sent| std::mem::take(&mut *sent))
+                .unwrap_or_default()
+        }
+    }
+
+    impl luft::EngineLink for RecordingLink {
+        fn send_line(&self, line: String) -> std::result::Result<(), luft_engine::EngineError> {
+            self.0
+                .lock()
+                .map_err(|_| luft_engine::EngineError::WorkerGone)?
+                .push(line);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
+        use std::sync::mpsc::{self, Sender};
+
+        use luft_core::EngineKind;
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+        use slint::platform::WindowEvent;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        let sw_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        sw_window.set_size(slint::PhysicalSize::new(1020, 700));
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform {
+            window: Rc::clone(&sw_window),
+        }));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m36_engine_{}.toml", std::process::id()));
+        let mut config = ConfigStore::in_memory(config_path.clone());
+        config.config_mut().engines.push(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: "/opt/stockfish".into(),
+            ..EngineProfile::default()
+        });
+
+        // Each launch records the profile and keeps the event sender for the test to script.
+        let link = RecordingLink::default();
+        type Launched = Vec<(String, Sender<EngineEvent>)>;
+        let launched: Rc<RefCell<Launched>> = Rc::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            let launched = Rc::clone(&launched);
+            Box::new(move |profile: &EngineProfile| {
+                let (tx, rx) = mpsc::channel();
+                launched.borrow_mut().push((profile.id.clone(), tx));
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&dir).expect("cburnett SVGs must load"),
+                ConfigStore::in_memory(config_path.clone()),
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::default(),
+                    read_count: Rc::default(),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        let press_space = || {
+            sw_window.dispatch_event(WindowEvent::KeyPressed {
+                text: SharedString::from(" "),
+            });
+            sw_window.dispatch_event(WindowEvent::KeyReleased {
+                text: SharedString::from(" "),
+            });
+        };
+        let send = |event: EngineEvent| {
+            launched
+                .borrow()
+                .last()
+                .expect("an engine was launched")
+                .1
+                .send(event)
+                .expect("session alive");
+            controller.borrow_mut().poll_engine(&window);
+        };
+        let line = |text: &str| EngineEvent::Line(parse_line(text));
+
+        // Without engine profiles, Space explains how to configure one and stays off.
+        press_space();
+        assert!(!window.get_menu_analysis_enabled());
+        assert!(!window.get_engine_visible());
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .contains("No engine configured")
+        );
+        assert!(launched.borrow().is_empty());
+
+        // With a profile, Space launches it exactly once; nothing is sent before the handshake.
+        controller.borrow_mut().config = config;
+        controller.borrow_mut().sync_engine_menu(&window);
+        press_space();
+        assert!(window.get_menu_analysis_enabled());
+        assert_eq!(launched.borrow().len(), 1);
+        assert!(window.get_engine_visible());
+        assert_eq!(window.get_engine_status().as_str(), "Stockfish · starting");
+        assert!(link.take().is_empty());
+
+        let identity = EngineIdentity {
+            pid: 42,
+            name: Some("Stockfish 19".to_owned()),
+            author: None,
+            kind: EngineKind::AlphaBeta,
+            options: Vec::new(),
+            show_hidden: false,
+            skipped_options: Vec::new(),
+        };
+        send(EngineEvent::Ready {
+            identity,
+            restarts: 0,
+        });
+        assert_eq!(link.take(), ["position startpos", "go infinite"]);
+        send(line(
+            "info depth 12 seldepth 18 multipv 1 score cp 25 nodes 9000 nps 1500000 pv e2e4 e7e5 g1f3",
+        ));
+        assert_eq!(
+            window.get_engine_status().as_str(),
+            "Stockfish 19 · analysing · depth 12/18 · 1.5M n/s"
+        );
+        assert_eq!(
+            window.get_engine_best_line().as_str(),
+            "+0.25  1. e4 e5 2. Nf3"
+        );
+
+        // Navigating stops the search once; stale output is dropped; then the new node is searched.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlayUciMove("e2e4".to_owned()));
+        assert_eq!(link.take(), ["stop"]);
+        assert_eq!(window.get_engine_best_line().as_str(), "");
+        send(line("info depth 13 score cp 99 pv d2d4"));
+        send(line("bestmove e2e4"));
+        assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
+        send(line("info depth 9 score cp -20 pv e7e5 g1f3"));
+        // Black to move: -0.20 for Black is +0.20 for White.
+        assert_eq!(
+            window.get_engine_best_line().as_str(),
+            "+0.20  1... e5 2. Nf3"
+        );
+
+        // Space stops analysis; the cached line stays visible.
+        press_space();
+        assert!(!window.get_menu_analysis_enabled());
+        assert_eq!(link.take(), ["stop"]);
+        send(line("bestmove e7e5"));
+        assert_eq!(
+            window.get_engine_status().as_str(),
+            "Stockfish 19 · idle · depth 9"
+        );
+        assert_eq!(
+            window.get_engine_best_line().as_str(),
+            "+0.20  1... e5 2. Nf3"
+        );
+
+        // A new game sends `ucinewgame` and forgets cached analysis.
+        controller.borrow_mut().dispatch(&window, Action::NewGame);
+        assert_eq!(link.take(), ["ucinewgame"]);
+        assert!(controller.borrow().analysis.is_empty());
+
+        // Switching profile from the Engine menu persists it and relaunches on the next Space.
+        controller
+            .borrow_mut()
+            .config
+            .config_mut()
+            .engines
+            .push(EngineProfile {
+                id: "lc0".to_owned(),
+                name: "Lc0".to_owned(),
+                path: "/opt/lc0".into(),
+                node_limit: Some(10_000),
+                ..EngineProfile::default()
+            });
+        controller.borrow_mut().sync_engine_menu(&window);
+        window.invoke_menu_action(SharedString::from("engine:lc0"));
+        assert_eq!(
+            controller.borrow().config.config().active_engine.as_deref(),
+            Some("lc0")
+        );
+        assert!(!window.get_engine_visible());
+        {
+            use slint::Model;
+            let profiles = window.get_engine_profiles();
+            let active: Vec<_> = profiles
+                .iter()
+                .map(|p| (p.id.to_string(), p.active))
+                .collect();
+            assert_eq!(active, [("sf".to_owned(), false), ("lc0".to_owned(), true)]);
+        }
+        let saved = std::fs::read_to_string(&config_path).expect("config saved");
+        assert!(saved.contains("active_engine = \"lc0\""), "{saved}");
+        press_space();
+        assert_eq!(launched.borrow().len(), 2);
+        assert_eq!(launched.borrow()[1].0, "lc0");
+        let identity = EngineIdentity {
+            pid: 43,
+            name: Some("Lc0 v0.33.0".to_owned()),
+            author: None,
+            kind: EngineKind::Mcts,
+            options: Vec::new(),
+            show_hidden: true,
+            skipped_options: Vec::new(),
+        };
+        send(EngineEvent::Ready {
+            identity,
+            restarts: 0,
+        });
+        assert_eq!(link.take(), ["position startpos", "go nodes 10000"]);
+
+        // A crash without restart shuts the session down and switches analysis off.
+        send(EngineEvent::Crashed {
+            exit_code: Some(134),
+            restarting: false,
+        });
+        assert!(!window.get_menu_analysis_enabled());
+        assert!(!window.get_engine_visible());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Lc0 v0.33.0 crashed (exit 134)"
+        );
+        let _ = std::fs::remove_file(&config_path);
     }
 
     #[test]

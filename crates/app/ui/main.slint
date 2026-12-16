@@ -59,6 +59,12 @@ export struct GamePickerItem {
     is-active: bool,
 }
 
+export struct EngineMenuItem {
+    id: string,
+    title: string,
+    active: bool,
+}
+
 component NavButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -134,6 +140,13 @@ export component MainWindow inherits Window {
     in property <bool> menu-can-next-variation: false;
     in property <bool> menu-is-in-variation: false;
     in property <bool> menu-can-delete-from-here: false;
+    in-out property <bool> menu-analysis-enabled: false;
+    in property <[EngineMenuItem]> engine-profiles;
+
+    // Engine status strip (name · state · progress, and the current node's best line).
+    in property <bool> engine-visible: false;
+    in property <string> engine-status: "";
+    in property <string> engine-best-line: "";
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
@@ -314,6 +327,40 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("flip-board");
+                }
+            }
+        }
+
+        Menu {
+            title: "Engine";
+
+            MenuItem {
+                title: "Analyse";
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked <=> root.menu-analysis-enabled;
+                shortcut: @keys(Space);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("toggle-analysis");
+                }
+            }
+
+            MenuSeparator {}
+
+            if root.engine-profiles.length == 0 : MenuItem {
+                title: "No engines configured";
+                enabled: false;
+            }
+
+            for profile in root.engine-profiles : MenuItem {
+                title: profile.title;
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked: profile.active;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("engine:" + profile.id);
                 }
             }
         }
@@ -769,6 +816,42 @@ export component MainWindow inherits Window {
                                     root.nav-first();
                                 }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+                }
+
+                // Engine status strip.
+                if root.engine-visible : Rectangle {
+                    height: 46px;
+                    background: #1a1e24;
+
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 3px;
+
+                        Text {
+                            text: root.engine-status;
+                            color: root.menu-analysis-enabled ? #93c5fd : #7c8798;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: root.engine-best-line;
+                            color: #e2e8f0;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
                         }
                     }
 

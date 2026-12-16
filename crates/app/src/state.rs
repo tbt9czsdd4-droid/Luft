@@ -59,6 +59,10 @@ pub enum Effect {
         contents: String,
         revision: u64,
     },
+    /// Analysis was started or stopped; the engine search must follow [`AppState::analysis_enabled`].
+    SyncAnalysis,
+    /// Switch the engine to the profile with this `id` (restarting the engine process).
+    SwitchEngine(String),
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
@@ -75,6 +79,7 @@ pub struct AppState {
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
     show_eval_bar: bool,
+    analysis_enabled: bool,
     game_picker_open: bool,
     dirty: bool,
     edit_revision: u64,
@@ -104,6 +109,7 @@ impl AppState {
             pending_promotion: None,
             show_engine_arrows: true,
             show_eval_bar: true,
+            analysis_enabled: false,
             game_picker_open: false,
             dirty: false,
             edit_revision: 0,
@@ -198,6 +204,11 @@ impl AppState {
     /// Whether the evaluation bar is enabled.
     pub const fn show_eval_bar(&self) -> bool {
         self.show_eval_bar
+    }
+
+    /// Whether continuous engine analysis of the displayed position is on (`Space`).
+    pub const fn analysis_enabled(&self) -> bool {
+        self.analysis_enabled
     }
 
     /// True if the current game has unsaved edits since creation/load.
@@ -445,6 +456,15 @@ impl AppState {
                 self.show_eval_bar = !self.show_eval_bar;
                 vec![Effect::SyncBoard]
             }
+            Action::ToggleAnalysis => self.apply(Action::SetAnalysis(!self.analysis_enabled)),
+            Action::SetAnalysis(enabled) => {
+                if self.analysis_enabled == enabled {
+                    return Vec::new();
+                }
+                self.analysis_enabled = enabled;
+                vec![Effect::SyncAnalysis]
+            }
+            Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
         }
     }
 

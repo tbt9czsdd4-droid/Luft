@@ -112,4 +112,12 @@ pub enum Action {
     ToggleArrows,
     /// Show or hide the evaluation bar (`B`).
     ToggleEvalBar,
+
+    // --- Engine analysis ---
+    /// Start or stop continuous analysis of the displayed position (`Space`).
+    ToggleAnalysis,
+    /// Start (`true`) or stop (`false`) continuous analysis.
+    SetAnalysis(bool),
+    /// Switch to the engine profile with this `id` (persisted as `active_engine`).
+    SelectEngine(String),
 }

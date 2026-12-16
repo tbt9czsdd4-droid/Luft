@@ -313,6 +313,12 @@ impl Keymap {
                 action: CancelInteraction,
                 scope: Global,
             },
+            // Engine
+            KeyBinding {
+                chord: KeyChord::unmodified(Key::Space),
+                action: ToggleAnalysis,
+                scope: NoTextInput,
+            },
             // Move-assessment NAGs ($1-$6)
             KeyBinding {
                 chord: KeyChord::alt(Key::char('1')),
@@ -443,6 +449,7 @@ mod tests {
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
             (KeyChord::unmodified(Key::char('b')), Action::ToggleEvalBar),
             (KeyChord::unmodified(Key::Escape), Action::CancelInteraction),
+            (KeyChord::unmodified(Key::Space), Action::ToggleAnalysis),
             (
                 KeyChord::alt(Key::char('1')),
                 Action::SetMoveNag(Some(Nag::GOOD)),

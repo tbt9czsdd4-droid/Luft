@@ -1,33 +1,34 @@
-# Handoff: 2026-12-16, after M3.5
+# Handoff: 2026-12-16, after M3.6
 
 ## State
-- Milestone: **M3 Engine core (5/6 tasks done)**
-- Last task commit: `M3.5` search state machine in `crates/engine/src/search.rs`
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 128/128 offline tests green, 2 `#[ignore]` live engine tests)
+- Milestone: **M3 Engine core (6/7 tasks done)**; M3.6 was split into M3.6 (engine wiring) and M3.7 (analysis panel).
+- Last task commit: `M3.6` engine wiring in `crates/app`
+- Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 138 offline tests, 3 `#[ignore]` live tests). Live `cargo test -p luft --lib live_stockfish -- --ignored` passed against `/usr/bin/stockfish`.
 
-## Done in M3.5
-- `SearchMachine` (re-exported from `luft_engine`): pure, no threads. Feed it `handle_event(&EngineEvent)` plus intents `set_desired(Option<SearchRequest>)`, `halt()`, `set_option(name, value)`, `new_game()`; execute the returned `SearchAction`s (`Send(cmd)`, `Started`, `Info`, `VerboseStats`, `Ended { end: Completed | Stopped | Lost }`, `EngineError`).
-- States `Idle` / `Running` / `Changing` / `Ending` derive from `running` vs `desired`. Each new desired search gets a fresh `SearchId` (Nibbler identity semantics); an equal request is a no-op; changes while stopping are coalesced (one `stop`, only the latest desired search starts after `bestmove`).
-- `SearchRequest::for_node(tree, node, limit)` builds the full-history `position` command and side to move; returns `Ok(None)` for game-over positions. `SearchLimit`: `Infinite`, `Nodes`, `Depth`, `MoveTimeMs`, `from_node_limit`.
-- `setoption` / `ucinewgame` are held until idle; while running they restart the desired search. Runtime options re-sent on every `Ready`; unadvertised options skipped; `check` values lower-cased; advertised spelling used.
-- On `Ready`: Nibbler analysis defaults for the kind (`analysis_default_options`), only if advertised and not set by the profile (`SearchConfig::profile_option_names`), then the desired search (new id). Crash/exit/error -> `Ended { Lost }`, desired kept for the next `Ready`.
-- Filtering: output dropped with no running search; alpha-beta output dropped unless `Running`, and `lowerbound`/`upperbound` scores dropped unless `SearchConfig::accept_bounds`; MCTS output stays attributed to the running search while changing. Evals converted to White POV.
-- A natural `bestmove` (limit reached) clears `desired`; re-requesting the same node searches again.
-- Tests: 17 scripted tests incl. Stockfish lowerbound and Lc0 transcript replays from `tests/fixtures/uci/`.
+## Done in M3.6
+- User decisions: scores shown from White's point of view; the engine launches lazily on the first `Space` (no process at startup).
+- `Action::ToggleAnalysis` (`Space`, Engine -> Analyse), `SetAnalysis(bool)`, `SelectEngine(id)`; `Effect::SyncAnalysis`, `SwitchEngine(id)`; `AppState::analysis_enabled`.
+- `engine_session.rs`: `EngineSession` = `EngineLink` (real `EngineProcess` or test recorder) + `SearchMachine` + event `Receiver`; `drain` handles at most 20k events per call and returns a `DrainReport` (changes, user-facing errors). Profile `uci_options` go to `EngineSpec`; `nibbler_defaults` maps to `SearchConfig::analysis_defaults` (new). Failed sessions are shut down on a background thread and analysis switches off.
+- `analysis.rs`: `AnalysisCache` per `NodeId` (alpha-beta: one line per `multipv` slot, cleared on each new search; MCTS: one line per move, kept across searches, ranked by `N`); cleared on `GameReplaced` (plus `ucinewgame`) and on engine switch. Formatters: `format_score` (White POV, `#-3`), `format_san_line`, `format_progress`, `format_best_line`.
+- `main.rs`: 150 ms engine drain timer; `PositionChanged`/`GameReplaced`/`SyncAnalysis` re-target the search; Engine menu (Analyse + profile list via `menu-action("engine:<id>")`); status strip in the side panel (`name · state · depth/N · n/s` + best SAN line).
+- Headless UI test scripts a whole session: no-profile banner, lazy launch, navigation stop/restart, stale lines dropped, stop, new game, profile switch (saved config), crash.
+
+## Manual check (user)
+- `LUFT_CONFIG=/tmp/claude-1000/s/557930765650/scratchpad/luft-m36.toml cargo run -p luft` (Stockfish profile; add an Lc0 profile to try switching).
+- Press `Space`: the strip shows `Stockfish 19 · analysing · depth …` and a best line; click/arrow through moves: the line follows at once with no stale moves; `Space` again: `idle`, line stays; Engine menu: Analyse is checked and the profile is ticked.
 
 ## Next
-- Task: **M3.6** analysis cache, ~150 ms drain timer, `Space` start/stop, navigation-following, profile switcher, Slint analysis panel.
-- First step: Own `EngineProcess` + `SearchMachine` in `crates/app` (UI thread); build `EngineSpec` and `SearchConfig::profile_option_names` from the active `EngineProfile`; drain events on a timer, apply actions, store `Info`/`VerboseStats` per `NodeId` (clear the cache on a new tree, since `NodeId`s restart at 0, and call `new_game()`).
+- Task: **M3.7** Slint analysis panel (ranked lines, SAN PV, White-POV score, depth or N/N%, optional Lc0 stats columns), then the M3 milestone gate.
+- First step: project `NodeAnalysis::ranked_lines()` into a Slint row model in `analysis.rs` (headless, tested) and replace the status strip's single best line.
 
 ## Open issues and gotchas
-- Alpha-beta `MultiPV` has no default (Nibbler leaves it to the user); decide in M3.6/M4.1 whether profiles or preferences set it for arrows.
-- Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M3.6/M4/M6.
-- Provisional shortcuts reviewed in `M9.1`; re-verify `MenuItem.shortcut` vs `TextInput` focus in M5/M6.
-- `AGENTS.md` is at ~1,190 words: condense older Decisions-log entries before adding new ones.
-- Live tests: `LUFT_TEST_LC0=/path/to/lc0 LUFT_TEST_LC0_WEIGHTS=... cargo test -p luft-engine -- --ignored`.
+- Alpha-beta `MultiPV` has no default (Nibbler leaves it to the user); profiles can set it in `uci_options`. Decide in M3.7/M4.1 whether Luft should.
+- Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M4/M6.
+- Provisional shortcuts reviewed in `M9.1`.
+- `AGENTS.md` is at ~1,199 words: condense the Decisions log before adding entries.
 
 ## Waiting on the user
-- None; no blockers for **M3.6**.
+- Visual check of M3.6 (above); no blockers for **M3.7**.
 
 ## How to run
 - `./scripts/check.sh`

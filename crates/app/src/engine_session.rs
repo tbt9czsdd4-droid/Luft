@@ -1,0 +1,476 @@
+//! One running engine profile: process link, search state machine, and event draining.
+//!
+//! Lives on the UI thread and never blocks: the engine process runs on its own worker thread
+//! ([`EngineProcess`]); [`EngineSession::drain`] only empties the event channel (bounded per call)
+//! and forwards the state machine's commands and analysis into an [`AnalysisCache`].
+
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use anyhow::{Result, bail};
+use luft_engine::{
+    EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, SearchAction,
+    SearchConfig, SearchMachine, SearchRequest, SearchState,
+};
+
+use crate::analysis::AnalysisCache;
+use crate::config::EngineProfile;
+
+/// Most events handled per [`EngineSession::drain`] call, so a flood never stalls the UI.
+pub const MAX_EVENTS_PER_DRAIN: usize = 20_000;
+
+/// Sending side of an engine connection (a real [`EngineProcess`], or a recorder in tests).
+pub trait EngineLink: Send {
+    fn send_line(&self, line: String) -> Result<(), EngineError>;
+}
+
+impl EngineLink for EngineProcess {
+    fn send_line(&self, line: String) -> Result<(), EngineError> {
+        Self::send_line(self, line)
+    }
+}
+
+/// What a [`EngineSession::drain`] (or command) changed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Some node's analysis changed.
+    pub analysis_changed: bool,
+    /// Engine identity, state, or health changed.
+    pub status_changed: bool,
+    /// User-facing problems (crash, start failure, `info string ERROR`).
+    pub errors: Vec<String>,
+}
+
+/// A launched engine profile.
+pub struct EngineSession {
+    profile_id: String,
+    profile_name: String,
+    link: Box<dyn EngineLink>,
+    events: Receiver<EngineEvent>,
+    machine: SearchMachine,
+    identity: Option<EngineIdentity>,
+    failure: Option<String>,
+}
+
+impl EngineSession {
+    /// Launches `profile` (returns at once; the handshake completes in the background).
+    pub fn spawn(profile: &EngineProfile) -> Result<Self> {
+        if profile.path.as_os_str().is_empty() {
+            bail!(
+                "Engine profile \"{}\" has no path; set `path` in config.toml",
+                profile.display_name()
+            );
+        }
+        let mut spec = EngineSpec::new(profile.path.clone(), profile.args.clone());
+        spec.options = profile
+            .uci_options
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_uci_value()))
+            .collect();
+        spec.kind_override = profile.kind.forced_kind();
+        let (process, events) = EngineProcess::spawn(spec)?;
+        Ok(Self::with_link(profile, Box::new(process), events))
+    }
+
+    /// A session over an existing link and event channel (used by `spawn` and tests).
+    pub fn with_link(
+        profile: &EngineProfile,
+        link: Box<dyn EngineLink>,
+        events: Receiver<EngineEvent>,
+    ) -> Self {
+        let config = SearchConfig {
+            analysis_defaults: profile.nibbler_defaults,
+            profile_option_names: profile.uci_options.keys().cloned().collect(),
+            ..SearchConfig::default()
+        };
+        Self {
+            profile_id: profile.id.clone(),
+            profile_name: profile.display_name().to_owned(),
+            link,
+            events,
+            machine: SearchMachine::new(config),
+            identity: None,
+            failure: None,
+        }
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    /// Engine `id name` once known, else the profile name.
+    pub fn display_name(&self) -> &str {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.name.as_deref())
+            .unwrap_or(&self.profile_name)
+    }
+
+    /// Why the engine stopped working, if it did (it will not recover by itself).
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.machine.is_ready()
+    }
+
+    pub fn state(&self) -> SearchState {
+        self.machine.state()
+    }
+
+    /// Short state text: `starting`, `analysing`, `stopping`, `idle`, or `failed`.
+    pub fn state_label(&self) -> &'static str {
+        if self.failure.is_some() {
+            return "failed";
+        }
+        if !self.machine.is_ready() {
+            return "starting";
+        }
+        match self.machine.state() {
+            SearchState::Running => "analysing",
+            SearchState::Changing => "switching",
+            SearchState::Ending => "stopping",
+            SearchState::Idle => "idle",
+        }
+    }
+
+    /// Requests a search (`None` stops).
+    pub fn set_desired(
+        &mut self,
+        request: Option<SearchRequest>,
+        cache: &mut AnalysisCache,
+    ) -> DrainReport {
+        let mut report = DrainReport::default();
+        let actions = self.machine.set_desired(request);
+        self.execute(actions, cache, &mut report);
+        report
+    }
+
+    /// Sends `ucinewgame` before the next search.
+    pub fn new_game(&mut self, cache: &mut AnalysisCache) -> DrainReport {
+        let mut report = DrainReport::default();
+        let actions = self.machine.new_game();
+        self.execute(actions, cache, &mut report);
+        report
+    }
+
+    /// Handles pending engine events (at most [`MAX_EVENTS_PER_DRAIN`]).
+    pub fn drain(&mut self, cache: &mut AnalysisCache) -> DrainReport {
+        let mut report = DrainReport::default();
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
+            let event = match self.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.failure.is_none() {
+                        self.fail("Engine worker stopped unexpectedly".to_owned(), &mut report);
+                    }
+                    break;
+                }
+            };
+            self.observe(&event, cache, &mut report);
+            let actions = self.machine.handle_event(&event);
+            self.execute(actions, cache, &mut report);
+        }
+        report
+    }
+
+    /// Shuts the engine down on a background thread (quitting may take up to 2 s).
+    pub fn shutdown_in_background(self) {
+        let link = self.link;
+        let spawned = std::thread::Builder::new()
+            .name("luft-engine-shutdown".into())
+            .spawn(move || drop(link));
+        if let Err(err) = spawned {
+            eprintln!("luft: could not shut the engine down in the background: {err}");
+        }
+    }
+
+    fn observe(
+        &mut self,
+        event: &EngineEvent,
+        cache: &mut AnalysisCache,
+        report: &mut DrainReport,
+    ) {
+        match event {
+            EngineEvent::Ready { identity, .. } => {
+                cache.set_kind(identity.kind);
+                self.identity = Some(identity.clone());
+                report.status_changed = true;
+            }
+            EngineEvent::Crashed {
+                exit_code,
+                restarting,
+            } => {
+                let code = exit_code.map_or_else(|| "signal".to_owned(), |c| c.to_string());
+                let message = format!("{} crashed (exit {code})", self.display_name());
+                if *restarting {
+                    report.errors.push(format!("{message}; restarting"));
+                    report.status_changed = true;
+                } else {
+                    self.fail(message, report);
+                }
+            }
+            EngineEvent::Error(err) => {
+                let message = format!("{}: {err}", self.display_name());
+                self.fail(message, report);
+            }
+            EngineEvent::Exited(_) => report.status_changed = true,
+            EngineEvent::Line(_) | EngineEvent::Stderr(_) => {}
+        }
+    }
+
+    fn fail(&mut self, message: String, report: &mut DrainReport) {
+        report.errors.push(message.clone());
+        report.status_changed = true;
+        self.failure = Some(message);
+    }
+
+    fn execute(
+        &mut self,
+        actions: Vec<SearchAction>,
+        cache: &mut AnalysisCache,
+        report: &mut DrainReport,
+    ) {
+        for action in actions {
+            match action {
+                SearchAction::Send(line) => {
+                    if self.link.send_line(line).is_err() && self.failure.is_none() {
+                        self.fail("Engine worker stopped unexpectedly".to_owned(), report);
+                    }
+                }
+                SearchAction::EngineError(text) => {
+                    report
+                        .errors
+                        .push(format!("{}: {text}", self.display_name()));
+                }
+                SearchAction::Started { .. } | SearchAction::Ended { .. } => {
+                    cache.apply(&action);
+                    report.analysis_changed = true;
+                    report.status_changed = true;
+                }
+                SearchAction::Info(_) | SearchAction::VerboseStats(_) => {
+                    report.analysis_changed |= cache.apply(&action).is_some();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::{Arc, Mutex};
+
+    use luft_core::{EngineKind, GameTree};
+    use luft_engine::{SearchLimit, UciOption, UciOptionKind, parse_line};
+
+    use super::*;
+    use crate::config::UciOptionValue;
+
+    #[derive(Clone, Default)]
+    struct RecordingLink(Arc<Mutex<Vec<String>>>);
+
+    impl RecordingLink {
+        fn take(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .map(|mut v| std::mem::take(&mut *v))
+                .unwrap_or_default()
+        }
+    }
+
+    impl EngineLink for RecordingLink {
+        fn send_line(&self, line: String) -> Result<(), EngineError> {
+            self.0
+                .lock()
+                .map_err(|_| EngineError::WorkerGone)?
+                .push(line);
+            Ok(())
+        }
+    }
+
+    fn profile() -> EngineProfile {
+        let mut profile = EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: "/opt/stockfish".into(),
+            ..EngineProfile::default()
+        };
+        profile
+            .uci_options
+            .insert("Threads".to_owned(), UciOptionValue::Int(4));
+        profile
+    }
+
+    fn identity() -> EngineIdentity {
+        let check = |name: &str| UciOption {
+            name: name.to_owned(),
+            kind: UciOptionKind::Check {
+                default: Some(false),
+            },
+        };
+        EngineIdentity {
+            pid: 7,
+            name: Some("Stockfish 19".to_owned()),
+            author: None,
+            kind: EngineKind::AlphaBeta,
+            options: vec![check("UCI_ShowWDL")],
+            show_hidden: false,
+            skipped_options: Vec::new(),
+        }
+    }
+
+    fn session() -> (EngineSession, RecordingLink, Sender<EngineEvent>) {
+        let link = RecordingLink::default();
+        let (tx, rx) = mpsc::channel();
+        let session = EngineSession::with_link(&profile(), Box::new(link.clone()), rx);
+        (session, link, tx)
+    }
+
+    fn root_request() -> Option<SearchRequest> {
+        let tree = GameTree::new();
+        SearchRequest::for_node(&tree, tree.root(), SearchLimit::Infinite).expect("root")
+    }
+
+    #[test]
+    fn spawn_requires_a_path() {
+        let profile = EngineProfile {
+            name: "Empty".to_owned(),
+            ..EngineProfile::default()
+        };
+        let err = EngineSession::spawn(&profile).err().expect("no path");
+        assert!(err.to_string().contains("has no path"), "{err}");
+    }
+
+    #[test]
+    fn drains_events_into_commands_and_analysis() {
+        let (mut session, link, tx) = session();
+        let mut cache = AnalysisCache::new();
+        assert_eq!(session.state_label(), "starting");
+        assert_eq!(session.display_name(), "Stockfish");
+        assert_eq!(
+            session.set_desired(root_request(), &mut cache),
+            DrainReport::default()
+        );
+        assert!(link.take().is_empty());
+
+        tx.send(EngineEvent::Ready {
+            identity: identity(),
+            restarts: 0,
+        })
+        .expect("send");
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 3 score cp 20 pv e2e4 e7e5",
+        )))
+        .expect("send");
+        let report = session.drain(&mut cache);
+        assert!(report.analysis_changed && report.status_changed);
+        assert!(report.errors.is_empty());
+        // `Threads` is a profile option (sent by the process), UCI_ShowWDL a Nibbler default.
+        assert_eq!(
+            link.take(),
+            [
+                "setoption name UCI_ShowWDL value true",
+                "position startpos",
+                "go infinite"
+            ]
+        );
+        assert_eq!(session.display_name(), "Stockfish 19");
+        assert_eq!(session.state_label(), "analysing");
+        let root = GameTree::new().root();
+        assert_eq!(cache.get(root).map(|a| a.lines.len()), Some(1));
+
+        tx.send(EngineEvent::Line(parse_line("info string ERROR: bad net")))
+            .expect("send");
+        assert_eq!(
+            session.drain(&mut cache).errors,
+            ["Stockfish 19: ERROR: bad net"]
+        );
+
+        assert_eq!(session.set_desired(None, &mut cache).errors.len(), 0);
+        assert_eq!(link.take(), ["stop"]);
+        assert_eq!(session.state_label(), "stopping");
+    }
+
+    #[test]
+    fn crashes_without_restart_and_lost_workers_are_failures() {
+        let (mut session, _link, tx) = session();
+        let mut cache = AnalysisCache::new();
+        tx.send(EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: true,
+        })
+        .expect("send");
+        let report = session.drain(&mut cache);
+        assert_eq!(report.errors, ["Stockfish crashed (exit 1); restarting"]);
+        assert_eq!(session.failure(), None);
+
+        tx.send(EngineEvent::Crashed {
+            exit_code: None,
+            restarting: false,
+        })
+        .expect("send");
+        session.drain(&mut cache);
+        assert_eq!(session.failure(), Some("Stockfish crashed (exit signal)"));
+        assert_eq!(session.state_label(), "failed");
+
+        let (mut session, _link, tx) = super::tests::session();
+        drop(tx);
+        let report = session.drain(&mut cache);
+        assert_eq!(report.errors, ["Engine worker stopped unexpectedly"]);
+        assert!(session.failure().is_some());
+    }
+
+    /// Live check of the whole pipeline (opt-in via `--ignored`; `LUFT_TEST_STOCKFISH`).
+    #[test]
+    #[ignore = "requires a local Stockfish binary"]
+    fn live_stockfish_follows_navigation_without_stale_lines() {
+        use std::time::{Duration, Instant};
+
+        let path =
+            std::env::var("LUFT_TEST_STOCKFISH").unwrap_or_else(|_| "/usr/bin/stockfish".into());
+        let profile = EngineProfile {
+            id: "sf".to_owned(),
+            path: path.into(),
+            ..EngineProfile::default()
+        };
+        let mut session = EngineSession::spawn(&profile).expect("spawn");
+        let mut cache = AnalysisCache::new();
+        let mut tree = GameTree::new();
+        let e4 = tree.add_uci_move(tree.root(), "e2e4").expect("e4");
+        let pump = |session: &mut EngineSession, cache: &mut AnalysisCache, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                let report = session.drain(cache);
+                assert!(report.errors.is_empty(), "{:?}", report.errors);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        for node in [tree.root(), e4, tree.root(), e4] {
+            let request = SearchRequest::for_node(&tree, node, SearchLimit::Infinite)
+                .expect("valid")
+                .expect("searchable");
+            session.set_desired(Some(request), &mut cache);
+            pump(&mut session, &mut cache, 400);
+            let analysis = cache.get(node).expect("analysed");
+            let best = analysis.best_line().expect("a line");
+            let position = tree.node(node).expect("node").position();
+            // Every move of the PV must be legal in this node's position: no stale lines.
+            assert_eq!(
+                crate::analysis::format_san_line(position, &best.pv, usize::MAX)
+                    .split_whitespace()
+                    .filter(|t| !t.ends_with('.'))
+                    .count(),
+                best.pv.len(),
+                "PV {:?} does not belong to node {node}",
+                best.pv
+            );
+            assert!(analysis.depth.unwrap_or(0) >= 8, "{analysis:?}");
+        }
+        session.set_desired(None, &mut cache);
+        pump(&mut session, &mut cache, 200);
+        assert_eq!(session.state(), SearchState::Idle);
+    }
+}

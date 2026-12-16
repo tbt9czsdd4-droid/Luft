@@ -196,12 +196,24 @@ pub enum SearchAction {
 }
 
 /// Tunables of a [`SearchMachine`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchConfig {
+    /// Send Nibbler's analysis defaults on every `Ready` (default `true`).
+    pub analysis_defaults: bool,
     /// Option names set by the user's engine profile; analysis defaults never override them.
     pub profile_option_names: Vec<String>,
     /// Keep alpha-beta `lowerbound`/`upperbound` lines (dropped by default, like Nibbler).
     pub accept_bounds: bool,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            analysis_defaults: true,
+            profile_option_names: Vec::new(),
+            accept_bounds: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,7 +423,11 @@ impl SearchMachine {
 
     fn on_ready(&mut self, identity: EngineIdentity) -> Vec<SearchAction> {
         let mut actions = self.on_lost();
-        let mut options = analysis_default_options(&identity);
+        let mut options = if self.config.analysis_defaults {
+            analysis_default_options(&identity)
+        } else {
+            Vec::new()
+        };
         options.retain(|(name, _)| {
             !self
                 .config
@@ -739,7 +755,7 @@ mod tests {
     fn nothing_is_sent_before_ready_then_defaults_precede_the_search() {
         let mut machine = SearchMachine::new(SearchConfig {
             profile_option_names: vec!["uci_showwdl".to_owned()],
-            accept_bounds: false,
+            ..SearchConfig::default()
         });
         assert!(
             machine
@@ -1044,6 +1060,20 @@ mod tests {
         );
         assert_ne!(started(&actions), first);
         assert_eq!(machine.state(), SearchState::Running);
+    }
+
+    #[test]
+    fn analysis_defaults_can_be_disabled() {
+        let mut machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        machine.set_desired(Some(request(1, "e2e4", Color::Black)));
+        let actions = machine.handle_event(&ready(lc0(), 0));
+        assert_eq!(
+            sends(&actions),
+            ["position startpos moves e2e4", "go infinite"]
+        );
     }
 
     #[test]

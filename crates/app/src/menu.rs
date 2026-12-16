@@ -23,6 +23,8 @@ pub enum MenuCommand {
     SmartPaste,
     // View
     FlipBoard,
+    // Engine
+    ToggleAnalysis,
     // Navigate
     FirstMove,
     PrevMove,
@@ -40,7 +42,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -50,6 +52,7 @@ impl MenuCommand {
         Self::CopyPgn,
         Self::SmartPaste,
         Self::FlipBoard,
+        Self::ToggleAnalysis,
         Self::FirstMove,
         Self::PrevMove,
         Self::NextMove,
@@ -75,6 +78,7 @@ impl MenuCommand {
             Self::CopyPgn => "copy-pgn",
             Self::SmartPaste => "smart-paste",
             Self::FlipBoard => "flip-board",
+            Self::ToggleAnalysis => "toggle-analysis",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
             Self::NextMove => "next-move",
@@ -101,6 +105,7 @@ impl MenuCommand {
             "copy-pgn" => Some(Self::CopyPgn),
             "smart-paste" => Some(Self::SmartPaste),
             "flip-board" => Some(Self::FlipBoard),
+            "toggle-analysis" => Some(Self::ToggleAnalysis),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
             "next-move" => Some(Self::NextMove),
@@ -128,6 +133,7 @@ impl MenuCommand {
             Self::CopyPgn => Action::CopyPgn,
             Self::SmartPaste => Action::SmartPaste,
             Self::FlipBoard => Action::FlipBoard,
+            Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
             Self::NextMove => Action::NextMove,
@@ -154,6 +160,7 @@ impl MenuCommand {
             Self::CopyPgn => "Copy PGN",
             Self::SmartPaste => "Smart Paste",
             Self::FlipBoard => "Flip Board",
+            Self::ToggleAnalysis => "Analyse",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
             Self::NextMove => "Next Move",
@@ -186,7 +193,8 @@ impl MenuCommand {
             | Self::CopyFen
             | Self::CopyPgn
             | Self::SmartPaste
-            | Self::FlipBoard => true,
+            | Self::FlipBoard
+            | Self::ToggleAnalysis => true,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
             Self::NextMove | Self::LastMove => menu_state.can_go_forward,
@@ -206,6 +214,7 @@ impl MenuCommand {
 pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
+    pub analysis_enabled: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub can_prev_variation: bool,
@@ -223,6 +232,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
     MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
+        analysis_enabled: state.analysis_enabled(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
         can_prev_variation: tree.prev_variation(current).ok().flatten().is_some(),

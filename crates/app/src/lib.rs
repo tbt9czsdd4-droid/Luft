@@ -4,8 +4,10 @@
 //! navigation command, and keymap lookup is testable without opening a window.
 
 pub mod action;
+pub mod analysis;
 pub mod board;
 pub mod config;
+pub mod engine_session;
 pub mod file_io;
 pub mod keymap;
 pub mod menu;
@@ -15,6 +17,10 @@ pub mod pgn_store;
 pub mod state;
 
 pub use action::Action;
+pub use analysis::{
+    AnalysisCache, AnalysisLine, NodeAnalysis, format_best_line, format_count, format_progress,
+    format_san_line, format_score,
+};
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
     SquareView, grid_to_square, normalized_to_square, piece_asset_code, project_promotion_choices,
@@ -25,6 +31,7 @@ pub use config::{
     EngineKindOverride, EngineProfile, UciOptionValue, backup_path_for, load_config,
     load_config_from_path, resolve_config_path, save_config_to_path,
 };
+pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, read_and_parse_pgn_file, write_pgn_file,
 };
