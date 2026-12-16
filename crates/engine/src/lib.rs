@@ -4,6 +4,7 @@
 
 pub mod parse;
 pub mod process;
+pub mod search;
 pub mod spike;
 
 pub use parse::{
@@ -12,6 +13,10 @@ pub use parse::{
 };
 pub use process::{
     EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, ShutdownReport,
+};
+pub use search::{
+    SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchLimit, SearchMachine,
+    SearchRequest, SearchState, SearchVerboseStats, analysis_default_options,
 };
 
 /// Placeholder verification that `luft-engine` links against `luft-core`.

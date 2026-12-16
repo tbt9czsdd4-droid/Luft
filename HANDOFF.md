@@ -1,32 +1,33 @@
-# Handoff: 2026-12-16, after M3.4
+# Handoff: 2026-12-16, after M3.5
 
 ## State
-- Milestone: **M3 Engine core (4/6 tasks done)**
-- Last task commit: `M3.4` UCI process manager in `crates/engine/src/process.rs`
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 111/111 offline tests green, 2 `#[ignore]` live engine tests)
+- Milestone: **M3 Engine core (5/6 tasks done)**
+- Last task commit: `M3.5` search state machine in `crates/engine/src/search.rs`
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 128/128 offline tests green, 2 `#[ignore]` live engine tests)
 
-## Done in M3.4
-- `EngineProcess::spawn(EngineSpec) -> (EngineProcess, Receiver<EngineEvent>)` (re-exported from `luft_engine`): worker thread owns the child; stdout/stderr reader threads tag messages with a spawn **generation** so output from a dead process is ignored.
-- `EngineSpec`: program, args, `options: Vec<(String, String)>` (empty value = button), `kind_override`, `quit_timeout` (2 s), `handshake_timeout` (30 s per step), `max_auto_restarts` (2).
-- Handshake: `uci` -> collect `id`/`option` (parsed `UciOption`s) -> `setoption` only for advertised options (case-insensitive, advertised spelling; others listed in `EngineIdentity::skipped_options`) -> `isready` -> `EngineEvent::Ready { identity, restarts }`. Commands sent before `readyok` are queued and flushed after it.
-- `--show-hidden` is appended when the program file name or the `id name` matches `lc0`/`leela` (relaunch once, silently, if only `id name` revealed it). Ceres never gets it.
-- Crash = unexpected stdout EOF -> `Crashed { exit_code, restarting }`; auto-restart only if the crash happened after `readyok` and fewer than `max_auto_restarts` crashes (counter resets after 60 s healthy uptime or manual `restart()`). Startup/handshake failures -> `EngineEvent::Error` (no restart).
-- `shutdown()` / `Drop`: `stop` + `quit`, kill after `quit_timeout`; readers joined only after a clean exit. Final `EngineEvent::Exited(ShutdownReport)`.
-- Raw traffic logged at `debug` (`uci >>`, `uci <<`, `uci stderr <<`).
-- Tests: 7 mock-engine (`sh -c`) tests incl. crash/restart limit, Lc0 relaunch, quit-timeout kill, handshake timeout; live `#[ignore]` test passed against Stockfish 19 + Lc0 v0.33 (also via a non-`lc0` symlink name), no orphan processes.
+## Done in M3.5
+- `SearchMachine` (re-exported from `luft_engine`): pure, no threads. Feed it `handle_event(&EngineEvent)` plus intents `set_desired(Option<SearchRequest>)`, `halt()`, `set_option(name, value)`, `new_game()`; execute the returned `SearchAction`s (`Send(cmd)`, `Started`, `Info`, `VerboseStats`, `Ended { end: Completed | Stopped | Lost }`, `EngineError`).
+- States `Idle` / `Running` / `Changing` / `Ending` derive from `running` vs `desired`. Each new desired search gets a fresh `SearchId` (Nibbler identity semantics); an equal request is a no-op; changes while stopping are coalesced (one `stop`, only the latest desired search starts after `bestmove`).
+- `SearchRequest::for_node(tree, node, limit)` builds the full-history `position` command and side to move; returns `Ok(None)` for game-over positions. `SearchLimit`: `Infinite`, `Nodes`, `Depth`, `MoveTimeMs`, `from_node_limit`.
+- `setoption` / `ucinewgame` are held until idle; while running they restart the desired search. Runtime options re-sent on every `Ready`; unadvertised options skipped; `check` values lower-cased; advertised spelling used.
+- On `Ready`: Nibbler analysis defaults for the kind (`analysis_default_options`), only if advertised and not set by the profile (`SearchConfig::profile_option_names`), then the desired search (new id). Crash/exit/error -> `Ended { Lost }`, desired kept for the next `Ready`.
+- Filtering: output dropped with no running search; alpha-beta output dropped unless `Running`, and `lowerbound`/`upperbound` scores dropped unless `SearchConfig::accept_bounds`; MCTS output stays attributed to the running search while changing. Evals converted to White POV.
+- A natural `bestmove` (limit reached) clears `desired`; re-requesting the same node searches again.
+- Tests: 17 scripted tests incl. Stockfish lowerbound and Lc0 transcript replays from `tests/fixtures/uci/`.
 
 ## Next
-- Task: **M3.5** Search state machine (`Idle`, `Running`, `Changing`, `Ending`) with `running`/`desired` coalescing, full-history `position ... moves ...`, deferred `setoption`, Nibbler analysis defaults, limits, stale-info/bound filtering, deterministic unit tests.
-- First step: Make it a pure state machine (no threads) in `crates/engine/src/search.rs` that consumes `EngineEvent`/`EngineLine` and returns commands to send; drive it with scripted events in tests. Re-issue the desired search on `Ready { restarts > 0 }`. Convert scores with `UciEval::to_white_pov` using the searched position's side to move. Consult Nibbler `90_engine.js` (`ROADMAP.md` references) first.
+- Task: **M3.6** analysis cache, ~150 ms drain timer, `Space` start/stop, navigation-following, profile switcher, Slint analysis panel.
+- First step: Own `EngineProcess` + `SearchMachine` in `crates/app` (UI thread); build `EngineSpec` and `SearchConfig::profile_option_names` from the active `EngineProfile`; drain events on a timer, apply actions, store `Info`/`VerboseStats` per `NodeId` (clear the cache on a new tree, since `NodeId`s restart at 0, and call `new_game()`).
 
 ## Open issues and gotchas
+- Alpha-beta `MultiPV` has no default (Nibbler leaves it to the user); decide in M3.6/M4.1 whether profiles or preferences set it for arrows.
 - Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M3.6/M4/M6.
 - Provisional shortcuts reviewed in `M9.1`; re-verify `MenuItem.shortcut` vs `TextInput` focus in M5/M6.
-- `AGENTS.md` is at ~1,195 words: condense older Decisions-log entries before adding new ones.
+- `AGENTS.md` is at ~1,190 words: condense older Decisions-log entries before adding new ones.
 - Live tests: `LUFT_TEST_LC0=/path/to/lc0 LUFT_TEST_LC0_WEIGHTS=... cargo test -p luft-engine -- --ignored`.
 
 ## Waiting on the user
-- None; no blockers for **M3.5**.
+- None; no blockers for **M3.6**.
 
 ## How to run
 - `./scripts/check.sh`

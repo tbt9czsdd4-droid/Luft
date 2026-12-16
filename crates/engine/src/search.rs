@@ -1,0 +1,1148 @@
+//! Search state machine: which search the engine runs, and which output belongs to it.
+//!
+//! Pure logic with no threads or I/O, modelled on Nibbler's `90_engine.js`. The owner feeds it
+//! [`EngineEvent`]s and user intents ([`SearchMachine::set_desired`], [`SearchMachine::set_option`],
+//! ...) and executes the returned [`SearchAction`]s (UCI commands to send, analysis to store).
+//!
+//! The engine runs at most one search (`running`); the GUI wants one search (`desired`). Changing
+//! `desired` while a search runs sends `stop` once and waits for that search's `bestmove` before
+//! the next `position` + `go`, so every `go` is matched by exactly one `bestmove` and info lines
+//! can always be attributed to the search that produced them:
+//!
+//! - [`SearchState::Idle`]: nothing running; `setoption` / `ucinewgame` go out immediately.
+//! - [`SearchState::Running`]: the running search is the desired one.
+//! - [`SearchState::Changing`]: `stop` sent; the desired search starts after `bestmove`.
+//! - [`SearchState::Ending`]: `stop` sent; nothing starts after `bestmove`.
+//!
+//! Desired searches are identified by a fresh [`SearchId`], not by their parameters: a search that
+//! was stopped cannot be resumed, so re-requesting the same position after a stop starts anew.
+
+use luft_core::{Color, CoreError, EngineKind, Eval, GameTree, NodeId, ScoreBound};
+
+use crate::parse::{EngineLine, Info, UciOptionKind, VerboseMoveStats};
+use crate::process::{EngineEvent, EngineIdentity, setoption_command};
+
+/// Lc0 analysis defaults (Nibbler `forced_lc0_options` + `standard_lc0_options`).
+pub const LC0_ANALYSIS_DEFAULTS: [(&str, &str); 11] = [
+    ("VerboseMoveStats", "true"),
+    ("LogLiveStats", "true"),
+    ("MultiPV", "500"),
+    ("SmartPruningFactor", "0"),
+    ("UCI_ShowWDL", "true"),
+    ("ScoreType", "WDL_mu"),
+    ("MoveOverheadMs", "0"),
+    ("ContemptMode", "white_side_analysis"),
+    ("Contempt", "0"),
+    ("WDLCalibrationElo", "0"),
+    ("WDLEvalObjectivity", "0"),
+];
+
+/// Alpha-beta analysis defaults (Nibbler `standard_ab_options`).
+pub const ALPHA_BETA_ANALYSIS_DEFAULTS: [(&str, &str); 3] = [
+    ("UCI_ShowWDL", "true"),
+    ("Contempt", "0"),
+    ("Move Overhead", "0"),
+];
+
+/// Identifies one desired search; every call that changes the desired search mints a new id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SearchId(u64);
+
+impl SearchId {
+    /// Numeric value (for diagnostics and tests).
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// How long a search runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchLimit {
+    /// `go infinite`: runs until stopped.
+    Infinite,
+    /// `go nodes <n>`.
+    Nodes(u64),
+    /// `go depth <n>` (meaningful for alpha-beta engines only).
+    Depth(u32),
+    /// `go movetime <ms>`.
+    MoveTimeMs(u64),
+}
+
+impl SearchLimit {
+    /// Node limit from a profile (`None` or `0` = unlimited).
+    #[must_use]
+    pub fn from_node_limit(nodes: Option<u64>) -> Self {
+        match nodes {
+            Some(n) if n > 0 => Self::Nodes(n),
+            _ => Self::Infinite,
+        }
+    }
+
+    /// The UCI `go` command for this limit.
+    #[must_use]
+    pub fn go_command(self) -> String {
+        match self {
+            Self::Infinite => "go infinite".to_owned(),
+            Self::Nodes(n) => format!("go nodes {n}"),
+            Self::Depth(n) => format!("go depth {n}"),
+            Self::MoveTimeMs(ms) => format!("go movetime {ms}"),
+        }
+    }
+}
+
+/// A search the GUI wants: one game-tree node with its full move history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRequest {
+    /// Node being analysed (key for the caller's analysis cache).
+    pub node: NodeId,
+    /// Full `position startpos|fen <root> [moves ...]` command.
+    pub position: String,
+    /// Side to move in the searched position, used to convert scores to White's point of view.
+    pub side_to_move: Color,
+    pub limit: SearchLimit,
+}
+
+impl SearchRequest {
+    /// Builds the request for `node`, or `Ok(None)` if the position is game over
+    /// (checkmate, stalemate, insufficient material), which is never searched.
+    pub fn for_node(
+        tree: &GameTree,
+        node: NodeId,
+        limit: SearchLimit,
+    ) -> Result<Option<Self>, CoreError> {
+        let position = tree.uci_position_command(node)?;
+        let Some(state) = tree.node(node).map(luft_core::GameNode::position) else {
+            return Err(CoreError::InvalidNodeId(node));
+        };
+        if state.is_game_over() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            node,
+            position,
+            side_to_move: state.turn(),
+            limit,
+        }))
+    }
+}
+
+/// Lifecycle state, derived from the running and desired searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchState {
+    Idle,
+    Running,
+    Changing,
+    Ending,
+}
+
+/// Why a search ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchEnd {
+    /// The engine finished on its own (limit reached); carries its `bestmove`.
+    Completed {
+        best: Option<String>,
+        ponder: Option<String>,
+    },
+    /// Stopped by Luft (halt, navigation, option change, new game).
+    Stopped,
+    /// The engine process crashed or exited during the search.
+    Lost,
+}
+
+/// An `info` line accepted for a running search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchInfo {
+    pub search: SearchId,
+    pub node: NodeId,
+    /// Raw parsed line (scores in side-to-move point of view).
+    pub info: Info,
+    /// Score/WDL of the line converted to White's point of view, if present.
+    pub eval: Option<Eval>,
+}
+
+/// An Lc0 `VerboseMoveStats` line accepted for a running search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchVerboseStats {
+    pub search: SearchId,
+    pub node: NodeId,
+    /// Raw parsed line (values in root side-to-move point of view).
+    pub stats: VerboseMoveStats,
+    /// WDL / Q of the line converted to White's point of view, if present.
+    pub eval: Option<Eval>,
+}
+
+/// Something the owner of a [`SearchMachine`] must do or may record.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SearchAction {
+    /// Write this UCI command to the engine.
+    Send(String),
+    /// A search was started (`position` + `go` were just sent).
+    Started {
+        search: SearchId,
+        node: NodeId,
+    },
+    /// Analysis for the running search.
+    Info(SearchInfo),
+    VerboseStats(SearchVerboseStats),
+    /// A search ended; its analysis is final.
+    Ended {
+        search: SearchId,
+        node: NodeId,
+        end: SearchEnd,
+    },
+    /// An engine `info string ERROR ...` message (text after `info string`).
+    EngineError(String),
+}
+
+/// Tunables of a [`SearchMachine`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchConfig {
+    /// Option names set by the user's engine profile; analysis defaults never override them.
+    pub profile_option_names: Vec<String>,
+    /// Keep alpha-beta `lowerbound`/`upperbound` lines (dropped by default, like Nibbler).
+    pub accept_bounds: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveSearch {
+    id: SearchId,
+    request: SearchRequest,
+}
+
+/// A command that may only be sent while no search is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IdleCommand {
+    SetOption { name: String, value: String },
+    NewGame,
+}
+
+/// The search state machine; see the module docs.
+#[derive(Debug)]
+pub struct SearchMachine {
+    config: SearchConfig,
+    /// `Some` between `Ready` and a crash/exit/error.
+    identity: Option<EngineIdentity>,
+    running: Option<ActiveSearch>,
+    desired: Option<ActiveSearch>,
+    /// Commands held until the engine is idle (and ready).
+    held: Vec<IdleCommand>,
+    /// Options set at runtime, re-sent after every (re)start of the engine.
+    runtime_options: Vec<(String, String)>,
+    next_id: u64,
+}
+
+impl SearchMachine {
+    #[must_use]
+    pub fn new(config: SearchConfig) -> Self {
+        Self {
+            config,
+            identity: None,
+            running: None,
+            desired: None,
+            held: Vec::new(),
+            runtime_options: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn state(&self) -> SearchState {
+        match (&self.running, &self.desired) {
+            (None, _) => SearchState::Idle,
+            (Some(running), Some(desired)) if running.id == desired.id => SearchState::Running,
+            (Some(_), Some(_)) => SearchState::Changing,
+            (Some(_), None) => SearchState::Ending,
+        }
+    }
+
+    /// Whether the engine finished its handshake and has not crashed or exited since.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.identity.is_some()
+    }
+
+    /// Engine kind once ready (filters info differently for alpha-beta and MCTS).
+    #[must_use]
+    pub fn kind(&self) -> Option<EngineKind> {
+        self.identity.as_ref().map(|identity| identity.kind)
+    }
+
+    /// The search the engine is currently running, if any.
+    #[must_use]
+    pub fn running(&self) -> Option<(SearchId, &SearchRequest)> {
+        self.running.as_ref().map(|s| (s.id, &s.request))
+    }
+
+    /// The search Luft wants to run, if any.
+    #[must_use]
+    pub fn desired(&self) -> Option<(SearchId, &SearchRequest)> {
+        self.desired.as_ref().map(|s| (s.id, &s.request))
+    }
+
+    /// Requests a search (`None` halts). A request equal to the current desired one is a no-op;
+    /// anything else stops the running search (once) and starts the new one after `bestmove`.
+    pub fn set_desired(&mut self, request: Option<SearchRequest>) -> Vec<SearchAction> {
+        if self.desired.as_ref().map(|s| &s.request) == request.as_ref() {
+            return Vec::new();
+        }
+        let next = request.map(|request| self.mint(request));
+        self.replace_desired(next)
+    }
+
+    /// Stops the current search, if any (same as `set_desired(None)`).
+    pub fn halt(&mut self) -> Vec<SearchAction> {
+        self.set_desired(None)
+    }
+
+    /// Sets a UCI option (empty `value` presses a button). Sent at once when idle; otherwise held
+    /// until `bestmove`, and a desired search restarts so the option takes effect. Options are
+    /// re-sent after an engine restart; unadvertised options are skipped with a warning.
+    pub fn set_option(&mut self, name: &str, value: &str) -> Vec<SearchAction> {
+        self.held.retain(|cmd| {
+            !matches!(cmd, IdleCommand::SetOption { name: held, .. } if held.eq_ignore_ascii_case(name))
+        });
+        self.held.push(IdleCommand::SetOption {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        });
+        self.after_idle_command()
+    }
+
+    /// Sends `ucinewgame` (when idle), restarting a desired search afterwards.
+    pub fn new_game(&mut self) -> Vec<SearchAction> {
+        if !self.held.contains(&IdleCommand::NewGame) {
+            self.held.push(IdleCommand::NewGame);
+        }
+        self.after_idle_command()
+    }
+
+    /// Feeds one engine event; returns what to send and what to record.
+    pub fn handle_event(&mut self, event: &EngineEvent) -> Vec<SearchAction> {
+        match event {
+            EngineEvent::Ready { identity, .. } => self.on_ready(identity.clone()),
+            EngineEvent::Line(line) => self.handle_line(line),
+            EngineEvent::Stderr(_) => Vec::new(),
+            EngineEvent::Crashed { .. } | EngineEvent::Error(_) | EngineEvent::Exited(_) => {
+                self.on_lost()
+            }
+        }
+    }
+
+    /// Feeds one parsed engine stdout line (part of [`Self::handle_event`]).
+    pub fn handle_line(&mut self, line: &EngineLine) -> Vec<SearchAction> {
+        match line {
+            EngineLine::Info(info) => self.on_info(info).into_iter().collect(),
+            EngineLine::VerboseMoveStats(stats) => self.on_verbose(stats).into_iter().collect(),
+            EngineLine::InfoString(text) if text.starts_with("ERROR") => {
+                vec![SearchAction::EngineError(text.clone())]
+            }
+            EngineLine::BestMove { best, ponder } => self.on_bestmove(best, ponder),
+            _ => Vec::new(),
+        }
+    }
+
+    fn mint(&mut self, request: SearchRequest) -> ActiveSearch {
+        self.next_id += 1;
+        ActiveSearch {
+            id: SearchId(self.next_id),
+            request,
+        }
+    }
+
+    fn replace_desired(&mut self, next: Option<ActiveSearch>) -> Vec<SearchAction> {
+        let was_running = self.state() == SearchState::Running;
+        self.desired = next;
+        if self.running.is_some() {
+            if was_running && self.state() != SearchState::Running {
+                return vec![SearchAction::Send("stop".to_owned())];
+            }
+            Vec::new()
+        } else {
+            self.flush_and_start()
+        }
+    }
+
+    fn after_idle_command(&mut self) -> Vec<SearchAction> {
+        match self.state() {
+            SearchState::Idle => self.flush_and_start(),
+            // Restart the desired search so the held command applies after `bestmove`.
+            SearchState::Running => {
+                let restarted = self.desired.clone().map(|s| self.mint(s.request));
+                self.replace_desired(restarted)
+            }
+            SearchState::Changing | SearchState::Ending => Vec::new(),
+        }
+    }
+
+    /// When idle and ready: sends held commands, then starts the desired search.
+    fn flush_and_start(&mut self) -> Vec<SearchAction> {
+        let Some(identity) = &self.identity else {
+            return Vec::new();
+        };
+        debug_assert!(self.running.is_none());
+        let mut actions = Vec::new();
+        for cmd in std::mem::take(&mut self.held) {
+            match cmd {
+                IdleCommand::NewGame => actions.push(SearchAction::Send("ucinewgame".to_owned())),
+                IdleCommand::SetOption { name, value } => {
+                    if let Some((name, value)) = resolve_option(identity, &name, &value) {
+                        actions.push(SearchAction::Send(setoption_command(&name, &value)));
+                        self.runtime_options
+                            .retain(|(held, _)| !held.eq_ignore_ascii_case(&name));
+                        self.runtime_options.push((name, value));
+                    } else {
+                        log::warn!("engine does not advertise option {name:?}; not sent");
+                    }
+                }
+            }
+        }
+        if let Some(search) = self.desired.clone() {
+            actions.push(SearchAction::Send(search.request.position.clone()));
+            actions.push(SearchAction::Send(search.request.limit.go_command()));
+            actions.push(SearchAction::Started {
+                search: search.id,
+                node: search.request.node,
+            });
+            self.running = Some(search);
+        }
+        actions
+    }
+
+    fn on_ready(&mut self, identity: EngineIdentity) -> Vec<SearchAction> {
+        let mut actions = self.on_lost();
+        let mut options = analysis_default_options(&identity);
+        options.retain(|(name, _)| {
+            !self
+                .config
+                .profile_option_names
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(name))
+        });
+        options.extend(
+            self.runtime_options
+                .iter()
+                .filter_map(|(name, value)| resolve_option(&identity, name, value)),
+        );
+        actions.extend(
+            options
+                .into_iter()
+                .map(|(name, value)| SearchAction::Send(setoption_command(&name, &value))),
+        );
+        self.identity = Some(identity);
+        // A fresh id after a (re)start keeps searches of different processes apart.
+        let desired = self.desired.take().map(|s| self.mint(s.request));
+        self.desired = desired;
+        actions.extend(self.flush_and_start());
+        actions
+    }
+
+    /// The engine is gone (crash, exit, error) or restarted: no search is running any more.
+    fn on_lost(&mut self) -> Vec<SearchAction> {
+        self.identity = None;
+        // `desired` is kept and re-issued (with a fresh id) on the next `Ready`.
+        let Some(running) = self.running.take() else {
+            return Vec::new();
+        };
+        vec![SearchAction::Ended {
+            search: running.id,
+            node: running.request.node,
+            end: SearchEnd::Lost,
+        }]
+    }
+
+    fn on_bestmove(&mut self, best: &Option<String>, ponder: &Option<String>) -> Vec<SearchAction> {
+        let Some(completed) = self.running.take() else {
+            log::debug!("ignoring bestmove with no running search");
+            return Vec::new();
+        };
+        let finished_naturally = self.desired.as_ref().is_some_and(|d| d.id == completed.id);
+        let end = if finished_naturally {
+            // The engine reached its limit; nothing more to search until asked again.
+            self.desired = None;
+            SearchEnd::Completed {
+                best: best.clone(),
+                ponder: ponder.clone(),
+            }
+        } else {
+            SearchEnd::Stopped
+        };
+        let mut actions = vec![SearchAction::Ended {
+            search: completed.id,
+            node: completed.request.node,
+            end,
+        }];
+        actions.extend(self.flush_and_start());
+        actions
+    }
+
+    /// The running search a line may be attributed to, if the line is not stale.
+    fn current_for_output(&self) -> Option<&ActiveSearch> {
+        let running = self.running.as_ref()?;
+        match self.kind()? {
+            EngineKind::Mcts => Some(running),
+            // Alpha-beta engines emit truncated PVs once stopped: keep only the desired search.
+            EngineKind::AlphaBeta => (self.state() == SearchState::Running).then_some(running),
+        }
+    }
+
+    fn on_info(&self, info: &Info) -> Option<SearchAction> {
+        let search = self.current_for_output()?;
+        if info.bound != ScoreBound::Exact
+            && info.score.is_some()
+            && self.kind() == Some(EngineKind::AlphaBeta)
+            && !self.config.accept_bounds
+        {
+            return None;
+        }
+        let side = search.request.side_to_move;
+        Some(SearchAction::Info(SearchInfo {
+            search: search.id,
+            node: search.request.node,
+            info: info.clone(),
+            eval: info.eval().map(|eval| eval.to_white_pov(side)),
+        }))
+    }
+
+    fn on_verbose(&self, stats: &VerboseMoveStats) -> Option<SearchAction> {
+        let search = self.current_for_output()?;
+        let side = search.request.side_to_move;
+        Some(SearchAction::VerboseStats(SearchVerboseStats {
+            search: search.id,
+            node: search.request.node,
+            stats: stats.clone(),
+            eval: stats.eval().map(|eval| eval.to_white_pov(side)),
+        }))
+    }
+}
+
+/// Nibbler's analysis defaults for the engine's kind, limited to options it advertises
+/// (advertised spelling; combo values must be one of the advertised `var`s).
+#[must_use]
+pub fn analysis_default_options(identity: &EngineIdentity) -> Vec<(String, String)> {
+    let defaults: &[(&str, &str)] = match identity.kind {
+        EngineKind::Mcts => &LC0_ANALYSIS_DEFAULTS,
+        EngineKind::AlphaBeta => &ALPHA_BETA_ANALYSIS_DEFAULTS,
+    };
+    defaults
+        .iter()
+        .filter_map(|&(name, value)| resolve_option(identity, name, value))
+        .collect()
+}
+
+/// Matches `name` against the advertised options: returns the advertised spelling and the value
+/// to send (lower-case booleans for `check`), or `None` if not advertised or not a valid combo var.
+fn resolve_option(identity: &EngineIdentity, name: &str, value: &str) -> Option<(String, String)> {
+    let option = identity.option(name)?;
+    let value = match &option.kind {
+        UciOptionKind::Check { .. } => value.to_ascii_lowercase(),
+        UciOptionKind::Combo { vars, .. } => {
+            let var = vars.iter().find(|var| var.eq_ignore_ascii_case(value))?;
+            var.clone()
+        }
+        _ => value.to_owned(),
+    };
+    Some((option.name.clone(), value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse_line;
+    use luft_core::{CastlingMode, Score, Wdl};
+
+    const SF_MULTIPV: &str = include_str!("../../../tests/fixtures/uci/stockfish19_multipv.txt");
+    const SF_BOUND: &str = include_str!("../../../tests/fixtures/uci/stockfish19_lowerbound.txt");
+    const LC0: &str = include_str!("../../../tests/fixtures/uci/lc0_v033_verbose.txt");
+
+    /// Identity built from the handshake part of a recorded transcript.
+    fn identity(transcript: &str, kind: EngineKind) -> EngineIdentity {
+        let mut identity = EngineIdentity {
+            pid: 1,
+            name: None,
+            author: None,
+            kind,
+            options: Vec::new(),
+            show_hidden: kind == EngineKind::Mcts,
+            skipped_options: Vec::new(),
+        };
+        for line in transcript.lines() {
+            match parse_line(line) {
+                EngineLine::IdName(name) => identity.name = Some(name),
+                EngineLine::Option(option) => identity.options.push(option),
+                EngineLine::UciOk => break,
+                _ => {}
+            }
+        }
+        identity
+    }
+
+    fn stockfish() -> EngineIdentity {
+        identity(SF_MULTIPV, EngineKind::AlphaBeta)
+    }
+
+    fn lc0() -> EngineIdentity {
+        identity(LC0, EngineKind::Mcts)
+    }
+
+    fn ready(identity: EngineIdentity, restarts: u32) -> EngineEvent {
+        EngineEvent::Ready { identity, restarts }
+    }
+
+    fn line(text: &str) -> EngineEvent {
+        EngineEvent::Line(parse_line(text))
+    }
+
+    fn sends(actions: &[SearchAction]) -> Vec<&str> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                SearchAction::Send(cmd) => Some(cmd.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn request(node: u32, moves: &str, side_to_move: Color) -> SearchRequest {
+        let mut tree = GameTree::new();
+        let mut id = tree.root();
+        for mv in moves.split_whitespace() {
+            id = tree.add_uci_move(id, mv).expect("legal test move");
+        }
+        let mut request = SearchRequest::for_node(&tree, id, SearchLimit::Infinite)
+            .expect("valid node")
+            .expect("not game over");
+        assert_eq!(request.side_to_move, side_to_move);
+        // Distinct fake node ids keep requests apart even for equal positions.
+        request.node = tree_node(node);
+        request
+    }
+
+    fn tree_node(n: u32) -> NodeId {
+        let mut tree = GameTree::new();
+        let mut id = tree.root();
+        let moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
+        for i in 0..n {
+            id = tree
+                .add_uci_move(id, moves[i as usize % 4])
+                .expect("legal shuffle");
+        }
+        id
+    }
+
+    fn started(actions: &[SearchAction]) -> SearchId {
+        actions
+            .iter()
+            .find_map(|a| match a {
+                SearchAction::Started { search, .. } => Some(*search),
+                _ => None,
+            })
+            .expect("a search was started")
+    }
+
+    /// Ready Stockfish machine with no profile options, running `req`.
+    fn running_sf(req: SearchRequest) -> (SearchMachine, SearchId) {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        machine.handle_event(&ready(stockfish(), 0));
+        let actions = machine.set_desired(Some(req));
+        (machine, started(&actions))
+    }
+
+    #[test]
+    fn requests_carry_full_history_and_skip_game_over_positions() {
+        let mut tree = GameTree::new();
+        let e4 = tree.add_uci_move(tree.root(), "e2e4").expect("e4");
+        let e5 = tree.add_uci_move(e4, "e7e5").expect("e5");
+        let req = SearchRequest::for_node(&tree, e5, SearchLimit::Nodes(5))
+            .expect("valid")
+            .expect("searchable");
+        assert_eq!(req.position, "position startpos moves e2e4 e7e5");
+        assert_eq!(req.side_to_move, Color::White);
+        assert_eq!(req.node, e5);
+
+        let fen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1";
+        let mut tree = GameTree::from_fen(fen, CastlingMode::Standard).expect("fen");
+        let mate = tree.add_uci_move(tree.root(), "d1d8").expect("mate");
+        let root = SearchRequest::for_node(&tree, tree.root(), SearchLimit::Infinite)
+            .expect("valid")
+            .expect("searchable");
+        assert_eq!(root.position, format!("position fen {fen}"));
+        assert_eq!(
+            SearchRequest::for_node(&tree, mate, SearchLimit::Infinite).expect("valid"),
+            None
+        );
+    }
+
+    #[test]
+    fn limits_map_to_go_commands() {
+        assert_eq!(SearchLimit::Infinite.go_command(), "go infinite");
+        assert_eq!(
+            SearchLimit::Nodes(10_000_000).go_command(),
+            "go nodes 10000000"
+        );
+        assert_eq!(SearchLimit::Depth(22).go_command(), "go depth 22");
+        assert_eq!(
+            SearchLimit::MoveTimeMs(5000).go_command(),
+            "go movetime 5000"
+        );
+        assert_eq!(SearchLimit::from_node_limit(Some(0)), SearchLimit::Infinite);
+        assert_eq!(SearchLimit::from_node_limit(None), SearchLimit::Infinite);
+        assert_eq!(SearchLimit::from_node_limit(Some(7)), SearchLimit::Nodes(7));
+    }
+
+    #[test]
+    fn analysis_defaults_follow_kind_and_advertised_options() {
+        let sf: Vec<_> = analysis_default_options(&stockfish());
+        // Stockfish 19 no longer has `Contempt`.
+        assert_eq!(
+            sf,
+            [
+                ("UCI_ShowWDL".to_owned(), "true".to_owned()),
+                ("Move Overhead".to_owned(), "0".to_owned()),
+            ]
+        );
+        let mcts: Vec<_> = analysis_default_options(&lc0())
+            .into_iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect();
+        assert_eq!(
+            mcts,
+            [
+                "VerboseMoveStats=true",
+                "LogLiveStats=true",
+                "MultiPV=500",
+                "SmartPruningFactor=0",
+                "UCI_ShowWDL=true",
+                "ScoreType=WDL_mu",
+                "MoveOverheadMs=0",
+                "ContemptMode=white_side_analysis",
+                "Contempt=0",
+                "WDLCalibrationElo=0",
+                "WDLEvalObjectivity=0",
+            ]
+        );
+        // A combo value the engine does not offer is not sent.
+        let mut old_lc0 = lc0();
+        for option in &mut old_lc0.options {
+            if let UciOptionKind::Combo { vars, .. } = &mut option.kind {
+                vars.retain(|v| v != "WDL_mu");
+            }
+        }
+        assert!(
+            !analysis_default_options(&old_lc0)
+                .iter()
+                .any(|(n, _)| n == "ScoreType")
+        );
+    }
+
+    #[test]
+    fn nothing_is_sent_before_ready_then_defaults_precede_the_search() {
+        let mut machine = SearchMachine::new(SearchConfig {
+            profile_option_names: vec!["uci_showwdl".to_owned()],
+            accept_bounds: false,
+        });
+        assert!(
+            machine
+                .set_desired(Some(request(1, "e2e4", Color::Black)))
+                .is_empty()
+        );
+        assert!(machine.set_option("MultiPV", "3").is_empty());
+        assert_eq!(machine.state(), SearchState::Idle);
+        assert!(!machine.is_ready());
+
+        let actions = machine.handle_event(&ready(stockfish(), 0));
+        assert_eq!(
+            sends(&actions),
+            [
+                // The profile sets UCI_ShowWDL itself, so the default is not sent.
+                "setoption name Move Overhead value 0",
+                "setoption name MultiPV value 3",
+                "position startpos moves e2e4",
+                "go infinite",
+            ]
+        );
+        assert_eq!(machine.state(), SearchState::Running);
+        assert_eq!(machine.kind(), Some(EngineKind::AlphaBeta));
+        assert!(matches!(actions.last(), Some(SearchAction::Started { .. })));
+    }
+
+    #[test]
+    fn equal_request_is_a_noop_and_changes_coalesce_to_the_latest() {
+        let (mut machine, first) = running_sf(request(1, "e2e4", Color::Black));
+        assert!(
+            machine
+                .set_desired(Some(request(1, "e2e4", Color::Black)))
+                .is_empty()
+        );
+
+        let actions = machine.set_desired(Some(request(2, "d2d4", Color::Black)));
+        assert_eq!(sends(&actions), ["stop"]);
+        assert_eq!(machine.state(), SearchState::Changing);
+        // Further changes while waiting for bestmove send nothing.
+        assert!(
+            machine
+                .set_desired(Some(request(3, "c2c4", Color::Black)))
+                .is_empty()
+        );
+        assert!(machine.halt().is_empty());
+        assert_eq!(machine.state(), SearchState::Ending);
+        assert!(
+            machine
+                .set_desired(Some(request(4, "g1f3", Color::Black)))
+                .is_empty()
+        );
+
+        let actions = machine.handle_event(&line("bestmove e7e5 ponder g1f3"));
+        assert_eq!(
+            actions[0],
+            SearchAction::Ended {
+                search: first,
+                node: tree_node(1),
+                end: SearchEnd::Stopped
+            }
+        );
+        assert_eq!(
+            sends(&actions),
+            ["position startpos moves g1f3", "go infinite"]
+        );
+        assert_eq!(machine.state(), SearchState::Running);
+        assert_eq!(machine.running().map(|(_, r)| r.node), Some(tree_node(4)));
+    }
+
+    #[test]
+    fn halt_ends_without_a_new_search() {
+        let (mut machine, first) = running_sf(request(1, "e2e4", Color::Black));
+        assert_eq!(sends(&machine.halt()), ["stop"]);
+        assert_eq!(machine.state(), SearchState::Ending);
+        assert!(machine.halt().is_empty());
+        let actions = machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(
+            actions,
+            [SearchAction::Ended {
+                search: first,
+                node: tree_node(1),
+                end: SearchEnd::Stopped
+            }]
+        );
+        assert_eq!(machine.state(), SearchState::Idle);
+        // A stray bestmove while idle is ignored.
+        assert!(machine.handle_event(&line("bestmove e7e5")).is_empty());
+    }
+
+    #[test]
+    fn resuming_the_same_position_after_stop_starts_a_new_search() {
+        let req = request(1, "e2e4", Color::Black);
+        let (mut machine, first) = running_sf(req.clone());
+        assert_eq!(sends(&machine.halt()), ["stop"]);
+        assert!(machine.set_desired(Some(req)).is_empty());
+        assert_eq!(machine.state(), SearchState::Changing);
+        let actions = machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(
+            sends(&actions),
+            ["position startpos moves e2e4", "go infinite"]
+        );
+        assert_ne!(started(&actions), first);
+    }
+
+    #[test]
+    fn limited_search_completes_and_reports_bestmove() {
+        let mut req = request(1, "e2e4", Color::Black);
+        req.limit = SearchLimit::Nodes(1500);
+        let (mut machine, first) = running_sf(req.clone());
+        let actions = machine.handle_event(&line("bestmove c7c5 ponder g1f3"));
+        assert_eq!(
+            actions,
+            [SearchAction::Ended {
+                search: first,
+                node: tree_node(1),
+                end: SearchEnd::Completed {
+                    best: Some("c7c5".to_owned()),
+                    ponder: Some("g1f3".to_owned())
+                }
+            }]
+        );
+        assert_eq!(machine.state(), SearchState::Idle);
+        assert!(machine.desired().is_none());
+        // Asking again explicitly searches again.
+        let actions = machine.set_desired(Some(req));
+        assert_eq!(
+            sends(&actions),
+            ["position startpos moves e2e4", "go nodes 1500"]
+        );
+    }
+
+    #[test]
+    fn options_are_held_while_running_and_restart_the_search() {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        machine.handle_event(&ready(stockfish(), 0));
+        // Idle: sent at once, advertised spelling, booleans lower-cased.
+        assert_eq!(
+            sends(&machine.set_option("uci_showwdl", "True")),
+            ["setoption name UCI_ShowWDL value true"]
+        );
+        assert!(sends(&machine.set_option("NoSuchOption", "1")).is_empty());
+
+        let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
+        assert_eq!(sends(&machine.set_option("MultiPV", "2")), ["stop"]);
+        assert!(machine.set_option("multipv", "3").is_empty());
+        assert!(machine.set_option("Clear Hash", "").is_empty());
+        let actions = machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(
+            sends(&actions),
+            [
+                "setoption name MultiPV value 3",
+                "setoption name Clear Hash",
+                "position startpos moves e2e4",
+                "go infinite",
+            ]
+        );
+        assert_ne!(started(&actions), first);
+    }
+
+    #[test]
+    fn new_game_sends_ucinewgame_when_idle() {
+        let (mut machine, _) = running_sf(request(1, "e2e4", Color::Black));
+        assert_eq!(sends(&machine.new_game()), ["stop"]);
+        assert!(machine.new_game().is_empty());
+        let actions = machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(
+            sends(&actions),
+            ["ucinewgame", "position startpos moves e2e4", "go infinite"]
+        );
+        machine.halt();
+        machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(sends(&machine.new_game()), ["ucinewgame"]);
+    }
+
+    #[test]
+    fn alpha_beta_info_is_dropped_when_stale_or_bounded() {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        machine.handle_event(&ready(stockfish(), 0));
+        let info = "info depth 10 multipv 1 score cp 30 wdl 100 800 100 pv e7e5";
+        assert!(machine.handle_event(&line(info)).is_empty(), "idle");
+
+        let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
+        let actions = machine.handle_event(&line(info));
+        let [SearchAction::Info(accepted)] = actions.as_slice() else {
+            panic!("expected one info, got {actions:?}");
+        };
+        assert_eq!(accepted.search, first);
+        assert_eq!(accepted.node, tree_node(1));
+        // Black to move: +30 for Black is -30 for White.
+        let eval = accepted.eval.expect("eval");
+        assert_eq!(eval.score, Some(Score::Cp(-30)));
+        assert_eq!(
+            eval.wdl,
+            Some(Wdl {
+                win: 100,
+                draw: 800,
+                loss: 100
+            })
+        );
+        // Lines without a score (currmove updates) still pass.
+        assert_eq!(
+            machine
+                .handle_event(&line("info depth 10 currmove e7e5 currmovenumber 1"))
+                .len(),
+            1
+        );
+        assert!(
+            machine
+                .handle_event(&line("info depth 11 score cp 50 lowerbound pv e7e5"))
+                .is_empty()
+        );
+        assert_eq!(
+            machine.handle_event(&line("info string ERROR: NNUE file not found")),
+            [SearchAction::EngineError(
+                "ERROR: NNUE file not found".to_owned()
+            )]
+        );
+
+        machine.set_desired(Some(request(2, "d2d4", Color::Black)));
+        assert!(machine.handle_event(&line(info)).is_empty(), "changing");
+        machine.halt();
+        assert!(machine.handle_event(&line(info)).is_empty(), "ending");
+    }
+
+    #[test]
+    fn bounds_are_kept_when_configured() {
+        let mut machine = SearchMachine::new(SearchConfig {
+            accept_bounds: true,
+            ..SearchConfig::default()
+        });
+        machine.handle_event(&ready(stockfish(), 0));
+        machine.set_desired(Some(request(1, "e2e4", Color::Black)));
+        let actions = machine.handle_event(&line("info depth 11 score cp 50 lowerbound pv e7e5"));
+        let [SearchAction::Info(info)] = actions.as_slice() else {
+            panic!("expected info, got {actions:?}");
+        };
+        // Black's lower bound is White's upper bound.
+        assert_eq!(info.eval.map(|e| e.bound), Some(ScoreBound::Upper));
+    }
+
+    #[test]
+    fn mcts_output_stays_attributed_to_the_running_search_while_changing() {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        machine.handle_event(&ready(lc0(), 0));
+        let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
+        machine.set_desired(Some(request(2, "d2d4", Color::Black)));
+        assert_eq!(machine.state(), SearchState::Changing);
+
+        let actions = machine.handle_event(&line(
+            "info string g7g5  (378 ) N:       1 (+ 0) (P:  0.74%) (WL: -0.71551) (D: 0.203) \
+             (M: 145.0) (Q: -0.71551) (U: 0.27271) (S: -0.44176) (V: -0.7145) ",
+        ));
+        let [SearchAction::VerboseStats(stats)] = actions.as_slice() else {
+            panic!("expected verbose stats, got {actions:?}");
+        };
+        assert_eq!((stats.search, stats.node), (first, tree_node(1)));
+        let q = stats.eval.and_then(|e| e.q).expect("q");
+        assert!((q - 0.71551).abs() < 1e-9, "White POV q, got {q}");
+
+        let actions = machine.handle_event(&line("info depth 5 nodes 99 score cp 10 pv e7e5"));
+        assert!(matches!(actions.as_slice(), [SearchAction::Info(i)] if i.search == first));
+    }
+
+    #[test]
+    fn crash_loses_the_search_and_ready_restores_options_and_search() {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        machine.handle_event(&ready(stockfish(), 0));
+        machine.set_option("MultiPV", "4");
+        let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
+
+        let actions = machine.handle_event(&EngineEvent::Crashed {
+            exit_code: Some(139),
+            restarting: true,
+        });
+        assert_eq!(
+            actions,
+            [SearchAction::Ended {
+                search: first,
+                node: tree_node(1),
+                end: SearchEnd::Lost
+            }]
+        );
+        assert!(!machine.is_ready());
+        assert_eq!(machine.state(), SearchState::Idle);
+        assert!(
+            machine
+                .handle_event(&line("info depth 3 score cp 1 pv e7e5"))
+                .is_empty()
+        );
+        assert!(machine.handle_event(&line("bestmove e7e5")).is_empty());
+
+        let actions = machine.handle_event(&ready(stockfish(), 1));
+        assert_eq!(
+            sends(&actions),
+            [
+                "setoption name UCI_ShowWDL value true",
+                "setoption name Move Overhead value 0",
+                "setoption name MultiPV value 4",
+                "position startpos moves e2e4",
+                "go infinite",
+            ]
+        );
+        assert_ne!(started(&actions), first);
+        assert_eq!(machine.state(), SearchState::Running);
+    }
+
+    #[test]
+    fn halted_search_is_not_resumed_after_a_crash() {
+        let (mut machine, _) = running_sf(request(1, "e2e4", Color::Black));
+        machine.halt();
+        machine.handle_event(&EngineEvent::Crashed {
+            exit_code: None,
+            restarting: true,
+        });
+        let actions = machine.handle_event(&ready(stockfish(), 1));
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, SearchAction::Started { .. }))
+        );
+        assert_eq!(machine.state(), SearchState::Idle);
+    }
+
+    #[test]
+    fn stockfish_transcript_drops_the_lowerbound_line() {
+        let fen = "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP1B1PPP/R2QKB1R w KQ - 0 8";
+        let mut tree = GameTree::from_fen(fen, CastlingMode::Standard).expect("fen");
+        let node = tree.add_uci_move(tree.root(), "c4d5").expect("c4d5");
+        let mut req = SearchRequest::for_node(&tree, node, SearchLimit::MoveTimeMs(5000))
+            .expect("valid")
+            .expect("searchable");
+        assert_eq!(req.position, format!("position fen {fen} moves c4d5"));
+        req.limit = SearchLimit::MoveTimeMs(5000);
+        let (mut machine, search) = running_sf(req);
+
+        let mut infos = Vec::new();
+        let mut ended = None;
+        for text in SF_BOUND.lines() {
+            for action in machine.handle_event(&line(text)) {
+                match action {
+                    SearchAction::Info(info) => infos.push(info),
+                    SearchAction::Ended { end, .. } => ended = Some(end),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+        assert_eq!(infos.len(), 5);
+        assert!(infos.iter().all(|i| i.search == search && i.node == node));
+        let last = infos.last().and_then(|i| i.eval).expect("eval");
+        assert_eq!(last.score, Some(Score::Cp(121)));
+        assert_eq!(
+            ended,
+            Some(SearchEnd::Completed {
+                best: Some("e6d5".to_owned()),
+                ponder: Some("f1d3".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn lc0_transcript_replays_into_one_completed_search() {
+        let mut machine = SearchMachine::new(SearchConfig::default());
+        let mut req = request(1, "e2e4", Color::Black);
+        req.limit = SearchLimit::Nodes(1500);
+        machine.set_desired(Some(req));
+        let actions = machine.handle_event(&ready(lc0(), 0));
+        let search = started(&actions);
+        assert_eq!(
+            sends(&actions)[sends(&actions).len() - 2..],
+            ["position startpos moves e2e4", "go nodes 1500"]
+        );
+
+        let (mut infos, mut verbose, mut ended) = (0, 0, Vec::new());
+        let first_search = LC0
+            .lines()
+            .skip_while(|l| !l.starts_with("readyok"))
+            .take_while(|l| !l.starts_with("bestmove"))
+            .chain(["bestmove e7e5 ponder g1f3"]);
+        for text in first_search {
+            for action in machine.handle_event(&line(text)) {
+                match action {
+                    SearchAction::Info(i) => {
+                        assert_eq!(i.search, search);
+                        infos += 1;
+                    }
+                    SearchAction::VerboseStats(v) => {
+                        assert_eq!(v.search, search);
+                        verbose += 1;
+                    }
+                    SearchAction::Ended { end, .. } => ended.push(end),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+        assert_eq!(infos, 20);
+        assert_eq!(verbose, 21, "20 moves plus the node line");
+        assert_eq!(
+            ended,
+            [SearchEnd::Completed {
+                best: Some("e7e5".to_owned()),
+                ponder: Some("g1f3".to_owned())
+            }]
+        );
+        assert_eq!(machine.state(), SearchState::Idle);
+    }
+}
