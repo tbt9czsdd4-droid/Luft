@@ -7,7 +7,7 @@
 
 ## Done in M2.5
 - Added `crates/app/src/paste.rs` (`parse_smart_paste`, `ParsedPaste`, `PasteUrlKind`, `PasteError`) auto-detecting `http(s)://` and scheme-less `lichess.org/...` / `chess.com/...` URLs (emitting helpful `"URL import arrives in M8"` info notes without disturbing the current game), 4-/6-field Standard & Chess960 FENs (returning specific `FenError`s on malformed FENs), and single-/multi-game PGNs (even when headers contain URLs).
-- Extended `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs` with `get_text` (mapping `arboard::Error::ContentNotAvailable` to an empty-clipboard notice), added `Action::{SmartPaste, ApplySmartPaste}`, `Effect::ReadClipboardForSmartPaste`, `Ctrl+V` (`ShortcutScope::NoTextInput`), and `Edit -> Smart Paste` in `crates/app/ui/main.slint`.
+- Extended `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs` with `get_text` (mapping `arboard::Error::ContentNotAvailable` to an empty-clipboard notice) and enabled `arboard`'s `wayland-data-control` feature (`wl-clipboard-rs`) in `crates/app/Cargo.toml` so native Wayland clipboards (KDE/wlroots) work alongside X11 fallback; added `Action::{SmartPaste, ApplySmartPaste}`, `Effect::ReadClipboardForSmartPaste`, `Ctrl+V` (`ShortcutScope::NoTextInput`), and `Edit -> Smart Paste` in `crates/app/ui/main.slint`.
 - Added unit and headless Slint `MainWindow` tests verifying `Ctrl+V` fires once, FEN/multi-game PGN/URL/empty-clipboard handling, and lossless `SmartPaste` -> `CopyPgn` round-trip of `tests/fixtures/lichess_game.pgn` and `tests/fixtures/chesscom_game.pgn`.
 
 ## M2 Milestone Gate Summary

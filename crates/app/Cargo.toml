@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
 rfd = "0.16"
