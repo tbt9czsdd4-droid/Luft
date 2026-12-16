@@ -1,0 +1,5 @@
+version = 1
+name = "Grey"
+light = "#a9a9a9"
+dark = "#888888"
+texture = "textures/grey.jpg"

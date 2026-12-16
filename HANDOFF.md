@@ -1,32 +1,40 @@
-# Handoff: 2026-12-17, after M4 (milestone gate passed)
+# Handoff: 2026-12-17, after M5.1
 
 ## State
-- Milestone: **M4 Arrows, eval bar, line preview: done** (5/5). User passed the M4 gate visual checks on 2026-12-17. Next milestone: **M5 Preferences, engine settings, themes**.
-- Last commit: M4 gate record; `M4.5` lichess-style engine arrows before it.
-- Build and tests: green (`./scripts/check.sh`, 165 offline tests, 3 `#[ignore]` live tests).
+- Milestone: **M5 Preferences, engine settings, themes**: M5.1 done (1/5). Next: **M5.2**.
+- Last commit: `M5.1: Load piece sets and board themes at runtime; bundle lichess assets`.
+- Build and tests: green (`./scripts/check.sh`, 172 offline tests, 3 `#[ignore]` live tests).
 
-## Done in M4.5
-- User decisions: lichess look, but slimmer, keeping Nibbler's loss colours (mockups compared in session). One outline per arrow (round tail, shaft, pointed head) at 70% alpha (`ARROW_ALPHA`), so overlaps within an arrow stay even. Width in % of a square: best 10, others 8 thinning linearly to 4 at 0.10 expected-score loss, 6 if the loss is unknown (no score, or played-move arrow without a line). Head 3x width long, 1.8x width half-base, at least 24/13 viewbox units; tip 2 units before the target centre.
-- Labels: user kept the label menu; labels are opaque pills in the arrow's colour on the head base (`main.slint`, `ArrowHeadLabel.fill`).
-- Own choices: every arrow draws a head; only the best-ranked arrow per target square gets the label and the one-click move (as before).
-- `arrows.rs`: `EngineArrow.loss`, `EngineArrow::width`, `arrow_shape` -> `ArrowShape { path, head_base }` (replaces `arrow_shapes`/`ArrowShapes`); `ArrowLayer.paths` is one outline per arrow in draw order; `HeadLabel.class`.
-- Checked: headless app screenshot via Slint MCP (`SLINT_BACKEND=headless`, `SLINT_MCP_PORT`, scratch `LUFT_CONFIG`) with Lc0; zoomed SVG render of the tail arc.
+## Done in M5.1
+- User decisions: bundle as many sets/boards as licences allow (user is relaxed about licences); ~5 featured boards; Minimal theme format; also load from the config folder; config `[board] pieces = "cburnett"`, `theme = "brown"`.
+- Licences checked against lila `COPYING.md`. Bundled piece sets (14): cburnett, merida, chessnut, letter, pirouetti, pixel, shapes, rhosgfx, fantasy, spatial, celtic, kiwen-suwi, mpchess, firi. Excluded: NC/freeware/no licence, unlisted (governor, kosal), totoy/papercut (CC-BY but listed under "non-free"), mono (one glyph for both colours).
+- Boards (23): flat brown, blue, green, ic, purple + 18 lichess textures (AGPL-3.0-or-later, `assets/boards/textures/LICENSE`). Texture themes carry sampled average `light`/`dark` colours for coordinates/fallback. Skipped: horsey, ncf-board, chessboart (NC), newspaper (blurry SVG).
+- Full texts in `assets/licenses/` (AGPL, Apache, GPL-2); per-set `LICENSE` files.
+- `crates/app/src/themes.rs`: `AssetRoots` (bundled `assets/`, then config-file folder; user ids override), `find_piece_sets`, `find_board_themes` (featured first: `FEATURED_BOARD_THEMES` = brown, blue, green, wood4, maple, then by id), `resolve_piece_set`/`resolve_board_theme` with fallback warnings, `Rgb`. Format documented in the module doc.
+- `config.rs`: `BoardConfig` (`[board]`), blank ids normalised to defaults.
+- `main.rs`: `load_configured_pieces`, `apply_board_theme` (texture `Image` under transparent squares; `board-textured`/`board-texture` in `main.slint`), `show_startup_warnings` appends to the config banner.
+- Checked via headless Slint MCP screenshots: merida + wood4; user theme `mine.toml` + pixel from a scratch `LUFT_CONFIG` folder; unknown set -> cburnett + banner.
 
-## M4 gate (passed, user, 2026-12-17)
-With Stockfish and Lc0: slim translucent arrows with pills readable and flip-correct; arrows and eval bar keep up while clicking through a game; line hover preview, line clicks, `F1`–`F3`, and arrowhead clicks play the right moves.
+## Manual check for the user (M5.1)
+Add to `~/.config/luft/config.toml`:
+```
+[board]
+pieces = "fantasy"
+theme = "wood4"
+```
+Run `cargo run -p luft`: wood board, fantasy pieces, coordinates readable. Try a few other ids from `assets/pieces/` and `assets/boards/`; a bad id shows a red banner and falls back.
 
-## Next: M5.1
-Runtime loaders for SVG piece sets (`assets/pieces/<set>/`) and board themes (`assets/boards/<theme>.toml`); bundle 2–3 piece sets with `LICENSE` files and several board themes (see `ROADMAP.md`). Ask the user before choosing which piece sets/themes to bundle (licences) and the theme file format (persisted schema).
+## Next: M5.2
+Preferences window (`Ctrl+,`) with tabs; implement General and Analysis tabs (score POV, eval bar placement, arrow labels/thresholds, default node limit) with live TOML persistence via `patch_config_file`. Ask the user about new config keys (persisted schema) before writing them.
 
 ## Open issues and gotchas
-- `./scripts/check.sh` once failed (exit 101) without captured output; many reruns green. If it recurs, save the full output.
-- Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M6.
-- Arrow thresholds/widths are constants until M5.2 (persist via `patch_config_file`, not `save()`); view options likewise.
+- Featured board list is a code constant; revisit visually in M5.3 (live preview). Switching sets at runtime (M5.3) needs `UiController.pieces` replaced and the board re-synced.
+- `./scripts/check.sh` once failed (exit 101) without output; reruns green.
+- Keep `--spike-draw`/`--spike-engine` until M6.
 - Panel stats rows elide on narrow panels; revisit with M5 layout.
-- Provisional shortcuts reviewed in `M9.1`.
-- `AGENTS.md` ~1,190 words: condense the Decisions log before adding more.
+- `AGENTS.md` ~1,196 words: condense the Decisions log before adding more.
 
 ## How to run
 - `./scripts/check.sh`
 - `cargo run -p luft`
-- `cargo run --features dev-mcp -p luft` (add `SLINT_MCP_PORT=<port>`, optionally `SLINT_BACKEND=headless`)
+- `cargo run --features dev-mcp -p luft` with `SLINT_MCP_PORT=<port>` (optionally `SLINT_BACKEND=headless`); MCP is JSON-RPC at `http://127.0.0.1:<port>/mcp` (`list_windows`, `take_screenshot`).

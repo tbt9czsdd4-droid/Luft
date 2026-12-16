@@ -154,6 +154,9 @@ export component MainWindow inherits Window {
     in property <EvalBar> eval-bar: { visible: true, left: true, bottom-share: 0.5, bottom-is-white: true };
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
+    // Whole-board texture of the board theme; squares are transparent while it is shown.
+    in property <bool> board-textured: false;
+    in property <image> board-texture;
 
     // Drag ghost overlay (updated directly as scalars for smooth dragging).
     in property <bool> drag-active: false;
@@ -743,6 +746,13 @@ export component MainWindow inherits Window {
             y: board-y;
             clip: true;
 
+            if root.board-textured : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.board-texture;
+                image-fit: fill;
+            }
+
             // Layers 1, 2, 3: Squares, highlights (last move, selection, check, drag hover),
             // coordinates, pieces, and legal-move indicators.
             for sq in root.squares : Rectangle {
@@ -750,7 +760,7 @@ export component MainWindow inherits Window {
                 y: sq.row * square-size;
                 width: square-size;
                 height: square-size;
-                background: sq.is-light ? root.light-square-color : root.dark-square-color;
+                background: root.board-textured ? transparent : sq.is-light ? root.light-square-color : root.dark-square-color;
 
                 if sq.is-last-move : Rectangle {
                     width: 100%;

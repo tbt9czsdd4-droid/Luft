@@ -18,6 +18,7 @@ pub mod paste;
 pub mod pgn_store;
 pub mod preview;
 pub mod state;
+pub mod themes;
 
 pub use action::Action;
 pub use analysis::{
@@ -35,7 +36,7 @@ pub use board::{
     project_squares, promotion_role_from_index, square_to_grid,
 };
 pub use config::{
-    AppConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore,
+    AppConfig, BoardConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore,
     EngineKindOverride, EngineProfile, UciOptionValue, backup_path_for, load_config,
     load_config_from_path, resolve_config_path, save_config_to_path,
 };
@@ -54,3 +55,8 @@ pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};
+pub use themes::{
+    AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
+    DEFAULT_PIECE_SET, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet, Rgb, find_board_themes,
+    find_piece_sets, locate_bundled_assets, resolve_board_theme, resolve_piece_set,
+};

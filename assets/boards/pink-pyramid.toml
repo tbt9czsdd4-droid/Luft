@@ -1,0 +1,5 @@
+version = 1
+name = "Pink Pyramid"
+light = "#edeebf"
+dark = "#f27575"
+texture = "textures/pink-pyramid.png"

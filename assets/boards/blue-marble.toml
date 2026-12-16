@@ -1,0 +1,5 @@
+version = 1
+name = "Blue Marble"
+light = "#e6e0d4"
+dark = "#95a0af"
+texture = "textures/blue-marble.jpg"

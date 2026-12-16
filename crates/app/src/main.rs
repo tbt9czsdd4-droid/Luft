@@ -5,19 +5,20 @@ compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in r
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, ArrowOptions,
-    BoardPointerController, BoardPreview, ConfigStore, DrainReport, Effect, EngineProfile,
-    EngineSession, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
-    LineHover, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, arrow_layer,
-    eval_bar_view, format_progress, hover_is_valid, hovered_preview, piece_asset_code,
-    project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
-    project_squares, promotion_role_from_index,
+    AssetRoots, BoardPointerController, BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET,
+    DrainReport, Effect, EngineProfile, EngineSession, EvalBarSide, FileIoEvent, FileIoRequest,
+    FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers, MoveListView,
+    MoveRowKind, PIECE_CODES, PointerMoveUpdate, Rgb, arrow_layer, eval_bar_view, format_progress,
+    hover_is_valid, hovered_preview, piece_asset_code, project_analysis_rows, project_menu_state,
+    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
+    resolve_board_theme, resolve_piece_set,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -37,7 +38,6 @@ use ui::{
     MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice, PvMove,
 };
 
-const DEFAULT_PIECE_SET: &str = "cburnett";
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
 /// Engine output is drained and the analysis view refreshed at most this often.
 const ENGINE_DRAIN_INTERVAL: Duration = Duration::from_millis(150);
@@ -48,38 +48,76 @@ const MAX_ANALYSIS_ROWS: usize = 12;
 /// Moves of each principal variation shown in the panel.
 const PV_MOVES: usize = 12;
 
-const PIECE_CODES: [&str; 12] = [
-    "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
-];
-
 type PieceAtlas = HashMap<&'static str, Image>;
 
-fn locate_piece_set_dir(set_name: &str) -> Result<PathBuf> {
-    let relative = Path::new("assets").join("pieces").join(set_name);
-    if relative.is_dir() {
-        return Ok(relative);
-    }
-
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        let beside_exe = exe_dir.join(&relative);
-        if beside_exe.is_dir() {
-            return Ok(beside_exe);
+/// Load the configured piece set, falling back to [`DEFAULT_PIECE_SET`] (with a warning) if it
+/// is missing or fails to load.
+fn load_configured_pieces(
+    roots: &AssetRoots,
+    wanted: &str,
+    warnings: &mut Vec<String>,
+) -> Result<PieceAtlas> {
+    let (set, resolve_warnings) = resolve_piece_set(roots, wanted);
+    warnings.extend(resolve_warnings);
+    if let Some(set) = &set {
+        match load_piece_images(&set.dir) {
+            Ok(images) => return Ok(images),
+            Err(err) if set.id != DEFAULT_PIECE_SET => {
+                warnings.push(format!("{err:#}; using `{DEFAULT_PIECE_SET}`"));
+            }
+            Err(err) => return Err(err),
         }
     }
+    let (fallback, _) = resolve_piece_set(roots, DEFAULT_PIECE_SET);
+    let fallback = fallback.with_context(|| {
+        format!("could not find the bundled `{DEFAULT_PIECE_SET}` piece set (assets/pieces/)")
+    })?;
+    load_piece_images(&fallback.dir)
+}
 
-    let workspace_assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(&relative);
-    if workspace_assets.is_dir() {
-        return Ok(workspace_assets);
+fn slint_color(rgb: Rgb) -> slint::Color {
+    slint::Color::from_rgb_u8(rgb.r, rgb.g, rgb.b)
+}
+
+/// Show `theme` on the board; returns a warning if its texture cannot be loaded (the theme's
+/// colours are used then).
+fn apply_board_theme(window: &MainWindow, theme: &BoardTheme) -> Option<String> {
+    window.set_light_square_color(slint_color(theme.light));
+    window.set_dark_square_color(slint_color(theme.dark));
+    let texture = theme.texture.as_deref().map(|path| {
+        Image::load_from_path(path).map_err(|_| {
+            format!(
+                "could not load board texture `{}`; using the theme's colours",
+                path.display()
+            )
+        })
+    });
+    let (image, warning) = match texture {
+        Some(Ok(image)) => (Some(image), None),
+        Some(Err(warning)) => (None, Some(warning)),
+        None => (None, None),
+    };
+    window.set_board_textured(image.is_some());
+    window.set_board_texture(image.unwrap_or_default());
+    warning
+}
+
+/// Log startup asset warnings and add them to the status banner (after any config warning).
+fn show_startup_warnings(window: &MainWindow, warnings: &[String]) {
+    if warnings.is_empty() {
+        return;
     }
-
-    anyhow::bail!(
-        "Could not locate bundled piece set directory `{}`",
-        relative.display()
-    );
+    for warning in warnings {
+        eprintln!("luft: {warning}");
+    }
+    let assets = format!("Board and pieces: {}", warnings.join("; "));
+    let existing = window.get_status_banner_text();
+    let text = if existing.is_empty() {
+        assets
+    } else {
+        format!("{existing} | {assets}")
+    };
+    UiController::set_status_banner(window, &text, true);
 }
 
 fn load_piece_images(dir: &Path) -> Result<PieceAtlas> {
@@ -315,10 +353,10 @@ struct UiController {
 }
 
 impl UiController {
-    fn new(pieces: PieceAtlas) -> Self {
+    fn new(pieces: PieceAtlas, config: ConfigStore) -> Self {
         Self::with_sinks(
             pieces,
-            ConfigStore::load(),
+            config,
             Box::new(SystemClipboard::new()),
             Box::new(FileIoWorker::new()),
         )
@@ -1379,12 +1417,19 @@ fn main() -> Result<()> {
 
     let cli = spike_engine::parse_cli_args(std::env::args().skip(1))?;
 
-    let piece_dir = locate_piece_set_dir(DEFAULT_PIECE_SET)?;
-    let pieces = load_piece_images(&piece_dir)?;
-    let controller = Rc::new(RefCell::new(UiController::new(pieces)));
+    let config = ConfigStore::load();
+    let roots = AssetRoots::discover(config.path());
+    let board = config.config().board.clone();
+    let mut asset_warnings = Vec::new();
+    let pieces = load_configured_pieces(&roots, &board.pieces, &mut asset_warnings)?;
+    let (theme, theme_warnings) = resolve_board_theme(&roots, &board.theme);
+    asset_warnings.extend(theme_warnings);
+    let controller = Rc::new(RefCell::new(UiController::new(pieces, config)));
 
     let window = MainWindow::new().context("failed to create Slint main window")?;
     controller.borrow_mut().sync_all(&window);
+    asset_warnings.extend(apply_board_theme(&window, &theme));
+    show_startup_warnings(&window, &asset_warnings);
 
     // Keep file I/O drain timer and temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
     wire_ui_callbacks(&window, Rc::clone(&controller), !cli.spike_draw);
@@ -1425,6 +1470,12 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn locate_piece_set_dir(id: &str) -> Option<PathBuf> {
+        let dir = luft::locate_bundled_assets()?.join("pieces").join(id);
+        dir.is_dir().then_some(dir)
+    }
 
     #[test]
     fn workspace_links() {
@@ -1432,12 +1483,55 @@ mod tests {
     }
 
     #[test]
-    fn bundled_cburnett_assets_and_licence_exist() {
-        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
-        assert!(dir.join("LICENSE").is_file(), "missing cburnett LICENSE");
+    fn every_bundled_piece_set_and_board_texture_loads() {
+        let roots = AssetRoots {
+            bundled: luft::locate_bundled_assets(),
+            user: None,
+        };
+        let sets = luft::find_piece_sets(&roots);
+        assert!(sets.iter().any(|set| set.id == DEFAULT_PIECE_SET));
+        for set in &sets {
+            let images = load_piece_images(&set.dir)
+                .unwrap_or_else(|err| panic!("piece set `{}`: {err:#}", set.id));
+            assert_eq!(images.len(), 12);
+            for image in images.values() {
+                assert!(
+                    image.size().width > 0,
+                    "piece set `{}` has an empty SVG",
+                    set.id
+                );
+            }
+        }
+        let (themes, warnings) = luft::find_board_themes(&roots);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for theme in &themes {
+            let Some(path) = theme.texture.as_deref() else {
+                continue;
+            };
+            let image = Image::load_from_path(path)
+                .unwrap_or_else(|_| panic!("texture of `{}` must load", theme.id));
+            assert!(
+                image.size().width >= 512,
+                "texture of `{}` too small",
+                theme.id
+            );
+        }
+    }
 
-        let images = load_piece_images(&dir).expect("all 12 cburnett SVGs must load");
+    #[test]
+    fn unknown_piece_set_falls_back_to_default_with_warning() {
+        let roots = AssetRoots {
+            bundled: luft::locate_bundled_assets(),
+            user: None,
+        };
+        let mut warnings = Vec::new();
+        let images = load_configured_pieces(&roots, "no-such-set", &mut warnings)
+            .expect("falls back to cburnett");
         assert_eq!(images.len(), 12);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        warnings.clear();
+        assert!(load_configured_pieces(&AssetRoots::default(), "x", &mut warnings).is_err());
     }
 
     #[test]

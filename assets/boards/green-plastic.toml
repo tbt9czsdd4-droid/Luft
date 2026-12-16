@@ -1,0 +1,5 @@
+version = 1
+name = "Green Plastic"
+light = "#f1f6b2"
+dark = "#59935d"
+texture = "textures/green-plastic.png"

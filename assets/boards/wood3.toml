@@ -1,0 +1,5 @@
+version = 1
+name = "Wood 3"
+light = "#bbaf9f"
+dark = "#835f38"
+texture = "textures/wood3.jpg"

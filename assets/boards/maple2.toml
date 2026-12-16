@@ -1,0 +1,5 @@
+version = 1
+name = "Maple 2"
+light = "#ddc096"
+dark = "#aa7658"
+texture = "textures/maple2.jpg"

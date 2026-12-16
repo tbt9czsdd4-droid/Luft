@@ -1,0 +1,5 @@
+version = 1
+name = "Blue 2"
+light = "#8197ad"
+dark = "#5f768a"
+texture = "textures/blue2.jpg"

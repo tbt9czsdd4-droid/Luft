@@ -1,0 +1,4 @@
+version = 1
+name = "Green"
+light = "#ffffdd"
+dark = "#86a666"

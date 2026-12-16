@@ -26,6 +26,8 @@ use directories::ProjectDirs;
 use luft_core::EngineKind;
 use serde::{Deserialize, Serialize};
 
+use crate::themes::{DEFAULT_BOARD_THEME, DEFAULT_PIECE_SET};
+
 /// Current persisted TOML configuration schema version.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 /// Environment variable overriding the default OS config file path.
@@ -173,6 +175,24 @@ impl EngineProfile {
     }
 }
 
+/// `[board]` section: ids of the piece set (`pieces/<id>/`) and board theme
+/// (`boards/<id>.toml`), see [`crate::themes`]. Unknown ids fall back at startup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardConfig {
+    pub pieces: String,
+    pub theme: String,
+}
+
+impl Default for BoardConfig {
+    fn default() -> Self {
+        Self {
+            pieces: DEFAULT_PIECE_SET.to_owned(),
+            theme: DEFAULT_BOARD_THEME.to_owned(),
+        }
+    }
+}
+
 /// Top-level persisted Luft configuration (`config.toml`).
 ///
 /// Uses `#[serde(default)]` so partial hand-edited files load cleanly and future
@@ -186,6 +206,8 @@ pub struct AppConfig {
     /// Optional `id` of the currently selected [`EngineProfile`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_engine: Option<String>,
+    /// Board look (`[board]`).
+    pub board: BoardConfig,
     /// Configured UCI engine profiles.
     #[serde(default)]
     pub engines: Vec<EngineProfile>,
@@ -196,6 +218,7 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: None,
+            board: BoardConfig::default(),
             engines: Vec::new(),
         }
     }
@@ -228,6 +251,14 @@ impl AppConfig {
                 "config version {} is newer than supported version {}; loading best-effort",
                 self.version, CONFIG_SCHEMA_VERSION
             ));
+        }
+
+        let defaults = BoardConfig::default();
+        if self.board.pieces.trim().is_empty() {
+            self.board.pieces = defaults.pieces;
+        }
+        if self.board.theme.trim().is_empty() {
+            self.board.theme = defaults.theme;
         }
 
         let mut used_ids = HashSet::new();
@@ -719,6 +750,10 @@ mod tests {
         let config = AppConfig {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: Some("lc0-bt4".to_string()),
+            board: BoardConfig {
+                pieces: "merida".to_string(),
+                theme: "wood4".to_string(),
+            },
             engines: vec![
                 EngineProfile {
                     id: "stockfish".to_string(),
@@ -751,6 +786,7 @@ mod tests {
         assert!(raw.contains("UCI_ShowWDL = true"));
         assert!(raw.contains("WeightsFile = \"/opt/lc0/BT4-1024x15x32h.pb.gz\""));
         assert!(raw.contains("node_limit = 10000000"));
+        assert!(raw.contains("[board]\npieces = \"merida\"\ntheme = \"wood4\""));
 
         let loaded = load_config_from_path(&path);
         assert_eq!(loaded.warning, None);
@@ -809,6 +845,7 @@ some_setting = true
         assert!(warning.contains("missing-id"), "warning: {warning}");
 
         assert_eq!(loaded.config.version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.board, BoardConfig::default());
         assert_eq!(loaded.config.engines.len(), 2);
         assert_eq!(loaded.config.engines[0].id, "stockfish-dev");
         assert_eq!(loaded.config.engines[1].id, "stockfish-dev-2");

@@ -1,0 +1,4 @@
+version = 1
+name = "IC"
+light = "#ececec"
+dark = "#c1c18e"

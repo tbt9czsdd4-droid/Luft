@@ -1,0 +1,5 @@
+version = 1
+name = "Purple Diagonal"
+light = "#e3d8ed"
+dark = "#977bb2"
+texture = "textures/purple-diag.png"

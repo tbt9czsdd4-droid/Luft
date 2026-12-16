@@ -1,0 +1,5 @@
+version = 1
+name = "Metal"
+light = "#b1b1b1"
+dark = "#7a7a7a"
+texture = "textures/metal.jpg"

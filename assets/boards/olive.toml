@@ -1,0 +1,5 @@
+version = 1
+name = "Olive"
+light = "#ada694"
+dark = "#847c6a"
+texture = "textures/olive.jpg"

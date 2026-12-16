@@ -1,0 +1,5 @@
+version = 1
+name = "Canvas"
+light = "#cbcfe0"
+dark = "#73839d"
+texture = "textures/canvas.jpg"
