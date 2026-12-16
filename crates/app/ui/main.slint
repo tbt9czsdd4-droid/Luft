@@ -59,6 +59,14 @@ export struct GamePickerItem {
     is-active: bool,
 }
 
+export struct AnalysisRow {
+    uci: string,
+    score: string,
+    stat: string,
+    pv: string,
+    stats: string,
+}
+
 export struct EngineMenuItem {
     id: string,
     title: string,
@@ -143,10 +151,12 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-analysis-enabled: false;
     in property <[EngineMenuItem]> engine-profiles;
 
-    // Engine status strip (name · state · progress, and the current node's best line).
+    in-out property <bool> menu-show-engine-stats: false;
+
+    // Analysis panel: engine status (name · state · progress) and ranked lines of the current node.
     in property <bool> engine-visible: false;
     in property <string> engine-status: "";
-    in property <string> engine-best-line: "";
+    in property <[AnalysisRow]> analysis-rows;
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
@@ -327,6 +337,17 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("flip-board");
+                }
+            }
+
+            MenuItem {
+                title: "Lc0 Statistics";
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked <=> root.menu-show-engine-stats;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-engine-stats");
                 }
             }
         }
@@ -827,31 +848,101 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Engine status strip.
-                if root.engine-visible : Rectangle {
-                    height: 46px;
+                // Analysis panel: engine status line + ranked lines (scrolls past 6 rows).
+                if root.engine-visible : analysis-panel := Rectangle {
+                    property <length> row-height: root.menu-show-engine-stats ? 36px : 22px;
+                    property <int> visible-rows: Math.max(1, Math.min(root.analysis-rows.length, 6));
+                    property <length> list-y: 26px;
+                    height: list-y + visible-rows * row-height + 6px;
                     background: #1a1e24;
 
-                    VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 3px;
+                    Text {
+                        x: 12px;
+                        y: 6px;
+                        width: parent.width - 22px;
+                        height: 16px;
+                        text: root.engine-status;
+                        color: root.menu-analysis-enabled ? #93c5fd : #7c8798;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
 
-                        Text {
-                            text: root.engine-status;
-                            color: root.menu-analysis-enabled ? #93c5fd : #7c8798;
-                            font-size: 11px;
-                            overflow: elide;
-                        }
+                    if root.analysis-rows.length == 0 : Text {
+                        x: 12px;
+                        y: list-y;
+                        width: parent.width - 22px;
+                        height: row-height;
+                        text: root.menu-analysis-enabled ? "Waiting for engine output…" : "No analysis for this position";
+                        color: #7c8798;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
 
-                        Text {
-                            text: root.engine-best-line;
-                            color: #e2e8f0;
-                            font-size: 12px;
-                            font-weight: 600;
-                            overflow: elide;
+                    analysis-scroll := ScrollView {
+                        x: 0px;
+                        y: list-y;
+                        width: parent.width;
+                        height: visible-rows * row-height;
+                        content-width: self.visible-width;
+                        content-height: Math.max(self.visible-height, root.analysis-rows.length * row-height);
+
+                        for row[index] in root.analysis-rows : Rectangle {
+                            x: 0px;
+                            y: index * row-height;
+                            width: analysis-scroll.visible-width;
+                            height: row-height;
+                            background: index == 0 ? #222934 : transparent;
+
+                            Text {
+                                x: 6px;
+                                y: 0px;
+                                width: 50px;
+                                height: 22px;
+                                text: row.score;
+                                color: #f1f5f9;
+                                font-size: 12px;
+                                font-weight: index == 0 ? 700 : 600;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                x: 60px;
+                                y: 0px;
+                                width: 44px;
+                                height: 22px;
+                                text: row.stat;
+                                color: #94a3b8;
+                                font-size: 10px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                x: 112px;
+                                y: 0px;
+                                width: parent.width - 120px;
+                                height: 22px;
+                                text: row.pv;
+                                color: index == 0 ? #e2e8f0 : #cbd5e1;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if root.menu-show-engine-stats : Text {
+                                x: 22px;
+                                y: 19px;
+                                width: parent.width - 30px;
+                                height: 14px;
+                                text: row.stats;
+                                color: #7c8798;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                         }
                     }
 

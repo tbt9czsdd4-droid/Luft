@@ -356,17 +356,89 @@ pub fn format_progress(analysis: &NodeAnalysis) -> String {
     parts.join(" · ")
 }
 
-/// Best line text: `+0.35  1. e4 e5 2. Nf3` (score in White's point of view).
+/// One row of the analysis panel (already formatted for display).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisRowView {
+    /// First move in UCI notation (for later click/hover actions).
+    pub uci: String,
+    /// White-POV score (`+0.35`, `#-3`), or empty if unknown.
+    pub score: String,
+    /// Alpha-beta: `24/31` (depth/seldepth). MCTS: share of visits, `45.3%`.
+    pub stat: String,
+    /// Numbered SAN principal variation.
+    pub pv: String,
+    /// Lc0 statistics (`N 1.5k  P 30.0%  Q +0.050 ...`), empty unless requested and available.
+    pub stats: String,
+}
+
+/// Ranked panel rows (at most `max_rows`, PVs cut to `pv_moves`); `with_stats` adds Lc0 stats.
 #[must_use]
-pub fn format_best_line(analysis: &NodeAnalysis, position: &PositionState, max: usize) -> String {
-    let Some(line) = analysis.best_line() else {
+pub fn project_analysis_rows(
+    analysis: &NodeAnalysis,
+    position: &PositionState,
+    max_rows: usize,
+    pv_moves: usize,
+    with_stats: bool,
+) -> Vec<AnalysisRowView> {
+    let total = analysis.total_visits().filter(|&n| n > 0);
+    analysis
+        .ranked_lines()
+        .into_iter()
+        .take(max_rows)
+        .map(|line| {
+            let stat = match analysis.kind {
+                EngineKind::AlphaBeta => match (line.depth, line.seldepth) {
+                    (Some(depth), Some(sel)) => format!("{depth}/{sel}"),
+                    (Some(depth), None) => depth.to_string(),
+                    _ => String::new(),
+                },
+                EngineKind::Mcts => match (line.visits(), total) {
+                    #[allow(clippy::cast_precision_loss)] // display only
+                    (Some(n), Some(total)) => format!("{:.1}%", n as f64 * 100.0 / total as f64),
+                    _ => String::new(),
+                },
+            };
+            AnalysisRowView {
+                uci: line.first_move.clone(),
+                score: line
+                    .best_eval()
+                    .as_ref()
+                    .and_then(format_score)
+                    .unwrap_or_default(),
+                stat,
+                pv: format_san_line(position, &line.pv, pv_moves),
+                stats: if with_stats {
+                    format_lc0_stats(line, position.turn())
+                } else {
+                    String::new()
+                },
+            }
+        })
+        .collect()
+}
+
+/// `N 1.5k  P 30.0%  Q +0.050  D 0.552  M 185  U 0.200  S 0.010  V +0.040`; Q and V in White's
+/// point of view (Lc0 reports them for `side_to_move`), the rest as reported. Empty without stats.
+#[must_use]
+pub fn format_lc0_stats(line: &AnalysisLine, side_to_move: Color) -> String {
+    let Some(stats) = &line.stats else {
         return String::new();
     };
-    let san = format_san_line(position, &line.pv, max);
-    match line.best_eval().as_ref().and_then(format_score) {
-        Some(score) => format!("{score}  {san}"),
-        None => san,
-    }
+    let white = |v: f64| if side_to_move == Color::White { v } else { -v };
+    let mut parts = vec![format!("N {}", format_count(stats.n))];
+    let mut push = |label: &str, value: Option<String>| {
+        if let Some(value) = value {
+            parts.push(format!("{label} {value}"));
+        }
+    };
+    push("P", stats.p_percent.map(|p| format!("{p:.1}%")));
+    push("Q", stats.q.map(|q| format!("{:+.3}", white(q))));
+    push("D", stats.d.map(|d| format!("{d:.3}")));
+    push("M", stats.m.map(|m| format!("{m:.0}")));
+    push("U", stats.u.map(|u| format!("{u:.3}")));
+    push("S", stats.s.map(|s| format!("{s:+.3}")));
+    push("V", stats.v.map(|v| format!("{:+.3}", white(v))));
+    parts.join("  ")
 }
 
 #[cfg(test)]
@@ -600,5 +672,66 @@ mod tests {
         assert_eq!(format_san_line(&root, &pv, 2), "1. e4 e5");
         let black_pv: Vec<String> = ["e7e5", "g1f3", "zz99"].map(String::from).to_vec();
         assert_eq!(format_san_line(&after_e4, &black_pv, 8), "1... e5 2. Nf3");
+    }
+
+    #[test]
+    fn rows_are_ranked_capped_and_formatted() {
+        let mut cache = AnalysisCache::new();
+        let (node, search) = started(&mut cache);
+        for (k, pv) in ["e2e4 e7e5 g1f3", "d2d4 d7d5", "c2c4 e7e5"]
+            .iter()
+            .enumerate()
+        {
+            cache.apply(&info(
+                node,
+                search,
+                &format!(
+                    "info depth 20 seldepth 30 multipv {} score cp {} pv {pv}",
+                    k + 1,
+                    30 - 10 * i32::try_from(k).expect("small")
+                ),
+            ));
+        }
+        let analysis = cache.get(node).expect("analysis");
+        let root = PositionState::initial();
+        let rows = project_analysis_rows(analysis, &root, 2, 2, true);
+        assert_eq!(
+            rows,
+            [
+                AnalysisRowView {
+                    uci: "e2e4".to_owned(),
+                    score: "+0.30".to_owned(),
+                    stat: "20/30".to_owned(),
+                    pv: "1. e4 e5".to_owned(),
+                    stats: String::new(),
+                },
+                AnalysisRowView {
+                    uci: "d2d4".to_owned(),
+                    score: "+0.20".to_owned(),
+                    stat: "20/30".to_owned(),
+                    pv: "1. d4 d5".to_owned(),
+                    stats: String::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn lc0_stats_show_q_and_v_from_whites_point_of_view() {
+        let EngineLine::VerboseMoveStats(stats) = parse_line(
+            "info string e7e5  (322 ) N:    1234 (+ 1) (P: 12.5%) (WL: 0.06) (D: 0.500) \
+             (M: 90.4) (Q: 0.06) (U: 0.123) (S: -0.02) (V: -0.04) ",
+        ) else {
+            panic!("verbose line");
+        };
+        let mut line = AnalysisLine::new("e7e5");
+        assert_eq!(format_lc0_stats(&line, Color::Black), "");
+        line.stats = Some(stats);
+        // Black to move: Lc0's Q +0.06 / V -0.04 are Black's; White sees -0.06 / +0.04.
+        assert_eq!(
+            format_lc0_stats(&line, Color::Black),
+            "N 1.2k  P 12.5%  Q -0.060  D 0.500  M 90  U 0.123  S -0.020  V +0.040"
+        );
+        assert!(format_lc0_stats(&line, Color::White).contains("Q +0.060"));
     }
 }

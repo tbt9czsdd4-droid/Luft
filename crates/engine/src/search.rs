@@ -37,11 +37,13 @@ pub const LC0_ANALYSIS_DEFAULTS: [(&str, &str); 11] = [
     ("WDLEvalObjectivity", "0"),
 ];
 
-/// Alpha-beta analysis defaults (Nibbler `standard_ab_options`).
-pub const ALPHA_BETA_ANALYSIS_DEFAULTS: [(&str, &str); 3] = [
+/// Alpha-beta analysis defaults: Nibbler `standard_ab_options` plus `MultiPV=3`
+/// (user decision, M3.7), so the panel and arrows show three candidate lines.
+pub const ALPHA_BETA_ANALYSIS_DEFAULTS: [(&str, &str); 4] = [
     ("UCI_ShowWDL", "true"),
     ("Contempt", "0"),
     ("Move Overhead", "0"),
+    ("MultiPV", "3"),
 ];
 
 /// Identifies one desired search; every call that changes the desired search mints a new id.
@@ -428,12 +430,14 @@ impl SearchMachine {
         } else {
             Vec::new()
         };
+        // Profile and runtime options win over defaults of the same name.
         options.retain(|(name, _)| {
-            !self
-                .config
-                .profile_option_names
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(name))
+            let overridden = |other: &String| other.eq_ignore_ascii_case(name);
+            !self.config.profile_option_names.iter().any(overridden)
+                && !self.runtime_options.iter().map(|(n, _)| n).any(overridden)
+                && !self.held.iter().any(|cmd| {
+                    matches!(cmd, IdleCommand::SetOption { name: held, .. } if overridden(held))
+                })
         });
         options.extend(
             self.runtime_options
@@ -715,6 +719,7 @@ mod tests {
             [
                 ("UCI_ShowWDL".to_owned(), "true".to_owned()),
                 ("Move Overhead".to_owned(), "0".to_owned()),
+                ("MultiPV".to_owned(), "3".to_owned()),
             ]
         );
         let mcts: Vec<_> = analysis_default_options(&lc0())
@@ -770,7 +775,7 @@ mod tests {
         assert_eq!(
             sends(&actions),
             [
-                // The profile sets UCI_ShowWDL itself, so the default is not sent.
+                // The profile sets UCI_ShowWDL and the user MultiPV, so neither default is sent.
                 "setoption name Move Overhead value 0",
                 "setoption name MultiPV value 3",
                 "position startpos moves e2e4",

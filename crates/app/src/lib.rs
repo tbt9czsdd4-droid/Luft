@@ -18,8 +18,8 @@ pub mod state;
 
 pub use action::Action;
 pub use analysis::{
-    AnalysisCache, AnalysisLine, NodeAnalysis, format_best_line, format_count, format_progress,
-    format_san_line, format_score,
+    AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, format_count, format_lc0_stats,
+    format_progress, format_san_line, format_score, project_analysis_rows,
 };
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,

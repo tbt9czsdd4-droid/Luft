@@ -120,4 +120,6 @@ pub enum Action {
     SetAnalysis(bool),
     /// Switch to the engine profile with this `id` (persisted as `active_engine`).
     SelectEngine(String),
+    /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).
+    ToggleEngineStats,
 }

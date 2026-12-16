@@ -23,6 +23,7 @@ pub enum MenuCommand {
     SmartPaste,
     // View
     FlipBoard,
+    ShowEngineStats,
     // Engine
     ToggleAnalysis,
     // Navigate
@@ -42,7 +43,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -52,6 +53,7 @@ impl MenuCommand {
         Self::CopyPgn,
         Self::SmartPaste,
         Self::FlipBoard,
+        Self::ShowEngineStats,
         Self::ToggleAnalysis,
         Self::FirstMove,
         Self::PrevMove,
@@ -78,6 +80,7 @@ impl MenuCommand {
             Self::CopyPgn => "copy-pgn",
             Self::SmartPaste => "smart-paste",
             Self::FlipBoard => "flip-board",
+            Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
@@ -105,6 +108,7 @@ impl MenuCommand {
             "copy-pgn" => Some(Self::CopyPgn),
             "smart-paste" => Some(Self::SmartPaste),
             "flip-board" => Some(Self::FlipBoard),
+            "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
@@ -133,6 +137,7 @@ impl MenuCommand {
             Self::CopyPgn => Action::CopyPgn,
             Self::SmartPaste => Action::SmartPaste,
             Self::FlipBoard => Action::FlipBoard,
+            Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
@@ -160,6 +165,7 @@ impl MenuCommand {
             Self::CopyPgn => "Copy PGN",
             Self::SmartPaste => "Smart Paste",
             Self::FlipBoard => "Flip Board",
+            Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
@@ -194,6 +200,7 @@ impl MenuCommand {
             | Self::CopyPgn
             | Self::SmartPaste
             | Self::FlipBoard
+            | Self::ShowEngineStats
             | Self::ToggleAnalysis => true,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
@@ -215,6 +222,7 @@ pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
     pub analysis_enabled: bool,
+    pub show_engine_stats: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub can_prev_variation: bool,
@@ -233,6 +241,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
         analysis_enabled: state.analysis_enabled(),
+        show_engine_stats: state.show_engine_stats(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
         can_prev_variation: tree.prev_variation(current).ok().flatten().is_some(),
@@ -265,8 +274,11 @@ mod tests {
                 "duplicate action mapped by menu: {action:?}"
             );
 
-            // Menu-only commands (Save As, Choose Game) have no default shortcut; all others do.
-            if matches!(cmd, MenuCommand::SavePgnAs | MenuCommand::ChooseGame) {
+            // Menu-only commands have no default shortcut; all others do.
+            if matches!(
+                cmd,
+                MenuCommand::SavePgnAs | MenuCommand::ChooseGame | MenuCommand::ShowEngineStats
+            ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
             } else {
                 let chord = keymap.chord_for(&action).unwrap_or_else(|| {

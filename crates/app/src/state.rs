@@ -63,6 +63,8 @@ pub enum Effect {
     SyncAnalysis,
     /// Switch the engine to the profile with this `id` (restarting the engine process).
     SwitchEngine(String),
+    /// Analysis display options changed; re-render the analysis panel only.
+    SyncAnalysisView,
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
@@ -80,6 +82,7 @@ pub struct AppState {
     show_engine_arrows: bool,
     show_eval_bar: bool,
     analysis_enabled: bool,
+    show_engine_stats: bool,
     game_picker_open: bool,
     dirty: bool,
     edit_revision: u64,
@@ -110,6 +113,7 @@ impl AppState {
             show_engine_arrows: true,
             show_eval_bar: true,
             analysis_enabled: false,
+            show_engine_stats: false,
             game_picker_open: false,
             dirty: false,
             edit_revision: 0,
@@ -209,6 +213,11 @@ impl AppState {
     /// Whether continuous engine analysis of the displayed position is on (`Space`).
     pub const fn analysis_enabled(&self) -> bool {
         self.analysis_enabled
+    }
+
+    /// Whether the analysis panel shows Lc0 statistics under each line.
+    pub const fn show_engine_stats(&self) -> bool {
+        self.show_engine_stats
     }
 
     /// True if the current game has unsaved edits since creation/load.
@@ -465,6 +474,10 @@ impl AppState {
                 vec![Effect::SyncAnalysis]
             }
             Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
+            Action::ToggleEngineStats => {
+                self.show_engine_stats = !self.show_engine_stats;
+                vec![Effect::SyncAnalysisView]
+            }
         }
     }
 

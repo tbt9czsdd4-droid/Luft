@@ -56,7 +56,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M3.4** Build UCI process manager in `crates/engine`: spawn with args (and `--show-hidden` for Lc0), stdout reader thread, `uci`/`isready` handshake, `setoption`, debug-level raw I/O logging, crash detection/restart, and clean quit (`quit`, then kill after 2 s).
 - [x] **M3.5** Implement search state machine (`Idle`, `Running`, `Changing`, `Ending`) with `running`/`desired` search coalescing, full-history `position ... moves ...` commands, deferred `setoption`, Nibbler analysis defaults, limits, and stale-info/bound filtering, with deterministic unit tests.
 - [x] **M3.6** Wire the engine into `crates/app`: engine session (lazy launch on first `Space`), per-node analysis cache, throttled drain timer (~150 ms), start/stop (`Space`) and navigation-following, Engine menu with profile switcher, and a one-line engine status (name, state, depth or N, White-POV score, SAN best line) in the side panel, with headless tests.
-- [ ] **M3.7** Build the Slint analysis panel: ranked lines with SAN PV, White-POV score, depth or N/N%, optional Lc0 stats columns (P, Q, D, M, U, S, V).
+- [x] **M3.7** Build the Slint analysis panel: ranked lines with SAN PV, White-POV score, depth or N/N%, optional Lc0 stats columns (P, Q, D, M, U, S, V).
 
 **Done when:** Stockfish and Lc0 both analyse continuously while clicking through a game, with no stale lines and no UI stutter.
 

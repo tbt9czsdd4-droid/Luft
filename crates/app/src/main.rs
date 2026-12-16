@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use luft::{
     Action, AnalysisCache, AppState, BoardPointerController, ConfigStore, DrainReport, Effect,
     EngineProfile, EngineSession, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
-    MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, format_best_line,
-    format_progress, piece_asset_code, project_menu_state, project_move_list,
+    MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, format_progress,
+    piece_asset_code, project_analysis_rows, project_menu_state, project_move_list,
     project_promotion_choices, project_squares, promotion_role_from_index,
 };
 use luft_engine::{SearchLimit, SearchRequest};
@@ -30,7 +30,7 @@ mod ui {
 }
 
 use ui::{
-    BoardSquare, EngineMenuItem, GamePickerItem, MainWindow, MoveListRow, MoveToken,
+    AnalysisRow, BoardSquare, EngineMenuItem, GamePickerItem, MainWindow, MoveListRow, MoveToken,
     PromotionChoice,
 };
 
@@ -40,8 +40,10 @@ const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
 const ENGINE_DRAIN_INTERVAL: Duration = Duration::from_millis(150);
 /// Prefix of `menu-action` ids that select an engine profile (`engine:<id>`).
 const ENGINE_MENU_PREFIX: &str = "engine:";
-/// Moves of the best line shown in the engine status strip.
-const STATUS_LINE_MOVES: usize = 8;
+/// Most analysis lines shown in the panel (the rest are dropped; Lc0 reports every legal move).
+const MAX_ANALYSIS_ROWS: usize = 12;
+/// Moves of each principal variation shown in the panel.
+const PV_MOVES: usize = 12;
 
 const PIECE_CODES: [&str; 12] = [
     "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
@@ -379,6 +381,7 @@ impl UiController {
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
+        window.set_menu_show_engine_stats(menu.show_engine_stats);
     }
 
     fn sync_engine_menu(&self, window: &MainWindow) {
@@ -396,7 +399,7 @@ impl UiController {
         window.set_engine_profiles(ModelRc::new(VecModel::from(items)));
     }
 
-    /// Engine status strip: name, state, progress, and the best line of the current node.
+    /// Analysis panel: name, state, progress, and the ranked lines of the current node.
     fn sync_analysis_view(&self, window: &MainWindow) {
         let Some(session) = &self.engine else {
             window.set_engine_visible(false);
@@ -405,17 +408,32 @@ impl UiController {
         window.set_engine_visible(true);
         let mut status = format!("{} · {}", session.display_name(), session.state_label());
         let current = self.state.current_node_id();
-        let mut best = String::new();
+        let mut rows = Vec::new();
         if let Some(analysis) = self.analysis.get(current) {
             let progress = format_progress(analysis);
             if !progress.is_empty() {
                 status.push_str(" · ");
                 status.push_str(&progress);
             }
-            best = format_best_line(analysis, self.state.current_position(), STATUS_LINE_MOVES);
+            rows = project_analysis_rows(
+                analysis,
+                self.state.current_position(),
+                MAX_ANALYSIS_ROWS,
+                PV_MOVES,
+                self.state.show_engine_stats(),
+            )
+            .into_iter()
+            .map(|row| AnalysisRow {
+                uci: SharedString::from(row.uci),
+                score: SharedString::from(row.score),
+                stat: SharedString::from(row.stat),
+                pv: SharedString::from(row.pv),
+                stats: SharedString::from(row.stats),
+            })
+            .collect();
         }
         window.set_engine_status(SharedString::from(status));
-        window.set_engine_best_line(SharedString::from(best));
+        window.set_analysis_rows(ModelRc::new(VecModel::from(rows)));
     }
 
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
@@ -617,6 +635,7 @@ impl UiController {
         let mut status_update: Option<(&str, bool)> = None;
         let mut game_replaced = false;
         let mut needs_engine = false;
+        let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
 
         for effect in effects {
@@ -645,6 +664,7 @@ impl UiController {
                     needs_board = true;
                 }
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
+                Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::GameReplaced => {
                     game_replaced = true;
                     needs_engine = true;
@@ -729,7 +749,7 @@ impl UiController {
         if needs_window_title {
             self.sync_window_title(window);
         }
-        if needs_board || needs_move_list || needs_game_picker {
+        if needs_board || needs_move_list || needs_game_picker || needs_analysis_view {
             self.sync_menu(window);
         }
         if game_replaced {
@@ -744,6 +764,8 @@ impl UiController {
             self.switch_engine(id, window);
         } else if needs_engine {
             self.sync_engine(window);
+        } else if needs_analysis_view {
+            self.sync_analysis_view(window);
         }
     }
 
@@ -1368,6 +1390,22 @@ mod tests {
             controller.borrow_mut().poll_engine(&window);
         };
         let line = |text: &str| EngineEvent::Line(parse_line(text));
+        // Panel rows as `score|stat|pv[|stats]`.
+        let rows = || -> Vec<String> {
+            use slint::Model;
+            window
+                .get_analysis_rows()
+                .iter()
+                .map(|r| {
+                    let mut row = format!("{}|{}|{}", r.score, r.stat, r.pv);
+                    if !r.stats.is_empty() {
+                        row.push('|');
+                        row.push_str(&r.stats);
+                    }
+                    row
+                })
+                .collect()
+        };
 
         // Without engine profiles, Space explains how to configure one and stays off.
         press_space();
@@ -1405,16 +1443,30 @@ mod tests {
             restarts: 0,
         });
         assert_eq!(link.take(), ["position startpos", "go infinite"]);
+        assert!(rows().is_empty());
         send(line(
             "info depth 12 seldepth 18 multipv 1 score cp 25 nodes 9000 nps 1500000 pv e2e4 e7e5 g1f3",
+        ));
+        send(line(
+            "info depth 12 seldepth 16 multipv 2 score cp 18 nodes 9000 pv d2d4 d7d5",
         ));
         assert_eq!(
             window.get_engine_status().as_str(),
             "Stockfish 19 · analysing · depth 12/18 · 1.5M n/s"
         );
         assert_eq!(
-            window.get_engine_best_line().as_str(),
-            "+0.25  1. e4 e5 2. Nf3"
+            rows(),
+            ["+0.25|12/18|1. e4 e5 2. Nf3", "+0.18|12/16|1. d4 d5"]
+        );
+        // Alpha-beta lines have no Lc0 stats even when the stats row is on.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+        assert!(window.get_menu_show_engine_stats());
+        assert_eq!(rows()[0], "+0.25|12/18|1. e4 e5 2. Nf3");
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+        assert!(!window.get_menu_show_engine_stats());
+        assert!(
+            link.take().is_empty(),
+            "display options never touch the engine"
         );
 
         // Navigating stops the search once; stale output is dropped; then the new node is searched.
@@ -1422,16 +1474,13 @@ mod tests {
             .borrow_mut()
             .dispatch(&window, Action::PlayUciMove("e2e4".to_owned()));
         assert_eq!(link.take(), ["stop"]);
-        assert_eq!(window.get_engine_best_line().as_str(), "");
+        assert!(rows().is_empty());
         send(line("info depth 13 score cp 99 pv d2d4"));
         send(line("bestmove e2e4"));
         assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
         send(line("info depth 9 score cp -20 pv e7e5 g1f3"));
         // Black to move: -0.20 for Black is +0.20 for White.
-        assert_eq!(
-            window.get_engine_best_line().as_str(),
-            "+0.20  1... e5 2. Nf3"
-        );
+        assert_eq!(rows(), ["+0.20|9|1... e5 2. Nf3"]);
 
         // Space stops analysis; the cached line stays visible.
         press_space();
@@ -1442,10 +1491,7 @@ mod tests {
             window.get_engine_status().as_str(),
             "Stockfish 19 · idle · depth 9"
         );
-        assert_eq!(
-            window.get_engine_best_line().as_str(),
-            "+0.20  1... e5 2. Nf3"
-        );
+        assert_eq!(rows(), ["+0.20|9|1... e5 2. Nf3"]);
 
         // A new game sends `ucinewgame` and forgets cached analysis.
         controller.borrow_mut().dispatch(&window, Action::NewGame);
@@ -1500,6 +1546,32 @@ mod tests {
             restarts: 0,
         });
         assert_eq!(link.take(), ["position startpos", "go nodes 10000"]);
+
+        // MCTS rows rank by visits and show the visit share; stats appear on request.
+        send(line(
+            "info depth 7 nodes 1000 score cp 3 wdl 170 646 184 multipv 1 pv e2e4 e7e5",
+        ));
+        send(line(
+            "info depth 7 nodes 1000 score cp -2 multipv 2 pv d2d4 d7d5",
+        ));
+        send(line(
+            "info string d2d4  (293 ) N:     600 (+ 1) (P: 30.0%) (WL: 0.05) (D: 0.552) \
+             (M: 184.9) (Q: 0.05) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        send(line(
+            "info string e2e4  (322 ) N:     400 (+ 1) (P: 40.0%) (WL: 0.06) (D: 0.552) \
+             (M: 184.9) (Q: 0.06) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        assert_eq!(rows(), ["-0.02|60.0%|1. d4 d5", "+0.03|40.0%|1. e4 e5"]);
+        assert_eq!(
+            window.get_engine_status().as_str(),
+            "Lc0 v0.33.0 · analysing · N 1.0k"
+        );
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+        assert_eq!(
+            rows()[0],
+            "-0.02|60.0%|1. d4 d5|N 600  P 30.0%  Q +0.050  D 0.552  M 185  U 0.200  S +0.010  V +0.040"
+        );
 
         // A crash without restart shuts the session down and switches analysis off.
         send(EngineEvent::Crashed {
