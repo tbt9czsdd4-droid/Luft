@@ -5,6 +5,7 @@
 pub mod annotations;
 pub mod chess;
 pub mod error;
+pub mod eval;
 pub mod fen;
 pub mod pgn;
 pub mod tree;
@@ -12,6 +13,10 @@ pub mod tree;
 pub use annotations::{BoardDrawing, CommentCommand, DrawingColor, Nag, NodeAnnotations};
 pub use chess::{MoveRecord, PositionState, standard_castle_king_dest};
 pub use error::CoreError;
+pub use eval::{
+    CP_LOGISTIC_SLOPE, EngineKind, Eval, Score, ScoreBound, UciEval, UciScore, Wdl,
+    cp_to_expected_score, detect_engine_kind,
+};
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
 pub use pgn::{
     PgnError, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes, parse_pgn_games,

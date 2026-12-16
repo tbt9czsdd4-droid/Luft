@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
+use luft_core::EngineKind;
 use serde::{Deserialize, Serialize};
 
 /// Current persisted TOML configuration schema version.
@@ -39,6 +40,18 @@ pub enum EngineKindOverride {
     AlphaBeta,
     /// Force MCTS handling (Lc0/Leela/Ceres-style `VerboseMoveStats` / visit count `N`).
     Mcts,
+}
+
+impl EngineKindOverride {
+    /// Forced engine kind for [`luft_core::detect_engine_kind`], or `None` to auto-detect.
+    #[must_use]
+    pub fn forced_kind(self) -> Option<EngineKind> {
+        match self {
+            Self::Auto => None,
+            Self::AlphaBeta => Some(EngineKind::AlphaBeta),
+            Self::Mcts => Some(EngineKind::Mcts),
+        }
+    }
 }
 
 /// Native TOML value for a UCI `setoption` entry (`bool`, `i64`, or `String`).
@@ -544,6 +557,23 @@ mod tests {
             "luft_m31_test_{}_{seq}_{label}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn kind_override_maps_to_forced_engine_kind() {
+        assert_eq!(EngineKindOverride::Auto.forced_kind(), None);
+        assert_eq!(
+            EngineKindOverride::AlphaBeta.forced_kind(),
+            Some(EngineKind::AlphaBeta)
+        );
+        assert_eq!(
+            EngineKindOverride::Mcts.forced_kind(),
+            Some(EngineKind::Mcts)
+        );
+        assert_eq!(
+            luft_core::detect_engine_kind("Stockfish 19", EngineKindOverride::Mcts.forced_kind()),
+            EngineKind::Mcts
+        );
     }
 
     #[test]
