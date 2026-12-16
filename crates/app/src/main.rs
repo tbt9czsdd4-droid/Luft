@@ -11,17 +11,18 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AnalysisCache, AppState, ArrowLabel, ArrowOptions, BoardPointerController, ConfigStore,
-    DrainReport, Effect, EngineProfile, EngineSession, EvalBarSide, FileIoEvent, FileIoRequest,
-    FileIoWorker, Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind,
-    PointerMoveUpdate, arrow_layer, eval_bar_view, format_progress, piece_asset_code,
+    Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, ArrowOptions,
+    BoardPointerController, BoardPreview, ConfigStore, DrainReport, Effect, EngineProfile,
+    EngineSession, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
+    LineHover, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, arrow_layer,
+    eval_bar_view, format_progress, hover_is_valid, hovered_preview, piece_asset_code,
     project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
     project_squares, promotion_role_from_index,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
 use slint::platform::Key as SlintKey;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 mod spike_draw;
 mod spike_engine;
@@ -33,7 +34,7 @@ mod ui {
 
 use ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, EvalBar, GamePickerItem,
-    MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice,
+    MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice, PvMove,
 };
 
 const DEFAULT_PIECE_SET: &str = "cburnett";
@@ -92,12 +93,35 @@ fn load_piece_images(dir: &Path) -> Result<PieceAtlas> {
     Ok(images)
 }
 
+/// Makes `model` hold `items`, changing only rows that differ, so Slint keeps the element
+/// instances (and their hover state) of unchanged rows instead of rebuilding them.
+fn update_model_in_place<T: Clone + PartialEq + 'static>(
+    model: &VecModel<T>,
+    items: impl IntoIterator<Item = T>,
+) {
+    let mut len = 0;
+    for (i, item) in items.into_iter().enumerate() {
+        if i < model.row_count() {
+            if model.row_data(i).as_ref() != Some(&item) {
+                model.set_row_data(i, item);
+            }
+        } else {
+            model.push(item);
+        }
+        len = i + 1;
+    }
+    while model.row_count() > len {
+        model.remove(model.row_count() - 1);
+    }
+}
+
 fn build_board_squares(
     state: &AppState,
     pointer: &BoardPointerController,
+    preview: Option<&BoardPreview>,
     pieces: &PieceAtlas,
 ) -> Vec<BoardSquare> {
-    project_squares(state, pointer)
+    project_squares(state, pointer, preview)
         .into_iter()
         .map(|sq| {
             let piece_image = sq
@@ -278,6 +302,16 @@ struct UiController {
     analysis: AnalysisCache,
     /// Move (UCI) of each engine arrowhead square as last drawn, for one-click play.
     head_moves: Vec<(Square, String)>,
+    /// Analysis panel rows as last shown (hover and clicks refer to them by position).
+    analysis_rows: Vec<AnalysisRowView>,
+    /// Slint model of `analysis_rows`, updated in place (see [`update_model_in_place`]).
+    analysis_rows_model: Rc<VecModel<AnalysisRow>>,
+    /// Move models of the panel rows by row position, likewise updated in place.
+    pv_models: Vec<Rc<VecModel<PvMove>>>,
+    /// Hovered part of the analysis panel.
+    line_hover: Option<LineHover>,
+    /// Line preview the board currently shows instead of the current position.
+    preview: Option<BoardPreview>,
 }
 
 impl UiController {
@@ -311,6 +345,11 @@ impl UiController {
             engine: None,
             analysis: AnalysisCache::new(),
             head_moves: Vec::new(),
+            analysis_rows: Vec::new(),
+            analysis_rows_model: Rc::new(VecModel::default()),
+            pv_models: Vec::new(),
+            line_hover: None,
+            preview: None,
         }
     }
 
@@ -427,48 +466,119 @@ impl UiController {
     }
 
     /// Analysis panel: name, state, progress, and the ranked lines of the current node.
-    fn sync_analysis_view(&self, window: &MainWindow) {
+    fn sync_analysis_view(&mut self, window: &MainWindow) {
         let Some(session) = &self.engine else {
             window.set_engine_visible(false);
+            self.analysis_rows.clear();
+            update_model_in_place(&self.analysis_rows_model, []);
+            self.sync_line_preview(window);
             return;
         };
         window.set_engine_visible(true);
         let mut status = format!("{} · {}", session.display_name(), session.state_label());
         let current = self.state.current_node_id();
-        let mut rows = Vec::new();
+        self.analysis_rows.clear();
         if let Some(analysis) = self.analysis.get(current) {
             let progress = format_progress(analysis);
             if !progress.is_empty() {
                 status.push_str(" · ");
                 status.push_str(&progress);
             }
-            rows = project_analysis_rows(
+            self.analysis_rows = project_analysis_rows(
                 analysis,
                 self.state.current_position(),
                 MAX_ANALYSIS_ROWS,
                 PV_MOVES,
                 self.state.show_engine_stats(),
-            )
-            .into_iter()
-            .map(|row| AnalysisRow {
-                uci: SharedString::from(row.uci),
-                score: SharedString::from(row.score),
-                stat: SharedString::from(row.stat),
-                pv: SharedString::from(row.pv),
-                stats: SharedString::from(row.stats),
+            );
+        }
+        while self.pv_models.len() < self.analysis_rows.len() {
+            self.pv_models.push(Rc::new(VecModel::default()));
+        }
+        let rows: Vec<AnalysisRow> = self
+            .analysis_rows
+            .iter()
+            .zip(&self.pv_models)
+            .map(|(row, moves)| {
+                update_model_in_place(
+                    moves,
+                    row.moves.iter().map(|m| PvMove {
+                        text: SharedString::from(m.text.as_str()),
+                    }),
+                );
+                AnalysisRow {
+                    uci: SharedString::from(row.uci.as_str()),
+                    score: SharedString::from(row.score.as_str()),
+                    stat: SharedString::from(row.stat.as_str()),
+                    moves: ModelRc::from(Rc::clone(moves)),
+                    stats: SharedString::from(row.stats.as_str()),
+                }
             })
             .collect();
-        }
+        update_model_in_place(&self.analysis_rows_model, rows);
         window.set_engine_status(SharedString::from(status));
-        window.set_analysis_rows(ModelRc::new(VecModel::from(rows)));
+        window.set_analysis_rows(ModelRc::from(Rc::clone(&self.analysis_rows_model)));
+        self.sync_line_preview(window);
+    }
+
+    /// Hover over the analysis panel moved to `hover` (`None` = left it).
+    fn set_line_hover(&mut self, hover: Option<LineHover>, window: &MainWindow) {
+        self.line_hover = hover;
+        self.sync_line_preview(window);
+    }
+
+    /// Recomputes the line preview from the hover and the shown rows; redraws the board on change.
+    fn sync_line_preview(&mut self, window: &MainWindow) {
+        self.line_hover = self
+            .line_hover
+            .filter(|&hover| hover_is_valid(&self.analysis_rows, hover));
+        let preview = hovered_preview(
+            &self.analysis_rows,
+            self.line_hover,
+            self.state.current_position(),
+            self.state.tree().castling_mode(),
+        );
+        if preview != self.preview {
+            self.preview = preview;
+            self.sync_board(window);
+        }
+    }
+
+    /// Plays the line of panel row `row` up to move `plies`.
+    fn play_shown_line(&mut self, row: usize, plies: usize, window: &MainWindow) {
+        if let Some(moves) = self
+            .analysis_rows
+            .get(row)
+            .map(|r| r.uci_prefix(plies))
+            .filter(|moves| !moves.is_empty())
+        {
+            self.dispatch(window, Action::PlayUciLine(moves));
+        }
+    }
+
+    /// Plays the first move of the current node's analysis line of 0-based `rank`, if any.
+    fn play_engine_line(&mut self, rank: usize, window: &MainWindow) {
+        let first_move = self
+            .analysis
+            .get(self.state.current_node_id())
+            .and_then(|analysis| {
+                analysis
+                    .ranked_lines()
+                    .get(rank)
+                    .map(|l| l.first_move.clone())
+            });
+        if let Some(uci) = first_move {
+            self.dispatch(window, Action::PlayUciLine(vec![uci]));
+        }
     }
 
     /// Engine arrows (shafts, heads, labels) of the current node's analysis.
     fn sync_engine_arrows(&mut self, window: &MainWindow) {
+        // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
             .analysis
             .get(self.state.current_node_id())
-            .filter(|_| self.state.show_engine_arrows())
+            .filter(|_| self.state.show_engine_arrows() && self.preview.is_none())
             .map(|analysis| {
                 let options = ArrowOptions {
                     next_move: self.state.next_move_for_arrows(),
@@ -673,7 +783,12 @@ impl UiController {
     }
 
     fn sync_board(&mut self, window: &MainWindow) {
-        let squares = build_board_squares(&self.state, &self.pointer, &self.pieces);
+        let squares = build_board_squares(
+            &self.state,
+            &self.pointer,
+            self.preview.as_ref(),
+            &self.pieces,
+        );
         window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
         self.sync_drag_ghost(window);
         self.sync_engine_arrows(window);
@@ -729,6 +844,7 @@ impl UiController {
         let mut needs_engine = false;
         let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
+        let mut play_engine_line = None;
 
         for effect in effects {
             match effect {
@@ -747,6 +863,9 @@ impl UiController {
                     needs_window_title = true;
                 }
                 Effect::PositionChanged(_) => {
+                    // The board shows the new position, not a preview from the old one.
+                    self.line_hover = None;
+                    self.preview = None;
                     needs_board = true;
                     needs_move_list = true;
                     needs_engine = true;
@@ -757,7 +876,10 @@ impl UiController {
                 }
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::SyncAnalysisView => needs_analysis_view = true,
+                Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::GameReplaced => {
+                    self.line_hover = None;
+                    self.preview = None;
                     game_replaced = true;
                     needs_engine = true;
                     needs_board = true;
@@ -858,6 +980,9 @@ impl UiController {
             self.sync_engine(window);
         } else if needs_analysis_view {
             self.sync_analysis_view(window);
+        }
+        if let Some(rank) = play_engine_line {
+            self.play_engine_line(rank, window);
         }
     }
 
@@ -1123,6 +1248,60 @@ fn wire_ui_callbacks(
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_analysis_line_hovered(move |row, plies| {
+            let (Some(win), Ok(row), Ok(plies)) = (
+                win_weak.upgrade(),
+                usize::try_from(row),
+                usize::try_from(plies),
+            ) else {
+                return;
+            };
+            controller
+                .borrow_mut()
+                .set_line_hover(Some(LineHover { row, plies }), &win);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_line_unhovered(move |row, plies| {
+            let (Some(win), Ok(row), Ok(plies)) = (
+                win_weak.upgrade(),
+                usize::try_from(row),
+                usize::try_from(plies),
+            ) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            // Moving between moves may report the new hover before the old one ends.
+            if ctrl.line_hover == Some(LineHover { row, plies }) {
+                ctrl.set_line_hover(None, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_line_clicked(move |row, plies| {
+            let (Some(win), Ok(row), Ok(plies)) = (
+                win_weak.upgrade(),
+                usize::try_from(row),
+                usize::try_from(plies),
+            ) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.game_picker_open() {
+                ctrl.play_shown_line(row, plies, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_game_picker_requested(move || {
             if let Some(win) = win_weak.upgrade() {
                 controller
@@ -1266,7 +1445,7 @@ mod tests {
         let images = load_piece_images(&dir).expect("all 12 cburnett SVGs must load");
         let state = AppState::new();
         let pointer = BoardPointerController::new();
-        let squares = build_board_squares(&state, &pointer, &images);
+        let squares = build_board_squares(&state, &pointer, None, &images);
 
         assert_eq!(squares.len(), 64);
         assert_eq!(squares.iter().filter(|sq| sq.has_piece).count(), 32);
@@ -1490,7 +1669,8 @@ mod tests {
                 .get_analysis_rows()
                 .iter()
                 .map(|r| {
-                    let mut row = format!("{}|{}|{}", r.score, r.stat, r.pv);
+                    let pv: Vec<String> = r.moves.iter().map(|m| m.text.to_string()).collect();
+                    let mut row = format!("{}|{}|{}", r.score, r.stat, pv.join(" "));
                     if !r.stats.is_empty() {
                         row.push('|');
                         row.push_str(&r.stats);
@@ -1651,6 +1831,39 @@ mod tests {
         ));
         assert!(link.take().is_empty(), "bar options never touch the engine");
 
+        // Hovering a line move previews the position after it on the board, arrows hidden;
+        // the current node and the search are untouched.
+        let square = |col: usize, row: usize| {
+            window
+                .get_squares()
+                .row_data(row * 8 + col)
+                .expect("square")
+        };
+        let root = controller.borrow().state.tree().root();
+        let rows_model = window.get_analysis_rows();
+        let first_moves = rows_model.row_data(0).expect("row").moves;
+        window.invoke_analysis_line_hovered(0, 2);
+        assert!(square(4, 4).has_piece && square(4, 3).has_piece && !square(4, 1).has_piece);
+        assert!(square(4, 1).is_last_move && square(4, 3).is_last_move);
+        assert!(arrow_fills().is_empty() && labels().is_empty());
+        assert_eq!(controller.borrow().state.current_node_id(), root);
+        // New output updates the panel models in place (hover survives) and the preview.
+        send(line(
+            "info depth 13 seldepth 18 multipv 1 score cp 27 nodes 9500 pv e2e4 c7c5 g1f3",
+        ));
+        assert_eq!(rows()[0], "+0.27|13/18|1. e4 c5 2. Nf3");
+        assert!(window.get_analysis_rows() == rows_model);
+        assert!(rows_model.row_data(0).expect("row").moves == first_moves);
+        assert!(square(2, 3).has_piece && !square(4, 3).has_piece);
+        // Hovering the score previews the whole line; a late exit of the old move is ignored.
+        window.invoke_analysis_line_hovered(1, 0);
+        window.invoke_analysis_line_unhovered(0, 2);
+        assert!(square(3, 4).has_piece && square(3, 3).has_piece && square(3, 1).is_last_move);
+        window.invoke_analysis_line_unhovered(1, 0);
+        assert!(!square(3, 4).has_piece && square(3, 6).has_piece && square(4, 1).has_piece);
+        assert_eq!(arrow_fills().len(), 4);
+        assert!(link.take().is_empty(), "previews never touch the engine");
+
         // Clicking the e4 arrowhead plays 1. e4. Navigating stops the search once; stale output
         // is dropped; then the new node is searched.
         let e4 = (4.5 / 8.0, 4.5 / 8.0);
@@ -1688,6 +1901,44 @@ mod tests {
             "Stockfish 19 · idle · depth 9"
         );
         assert_eq!(rows(), ["+0.20|9|1... e5 2. Nf3"]);
+
+        // Clicking a line move plays the line up to it; Enter replays the best move through
+        // the existing tree; F2 without a second line does nothing. No engine traffic while off.
+        let e4_node = controller.borrow().state.current_node_id();
+        let san = || {
+            controller
+                .borrow()
+                .state
+                .current_node()
+                .incoming()
+                .map(|m| m.san.clone())
+        };
+        let press = |key: SlintKey| {
+            sw_window.dispatch_event(WindowEvent::KeyPressed {
+                text: SharedString::from(key),
+            });
+            sw_window.dispatch_event(WindowEvent::KeyReleased {
+                text: SharedString::from(key),
+            });
+        };
+        window.invoke_analysis_line_hovered(0, 2);
+        window.invoke_analysis_line_clicked(0, 2);
+        assert_eq!(san().as_deref(), Some("Nf3"));
+        assert!(controller.borrow().preview.is_none() && !square(4, 3).is_last_move);
+        assert!(square(5, 5).is_last_move && square(6, 7).is_last_move);
+        let tree_len = controller.borrow().state.tree().len();
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(e4_node));
+        press(SlintKey::Return);
+        assert_eq!(san().as_deref(), Some("e5"));
+        assert_eq!(controller.borrow().state.tree().len(), tree_len);
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(e4_node));
+        press(SlintKey::F2);
+        assert_eq!(controller.borrow().state.current_node_id(), e4_node);
+        assert!(link.take().is_empty());
 
         // A new game sends `ucinewgame` and forgets cached analysis.
         controller.borrow_mut().dispatch(&window, Action::NewGame);

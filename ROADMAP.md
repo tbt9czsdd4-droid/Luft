@@ -67,7 +67,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M4.1** Implement engine arrow ranking, filtering, and geometry in `crates/core`/`crates/app`: alpha-beta (`multipv`) vs MCTS (visit count `N`, filter `N > 1%`), Nibbler `E`-loss colour buckets (best, good < 0.02, bad < 0.04, terrible), longest-arrow-underneath ordering, optional actual-next-move arrow, and unit tests.
 - [x] **M4.2** Render engine arrows on the Slint board (`Path` layer) with optional arrowhead labels (score, N%, policy, or rank), `ToggleArrows` (`A`), and click-on-target-square to play the arrow's move.
 - [x] **M4.3** Build evaluation bar driven by `E` with mate display, board-flip orientation, configurable placement (left, right, or hidden), and `ToggleEvalBar` (`B`).
-- [ ] **M4.4** Add hover-to-preview for analysis lines on the board (without changing or restarting the active engine search) and shortcuts to play top moves (`Enter`, `F2`, `F3`, `F4`).
+- [x] **M4.4** Add hover-to-preview for analysis lines on the board (without changing or restarting the active engine search) and shortcuts to play top moves (`Enter`, `F2`, `F3`, `F4`).
 - [ ] **M4.5** Restyle engine arrows closer to lichess (user request after M4.2): thinner shafts and slightly transparent fills, keeping heads and labels readable; confirm the exact width/opacity with the user first.
 
 **Done when:** Arrows and eval bar keep up smoothly with both Stockfish and Lc0 at full speed, and line preview and arrow-click moves work reliably.

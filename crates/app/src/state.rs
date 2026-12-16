@@ -65,6 +65,9 @@ pub enum Effect {
     SyncAnalysis,
     /// Switch the engine to the profile with this `id` (restarting the engine process).
     SwitchEngine(String),
+    /// Play the first move of the current position's analysis line of this 0-based rank; the UI
+    /// shell resolves the rank against its analysis cache and applies [`Action::PlayUciLine`].
+    PlayEngineLine(usize),
     /// Analysis display options changed; re-render the analysis panel only.
     SyncAnalysisView,
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
@@ -347,6 +350,7 @@ impl AppState {
             } => self.play_ui_move(from, to, promotion),
             Action::ChoosePromotion(role) => self.choose_promotion(role),
             Action::PlayUciMove(uci) => self.play_uci_move(&uci),
+            Action::PlayUciLine(moves) => self.play_uci_line(&moves),
             Action::PlaySanMove(san) => self.play_san_move(&san),
             Action::CancelInteraction => self.cancel_interaction(),
 
@@ -524,6 +528,7 @@ impl AppState {
                 vec![Effect::SyncAnalysis]
             }
             Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
+            Action::PlayEngineLine(rank) => vec![Effect::PlayEngineLine(rank)],
             Action::ToggleEngineStats => {
                 self.show_engine_stats = !self.show_engine_stats;
                 vec![Effect::SyncAnalysisView]
@@ -855,6 +860,31 @@ impl AppState {
                 effects
             }
         }
+    }
+
+    fn play_uci_line(&mut self, moves: &[String]) -> Vec<Effect> {
+        let had_interaction = self.clear_interaction_state();
+        let len_before = self.tree().len();
+        let mut node = self.current;
+        let mut error = None;
+        for uci in moves {
+            match self.store.active_game_mut().add_uci_move(node, uci) {
+                Ok(next) => node = next,
+                Err(err) => {
+                    error = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+        let mut effects = if node != self.current {
+            self.finish_move(node, len_before)
+        } else if had_interaction {
+            vec![Effect::SyncBoard]
+        } else {
+            Vec::new()
+        };
+        effects.extend(error.map(Effect::ShowError));
+        effects
     }
 
     fn play_san_move(&mut self, san: &str) -> Vec<Effect> {
@@ -1614,5 +1644,46 @@ mod tests {
         assert_eq!(state.game_count(), 2);
         assert_eq!(state.current_file_path(), None);
         assert!(state.game_picker_open());
+    }
+
+    #[test]
+    fn engine_lines_play_through_the_tree_reusing_existing_moves() {
+        let mut state = AppState::new();
+        let root = state.current_node_id();
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        let e4 = state.current_node_id();
+        state.apply(Action::SelectNode(root));
+        state.apply(Action::ClickSquare(Square::G1));
+
+        let line =
+            |moves: &[&str]| Action::PlayUciLine(moves.iter().map(|m| (*m).to_owned()).collect());
+        let effects = state.apply(line(&["e2e4", "e7e5", "g1f3"]));
+        let nf3 = state.current_node_id();
+        assert_eq!(
+            effects,
+            vec![
+                Effect::PositionChanged(nf3),
+                Effect::SyncBoard,
+                Effect::SyncMoveList
+            ]
+        );
+        assert_eq!(state.selected_square(), None);
+        assert_eq!(state.tree().len(), 4, "e4 is reused, e5 and Nf3 are added");
+        let parent = |id| state.tree().parent(id).ok().flatten().expect("parent");
+        assert_eq!(parent(parent(nf3)), e4);
+
+        // An illegal move stops the line there and reports it.
+        state.apply(Action::SelectNode(root));
+        let effects = state.apply(line(&["d2d4", "e2e5"]));
+        let d4 = state.current_node_id();
+        assert_eq!(effects.first(), Some(&Effect::PositionChanged(d4)));
+        assert!(matches!(effects.last(), Some(Effect::ShowError(_))));
+        assert!(state.apply(line(&[])).is_empty());
+
+        // Ranked engine lines are resolved by the UI shell.
+        assert_eq!(
+            state.apply(Action::PlayEngineLine(2)),
+            vec![Effect::PlayEngineLine(2)]
+        );
     }
 }

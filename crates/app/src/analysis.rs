@@ -306,29 +306,48 @@ pub fn format_count(n: u64) -> String {
     }
 }
 
-/// Up to `max` moves of a UCI `pv` as numbered SAN (`12. e4 e5 13. Nf3`, `12... e5 13. Nf3`),
-/// stopping at the first illegal move.
+/// One move of a displayed principal variation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PvMoveView {
+    /// SAN with its move number where one is shown (`12. e4`, `12... e5`, `Nf3`).
+    pub text: String,
+    /// The move in UCI notation.
+    pub uci: String,
+}
+
+/// Up to `max` moves of a UCI `pv` as numbered SAN moves, stopping at the first illegal move.
 #[must_use]
-pub fn format_san_line(position: &PositionState, pv: &[String], max: usize) -> String {
-    let mut out = String::new();
+pub fn san_line_moves(position: &PositionState, pv: &[String], max: usize) -> Vec<PvMoveView> {
+    let mut out = Vec::new();
     let mut pos = position.clone();
     for (i, uci) in pv.iter().take(max).enumerate() {
         let Ok(mv) = pos.parse_uci(uci) else { break };
         let Ok((next, record)) = pos.play(mv) else {
             break;
         };
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        match pos.turn() {
-            Color::White => out.push_str(&format!("{}. ", pos.fullmoves())),
-            Color::Black if i == 0 => out.push_str(&format!("{}... ", pos.fullmoves())),
-            Color::Black => {}
-        }
-        out.push_str(&record.san);
+        let text = match pos.turn() {
+            Color::White => format!("{}. {}", pos.fullmoves(), record.san),
+            Color::Black if i == 0 => format!("{}... {}", pos.fullmoves(), record.san),
+            Color::Black => record.san.clone(),
+        };
+        out.push(PvMoveView {
+            text,
+            uci: uci.clone(),
+        });
         pos = next;
     }
     out
+}
+
+/// Up to `max` moves of a UCI `pv` as numbered SAN (`12. e4 e5 13. Nf3`, `12... e5 13. Nf3`),
+/// stopping at the first illegal move.
+#[must_use]
+pub fn format_san_line(position: &PositionState, pv: &[String], max: usize) -> String {
+    san_line_moves(position, pv, max)
+        .into_iter()
+        .map(|m| m.text)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Search progress text: `depth 24/38 · 1.2M n/s` (alpha-beta) or `N 15.4k · 7.5k n/s` (MCTS).
@@ -365,10 +384,29 @@ pub struct AnalysisRowView {
     pub score: String,
     /// Alpha-beta: `24/31` (depth/seldepth). MCTS: share of visits, `45.3%`.
     pub stat: String,
-    /// Numbered SAN principal variation.
-    pub pv: String,
+    /// Principal variation as numbered SAN moves (legal prefix, at most `pv_moves`).
+    pub moves: Vec<PvMoveView>,
     /// Lc0 statistics (`N 1.5k  P 30.0%  Q +0.050 ...`), empty unless requested and available.
     pub stats: String,
+}
+
+impl AnalysisRowView {
+    /// The principal variation as one line of text (`1. e4 e5 2. Nf3`).
+    #[must_use]
+    pub fn pv_text(&self) -> String {
+        self.moves
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// UCI moves of the first `plies` displayed moves (all of them for `0`).
+    #[must_use]
+    pub fn uci_prefix(&self, plies: usize) -> Vec<String> {
+        let n = if plies == 0 { self.moves.len() } else { plies };
+        self.moves.iter().take(n).map(|m| m.uci.clone()).collect()
+    }
 }
 
 /// Ranked panel rows (at most `max_rows`, PVs cut to `pv_moves`); `with_stats` adds Lc0 stats.
@@ -406,7 +444,7 @@ pub fn project_analysis_rows(
                     .and_then(format_score)
                     .unwrap_or_default(),
                 stat,
-                pv: format_san_line(position, &line.pv, pv_moves),
+                moves: san_line_moves(position, &line.pv, pv_moves),
                 stats: if with_stats {
                     format_lc0_stats(line, position.turn())
                 } else {
@@ -695,6 +733,10 @@ mod tests {
         let analysis = cache.get(node).expect("analysis");
         let root = PositionState::initial();
         let rows = project_analysis_rows(analysis, &root, 2, 2, true);
+        let mv = |text: &str, uci: &str| PvMoveView {
+            text: text.to_owned(),
+            uci: uci.to_owned(),
+        };
         assert_eq!(
             rows,
             [
@@ -702,18 +744,22 @@ mod tests {
                     uci: "e2e4".to_owned(),
                     score: "+0.30".to_owned(),
                     stat: "20/30".to_owned(),
-                    pv: "1. e4 e5".to_owned(),
+                    moves: vec![mv("1. e4", "e2e4"), mv("e5", "e7e5")],
                     stats: String::new(),
                 },
                 AnalysisRowView {
                     uci: "d2d4".to_owned(),
                     score: "+0.20".to_owned(),
                     stat: "20/30".to_owned(),
-                    pv: "1. d4 d5".to_owned(),
+                    moves: vec![mv("1. d4", "d2d4"), mv("d5", "d7d5")],
                     stats: String::new(),
                 },
             ]
         );
+        assert_eq!(rows[0].pv_text(), "1. e4 e5");
+        assert_eq!(rows[0].uci_prefix(1), ["e2e4"]);
+        assert_eq!(rows[0].uci_prefix(0), ["e2e4", "e7e5"]);
+        assert_eq!(rows[0].uci_prefix(9), ["e2e4", "e7e5"]);
     }
 
     #[test]

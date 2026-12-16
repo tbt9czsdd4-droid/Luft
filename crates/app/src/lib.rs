@@ -16,12 +16,14 @@ pub mod menu;
 pub mod movelist;
 pub mod paste;
 pub mod pgn_store;
+pub mod preview;
 pub mod state;
 
 pub use action::Action;
 pub use analysis::{
-    AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, format_count, format_lc0_stats,
-    format_progress, format_san_line, format_score, project_analysis_rows,
+    AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, format_count,
+    format_lc0_stats, format_progress, format_san_line, format_score, project_analysis_rows,
+    san_line_moves,
 };
 pub use arrows::{
     ARROW_HEAD_RADIUS, ARROW_SHAFT_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
@@ -50,4 +52,5 @@ pub use movelist::{
 };
 pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
+pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};

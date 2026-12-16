@@ -33,6 +33,8 @@ pub enum MenuCommand {
     ShowEngineStats,
     // Engine
     ToggleAnalysis,
+    /// Play the first move of the analysis line with this 0-based rank (`0..=3`).
+    PlayEngineLine(u8),
     // Navigate
     FirstMove,
     PrevMove,
@@ -50,7 +52,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 37] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -73,6 +75,10 @@ impl MenuCommand {
         Self::EvalBarSide(EvalBarSide::Right),
         Self::ShowEngineStats,
         Self::ToggleAnalysis,
+        Self::PlayEngineLine(0),
+        Self::PlayEngineLine(1),
+        Self::PlayEngineLine(2),
+        Self::PlayEngineLine(3),
         Self::FirstMove,
         Self::PrevMove,
         Self::NextMove,
@@ -115,6 +121,12 @@ impl MenuCommand {
             },
             Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
+            Self::PlayEngineLine(rank) => match rank {
+                0 => "play-engine-line-1",
+                1 => "play-engine-line-2",
+                2 => "play-engine-line-3",
+                _ => "play-engine-line-4",
+            },
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
             Self::NextMove => "next-move",
@@ -154,6 +166,10 @@ impl MenuCommand {
             "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
             "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
+            "play-engine-line-1" => Some(Self::PlayEngineLine(0)),
+            "play-engine-line-2" => Some(Self::PlayEngineLine(1)),
+            "play-engine-line-3" => Some(Self::PlayEngineLine(2)),
+            "play-engine-line-4" => Some(Self::PlayEngineLine(3)),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
             "next-move" => Some(Self::NextMove),
@@ -188,6 +204,7 @@ impl MenuCommand {
             Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
             Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
+            Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
             Self::NextMove => Action::NextMove,
@@ -221,6 +238,12 @@ impl MenuCommand {
             Self::EvalBarSide(side) => side.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
+            Self::PlayEngineLine(rank) => match rank {
+                0 => "Play Best Move",
+                1 => "Play 2nd Line",
+                2 => "Play 3rd Line",
+                _ => "Play 4th Line",
+            },
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
             Self::NextMove => "Next Move",
@@ -260,7 +283,8 @@ impl MenuCommand {
             | Self::ShowEvalBar
             | Self::EvalBarSide(_)
             | Self::ShowEngineStats
-            | Self::ToggleAnalysis => true,
+            | Self::ToggleAnalysis
+            | Self::PlayEngineLine(_) => true,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
             Self::NextMove | Self::LastMove => menu_state.can_go_forward,

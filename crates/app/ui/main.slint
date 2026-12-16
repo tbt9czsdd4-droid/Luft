@@ -77,11 +77,16 @@ export struct GamePickerItem {
     is-active: bool,
 }
 
+// One move of an analysis line (SAN, with its move number where shown).
+export struct PvMove {
+    text: string,
+}
+
 export struct AnalysisRow {
     uci: string,
     score: string,
     stat: string,
-    pv: string,
+    moves: [PvMove],
     stats: string,
 }
 
@@ -190,6 +195,11 @@ export component MainWindow inherits Window {
     in property <bool> engine-visible: false;
     in property <string> engine-status: "";
     in property <[AnalysisRow]> analysis-rows;
+    // Line preview: `plies` moves of panel row `row` (`0` = the whole displayed line).
+    callback analysis-line-hovered(/* row */ int, /* plies */ int);
+    callback analysis-line-unhovered(/* row */ int, /* plies */ int);
+    // Play row `row`'s line up to move `plies`.
+    callback analysis-line-clicked(/* row */ int, /* plies */ int);
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
@@ -472,6 +482,48 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("toggle-analysis");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Play Best Move";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(Return);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("play-engine-line-1");
+                }
+            }
+
+            MenuItem {
+                title: "Play 2nd Line";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(F2);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("play-engine-line-2");
+                }
+            }
+
+            MenuItem {
+                title: "Play 3rd Line";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(F3);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("play-engine-line-3");
+                }
+            }
+
+            MenuItem {
+                title: "Play 4th Line";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(F4);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("play-engine-line-4");
                 }
             }
 
@@ -1053,12 +1105,29 @@ export component MainWindow inherits Window {
                         content-width: self.visible-width;
                         content-height: Math.max(self.visible-height, root.analysis-rows.length * row-height);
 
-                        for row[index] in root.analysis-rows : Rectangle {
+                        for row[row-index] in root.analysis-rows : Rectangle {
                             x: 0px;
-                            y: index * row-height;
+                            y: row-index * row-height;
                             width: analysis-scroll.visible-width;
                             height: row-height;
-                            background: index == 0 ? #222934 : transparent;
+                            // Opaque row colour (the panel shows through other rows) for the edge fade.
+                            property <color> row-color: line-zone.has-hover ? #2c3542 : row-index == 0 ? #222934 : #1a1e24;
+                            background: row-color;
+
+                            // Score and stat: hovering previews the whole displayed line.
+                            line-zone := TouchArea {
+                                x: 0px;
+                                y: 0px;
+                                width: 108px;
+                                height: 22px;
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.analysis-line-hovered(row-index, 0);
+                                    } else {
+                                        root.analysis-line-unhovered(row-index, 0);
+                                    }
+                                }
+                            }
 
                             Text {
                                 x: 6px;
@@ -1068,7 +1137,7 @@ export component MainWindow inherits Window {
                                 text: row.score;
                                 color: #f1f5f9;
                                 font-size: 12px;
-                                font-weight: index == 0 ? 700 : 600;
+                                font-weight: row-index == 0 ? 700 : 600;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }
@@ -1085,16 +1154,54 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
 
-                            Text {
-                                x: 112px;
+                            // Line moves: hovering one previews the line up to it, clicking plays it.
+                            Rectangle {
+                                x: 109px;
                                 y: 0px;
-                                width: parent.width - 120px;
+                                width: parent.width - 114px;
                                 height: 22px;
-                                text: row.pv;
-                                color: index == 0 ? #e2e8f0 : #cbd5e1;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                                overflow: elide;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    alignment: start;
+
+                                    for mv[move-index] in row.moves : Rectangle {
+                                        width: move-text.preferred-width + 6px;
+                                        border-radius: 3px;
+                                        background: move-touch.has-hover ? #3b4a60 : transparent;
+
+                                        move-text := Text {
+                                            x: 3px;
+                                            width: parent.width - 6px;
+                                            height: parent.height;
+                                            text: mv.text;
+                                            color: move-touch.has-hover ? #ffffff : row-index == 0 ? #e2e8f0 : #cbd5e1;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        move-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if self.has-hover {
+                                                    root.analysis-line-hovered(row-index, move-index + 1);
+                                                } else {
+                                                    root.analysis-line-unhovered(row-index, move-index + 1);
+                                                }
+                                            }
+                                            clicked => {
+                                                root.analysis-line-clicked(row-index, move-index + 1);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Fade out moves cut off at the panel edge.
+                                Rectangle {
+                                    x: parent.width - self.width;
+                                    width: 18px;
+                                    background: @linear-gradient(90deg, row-color.transparentize(100%) 0%, row-color 100%);
+                                }
                             }
 
                             if root.menu-show-engine-stats : Text {

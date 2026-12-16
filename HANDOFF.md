@@ -1,39 +1,41 @@
-# Handoff: 2026-12-16, after M4.3
+# Handoff: 2026-12-16, after M4.4
 
 ## State
-- Milestone: **M4 Arrows, eval bar, line preview (3/5)**.
-- Last commit: `M4.3` evaluation bar.
-- Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 160 offline tests, 3 `#[ignore]` live tests).
-- M4.3 manual check (below) confirmed by the user with Stockfish (all passed). Machine engine paths are in Claude's memory, not in the repo.
-- M4.2 Lc0 checks passed (user, local Lc0 profile `lc0`): N >= 1% filter, Visits % / Policy labels, no stutter.
+- Milestone: **M4 Arrows, eval bar, line preview (4/5)**.
+- Last commit: `M4.4` line preview and play shortcuts.
+- Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 164 offline tests, 3 `#[ignore]` live tests).
+- M4.4 manual check (below) **not yet confirmed by the user**. Engine paths are in Claude's memory, not the repo.
 
-## Done in M4.3
-- User decisions: bar on the **left** by default, side Left/Right in the View menu, `B` hides/shows; text = compact White-POV score (arrow-label format: `+0.3`, `-12`, `#5`, `#-3`; `55%` when only WDL/Q); neutral 50% bar without text when there is no evaluation; all session-only until M5.2.
-- `eval_bar.rs`: `EvalBarSide`, `EvalBarView { bottom_share, bottom_is_white, text, text_at_bottom }`, `eval_bar_view(analysis, flipped)`. Fill = `E` of `NodeAnalysis::best_line()`; text sits at the leading side's end (White's when level). `arrows::compact_score`/`winrate` are now `pub(crate)`.
-- `AppState::eval_bar_side`, `Action::SetEvalBarSide`; menu commands `ShowEvalBar` (`B`) and `EvalBarSide(..)` (radio submenu "Evaluation Bar Side", rebuilt in `sync_menu`).
-- `UiController::sync_eval_bar` runs next to `sync_engine_arrows` (board sync, engine sync, engine poll).
-- `main.slint`: `EvalBar` struct property; bar width `clamp(content-height * 3.5%, 18px, 30px)` is reserved before sizing the board (board shifts right when the bar is left); White `#f2f2f2`, Black `#403d39`, midpoint tick, 200 ms animation.
-- Tests: `eval_bar` unit tests, state test, headless UI test (score, flip, side menu, `B`, neutral). Headless screenshots looked right.
+## Done in M4.4
+- User decisions: hover previews on a **moved board** (engine arrows hidden, eval bar unchanged); hovering move k of a line previews up to it, hovering the score/stat area previews the whole shown line; clicking a move plays the line up to it (existing moves reused); `Enter`/`F2`/`F3`/`F4` play the first move of lines 1–4 (also Engine menu).
+- `preview.rs`: `LineHover { row, plies }` (by screen position, so the preview matches what is under the pointer after re-ranks), `BoardPreview`, `hovered_preview`, `hover_is_valid`.
+- `analysis.rs`: `PvMoveView`, `san_line_moves`; `AnalysisRowView.moves` replaces `pv` (`pv_text()`, `uci_prefix()`).
+- `project_squares(state, pointer, preview)`: preview position, last move, check; no selection/legal/drag marks.
+- `Action::PlayUciLine`, `Action::PlayEngineLine(rank)` -> `Effect::PlayEngineLine`, resolved in `UiController::play_engine_line` against the analysis cache. `MenuCommand::PlayEngineLine(0..=3)`.
+- `UiController`: `analysis_rows` + Slint models updated in place (`update_model_in_place`) so hovered elements survive the 150 ms refresh; hover/preview cleared on `PositionChanged`/`GameReplaced`; Slint callbacks `analysis-line-hovered/unhovered/clicked(row, plies)`.
+- `main.slint`: per-move chips (hover highlight), score-area hover zone, right-edge fade for cut-off moves.
+- Tests: preview, board, state, keymap/menu, headless engine UI test (preview, in-place models, click, `Enter`, `F2`). Headless screenshots OK.
 
-## M4.3 manual check (passed)
+## M4.4 manual check (pending)
 `cargo run -p luft`, press `Space` with Stockfish:
-1. Bar left of the board; White's part at the bottom grows with White's advantage; score shown at the leading side's end.
-2. `F` flips the bar with the board; `B` hides it (board recentres); View -> Evaluation Bar Side -> Right moves it.
-3. New position without output: 50% grey/white, no text. Mate positions fill the bar and show `#n`.
-4. Text readable at the bar width (font ~40% of width); colours acceptable.
+1. Hover a move in a panel line: the board shows the position after it (last move highlighted), arrows disappear; moving off restores the real position and arrows. Engine keeps analysing the real position (depth keeps rising).
+2. Hover the score of a row: whole shown line previewed. Hovered move chip is highlighted.
+3. Leave the mouse still on a move while the engine updates: preview stays, no flicker.
+4. Click a move: the line up to it is added/reused in the move list and becomes current.
+5. `Enter` plays the best move; `F2`/`F3` the 2nd/3rd line (MultiPV=3: `F4` does nothing). Also via Engine menu.
+6. Optional: same with Lc0.
 
-## Next: M4.4 (line preview + play shortcuts)
-- Hover analysis line previews on the board without touching the search; `Enter`, `F2`, `F3`, `F4` play top moves.
-- Ask the user: preview style (ghost pieces vs moved board, arrows on/off during preview), whether hovering individual PV moves previews up to that move.
+## Next: M4.5 (lichess-like arrows), then M4 milestone gate
+- Confirm shaft width/opacity with the user first (memory: thinner, slightly transparent).
+- After M4.5: run M4 `Done when:` checks, summarise, wait for review.
 
 ## Open issues and gotchas
-- M4.5 (lichess-like thinner, slightly transparent arrows): confirm width/opacity with the user first.
+- `./scripts/check.sh` failed once more (exit 101) without captured output; 8 reruns green. If it recurs, save the full output.
 - Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M4/M6.
-- Arrow thresholds live in `ArrowOptions::default()` until M5.2 Preferences (persist via `patch_config_file`, not `save()`); eval bar side/visibility likewise.
+- Arrow thresholds in `ArrowOptions::default()` until M5.2 (persist via `patch_config_file`, not `save()`); view options likewise.
 - Panel stats rows elide on narrow panels; revisit with M5 layout.
 - Provisional shortcuts reviewed in `M9.1`.
-- One-off unexplained `./scripts/check.sh` failure earlier; if it recurs, capture the failing test.
-- `AGENTS.md` ~1,170 words: condense the Decisions log before adding more.
+- `AGENTS.md` ~1,190 words: condense the Decisions log before adding more.
 
 ## How to run
 - `./scripts/check.sh`

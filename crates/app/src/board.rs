@@ -7,6 +7,7 @@
 use luft_core::{Color, File, Piece, Rank, Role, Square};
 
 use crate::action::Action;
+use crate::preview::BoardPreview;
 use crate::state::{AppState, Effect, PendingPromotion};
 
 /// Normalized board pointer movement distance (fraction of board width) before a press becomes a drag.
@@ -97,15 +98,34 @@ pub struct PromotionChoiceView {
 
 /// Build the 64 display squares in row-major order (`row 0..8`, `col 0..8`) from [`AppState`]
 /// and the current [`BoardPointerController`] drag state.
-pub fn project_squares(state: &AppState, pointer: &BoardPointerController) -> Vec<SquareView> {
+///
+/// With a line `preview`, the board shows the previewed position and its last move instead,
+/// without selection, legal-move, or drag marks of the real position.
+pub fn project_squares(
+    state: &AppState,
+    pointer: &BoardPointerController,
+    preview: Option<&BoardPreview>,
+) -> Vec<SquareView> {
     let flipped = state.board_flipped();
-    let position = state.current_position();
-    let last_move = state.last_move_squares();
-    let selected = state.selected_square();
-    let checked_king = state.checked_king_square();
-    let legal_targets = state.legal_targets_for_selection();
-    let drag_origin = pointer.dragging_from();
-    let drag_hover = pointer.dragging_hover_square(flipped);
+    let (position, last_move, selected, legal_targets, drag_origin, drag_hover) = match preview {
+        Some(preview) => (
+            &preview.position,
+            Some(preview.last_move),
+            None,
+            Vec::new(),
+            None,
+            None,
+        ),
+        None => (
+            state.current_position(),
+            state.last_move_squares(),
+            state.selected_square(),
+            state.legal_targets_for_selection(),
+            pointer.dragging_from(),
+            pointer.dragging_hover_square(flipped),
+        ),
+    };
+    let checked_king = position.checked_king_square();
 
     let mut out = Vec::with_capacity(64);
     for row in 0..8_u8 {
@@ -469,7 +489,7 @@ mod tests {
         let pointer = BoardPointerController::new();
 
         // Initial unflipped coordinates: left edge 8..1, bottom edge a..h.
-        let squares = project_squares(&state, &pointer);
+        let squares = project_squares(&state, &pointer, None);
         assert_eq!(squares.len(), 64);
         assert_eq!(squares[0].square, Square::A8);
         assert!(squares[0].is_light);
@@ -486,7 +506,7 @@ mod tests {
         // Flip board: top-left becomes h1 (rank 1), bottom-left becomes h8 (rank 8, file h),
         // bottom-right becomes a8 (file a).
         state.apply(Action::FlipBoard);
-        let flipped_squares = project_squares(&state, &pointer);
+        let flipped_squares = project_squares(&state, &pointer, None);
         assert_eq!(flipped_squares[0].square, Square::H1);
         assert!(flipped_squares[0].is_light);
         assert_eq!(flipped_squares[0].rank_label, Some('1'));
@@ -501,7 +521,7 @@ mod tests {
         for san in ["f3", "e5", "g4", "Qh4#"] {
             state.apply(Action::PlaySanMove(san.to_string()));
         }
-        let checkmate_squares = project_squares(&state, &pointer);
+        let checkmate_squares = project_squares(&state, &pointer, None);
         let d8 = checkmate_squares
             .iter()
             .find(|s| s.square == Square::D8)
@@ -517,6 +537,29 @@ mod tests {
         assert!(d8.is_last_move);
         assert!(h4.is_last_move);
         assert!(e1.is_check);
+    }
+
+    #[test]
+    fn line_preview_replaces_position_last_move_and_marks() {
+        let mut state = AppState::new();
+        state.apply(Action::ClickSquare(Square::E2));
+        let pointer = BoardPointerController::new();
+        let preview = crate::preview::preview_after(
+            state.current_position(),
+            state.tree().castling_mode(),
+            &["e2e4".to_owned(), "f7f6".to_owned(), "d1h5".to_owned()],
+        )
+        .expect("legal line");
+        let squares = project_squares(&state, &pointer, Some(&preview));
+        let at = |sq: Square| squares.iter().find(|s| s.square == sq).expect("square");
+        assert_eq!(at(Square::E2).piece, None);
+        assert_eq!(at(Square::H5).piece.map(|p| p.role), Some(Role::Queen));
+        assert!(at(Square::D1).is_last_move && at(Square::H5).is_last_move);
+        assert!(at(Square::E8).is_check);
+        // The real position's selection and legal targets are hidden.
+        assert!(squares.iter().all(|s| !s.is_selected && !s.is_legal_target));
+        // Without a preview the selection is back.
+        assert!(project_squares(&state, &pointer, None)[52].is_selected);
     }
 
     #[test]
@@ -625,7 +668,7 @@ mod tests {
         assert_eq!(pointer.dragging_hover_square(false), Some(Square::E4));
         assert!(pointer.drag_ghost().is_some());
 
-        let squares = project_squares(&state, &pointer);
+        let squares = project_squares(&state, &pointer, None);
         assert!(
             squares
                 .iter()

@@ -63,6 +63,10 @@ pub enum Action {
     ChoosePromotion(Role),
     /// Play a move given in UCI notation (e.g. `"e2e4"`, `"e7e8q"`, `"b1a1"`).
     PlayUciMove(String),
+    /// Play a line of UCI moves from the current position and go to its end, reusing moves that
+    /// already exist in the tree (clicking a move of an analysis line plays the line up to it).
+    /// Stops at the first illegal move.
+    PlayUciLine(Vec<String>),
     /// Play a move given in SAN notation (e.g. `"Nf3"`, `"O-O"`, `"e8=Q"`).
     PlaySanMove(String),
     /// Cancel any in-progress board selection or pending promotion picker (`Esc`).
@@ -128,6 +132,9 @@ pub enum Action {
     SetAnalysis(bool),
     /// Switch to the engine profile with this `id` (persisted as `active_engine`).
     SelectEngine(String),
+    /// Play the first move of the analysis line with this 0-based rank (`Enter`, `F2`, `F3`, `F4`).
+    /// Does nothing when the current position has no such line.
+    PlayEngineLine(usize),
     /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).
     ToggleEngineStats,
 }

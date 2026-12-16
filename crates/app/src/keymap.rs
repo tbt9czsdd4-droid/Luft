@@ -319,6 +319,26 @@ impl Keymap {
                 action: ToggleAnalysis,
                 scope: NoTextInput,
             },
+            KeyBinding {
+                chord: KeyChord::unmodified(Key::Enter),
+                action: PlayEngineLine(0),
+                scope: NoTextInput,
+            },
+            KeyBinding {
+                chord: KeyChord::unmodified(Key::F(2)),
+                action: PlayEngineLine(1),
+                scope: NoTextInput,
+            },
+            KeyBinding {
+                chord: KeyChord::unmodified(Key::F(3)),
+                action: PlayEngineLine(2),
+                scope: NoTextInput,
+            },
+            KeyBinding {
+                chord: KeyChord::unmodified(Key::F(4)),
+                action: PlayEngineLine(3),
+                scope: NoTextInput,
+            },
             // Move-assessment NAGs ($1-$6)
             KeyBinding {
                 chord: KeyChord::alt(Key::char('1')),
@@ -450,6 +470,10 @@ mod tests {
             (KeyChord::unmodified(Key::char('b')), Action::ToggleEvalBar),
             (KeyChord::unmodified(Key::Escape), Action::CancelInteraction),
             (KeyChord::unmodified(Key::Space), Action::ToggleAnalysis),
+            (KeyChord::unmodified(Key::Enter), Action::PlayEngineLine(0)),
+            (KeyChord::unmodified(Key::F(2)), Action::PlayEngineLine(1)),
+            (KeyChord::unmodified(Key::F(3)), Action::PlayEngineLine(2)),
+            (KeyChord::unmodified(Key::F(4)), Action::PlayEngineLine(3)),
             (
                 KeyChord::alt(Key::char('1')),
                 Action::SetMoveNag(Some(Nag::GOOD)),
