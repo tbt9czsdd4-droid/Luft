@@ -277,15 +277,28 @@ impl AnalysisCache {
 /// falls back to the expected score (`E 54%`) when only WDL / Q is known.
 #[must_use]
 pub fn format_score(eval: &Eval) -> Option<String> {
+    format_score_for(eval, Color::White)
+}
+
+/// Score text formatted from `pov`'s point of view (`+0.35` means `pov` is better).
+#[must_use]
+pub fn format_score_for(eval: &Eval, pov: Color) -> Option<String> {
     match eval.score {
         Some(Score::Cp(0)) => Some("0.00".to_owned()),
-        Some(Score::Cp(cp)) => Some(format!("{:+.2}", f64::from(cp) / 100.0)),
-        Some(Score::Mate { winner, moves }) => Some(match winner {
-            Color::White => format!("#{moves}"),
-            Color::Black => format!("#-{moves}"),
+        Some(Score::Cp(cp)) => {
+            let cp = match pov {
+                Color::White => cp,
+                Color::Black => cp.saturating_neg(),
+            };
+            Some(format!("{:+.2}", f64::from(cp) / 100.0))
+        }
+        Some(Score::Mate { winner, moves }) => Some(if winner == pov {
+            format!("#{moves}")
+        } else {
+            format!("#-{moves}")
         }),
         None => eval
-            .expected_score()
+            .expected_score_for(pov)
             .map(|e| format!("E {:.0}%", e * 100.0)),
     }
 }
@@ -410,6 +423,7 @@ impl AnalysisRowView {
 }
 
 /// Ranked panel rows (at most `max_rows`, PVs cut to `pv_moves`); `with_stats` adds Lc0 stats.
+/// Scores and Lc0 `Q`/`V` are formatted from `pov`'s point of view.
 #[must_use]
 pub fn project_analysis_rows(
     analysis: &NodeAnalysis,
@@ -417,6 +431,7 @@ pub fn project_analysis_rows(
     max_rows: usize,
     pv_moves: usize,
     with_stats: bool,
+    pov: Color,
 ) -> Vec<AnalysisRowView> {
     let total = analysis.total_visits().filter(|&n| n > 0);
     analysis
@@ -441,12 +456,12 @@ pub fn project_analysis_rows(
                 score: line
                     .best_eval()
                     .as_ref()
-                    .and_then(format_score)
+                    .and_then(|eval| format_score_for(eval, pov))
                     .unwrap_or_default(),
                 stat,
                 moves: san_line_moves(position, &line.pv, pv_moves),
                 stats: if with_stats {
-                    format_lc0_stats(line, position.turn())
+                    format_lc0_stats(line, position.turn(), pov)
                 } else {
                     String::new()
                 },
@@ -455,14 +470,14 @@ pub fn project_analysis_rows(
         .collect()
 }
 
-/// `N 1.5k  P 30.0%  Q +0.050  D 0.552  M 185  U 0.200  S 0.010  V +0.040`; Q and V in White's
+/// `N 1.5k  P 30.0%  Q +0.050  D 0.552  M 185  U 0.200  S 0.010  V +0.040`; Q and V in `pov`'s
 /// point of view (Lc0 reports them for `side_to_move`), the rest as reported. Empty without stats.
 #[must_use]
-pub fn format_lc0_stats(line: &AnalysisLine, side_to_move: Color) -> String {
+pub fn format_lc0_stats(line: &AnalysisLine, side_to_move: Color, pov: Color) -> String {
     let Some(stats) = &line.stats else {
         return String::new();
     };
-    let white = |v: f64| if side_to_move == Color::White { v } else { -v };
+    let oriented = |v: f64| if side_to_move == pov { v } else { -v };
     let mut parts = vec![format!("N {}", format_count(stats.n))];
     let mut push = |label: &str, value: Option<String>| {
         if let Some(value) = value {
@@ -470,12 +485,12 @@ pub fn format_lc0_stats(line: &AnalysisLine, side_to_move: Color) -> String {
         }
     };
     push("P", stats.p_percent.map(|p| format!("{p:.1}%")));
-    push("Q", stats.q.map(|q| format!("{:+.3}", white(q))));
+    push("Q", stats.q.map(|q| format!("{:+.3}", oriented(q))));
     push("D", stats.d.map(|d| format!("{d:.3}")));
     push("M", stats.m.map(|m| format!("{m:.0}")));
     push("U", stats.u.map(|u| format!("{u:.3}")));
     push("S", stats.s.map(|s| format!("{s:+.3}")));
-    push("V", stats.v.map(|v| format!("{:+.3}", white(v))));
+    push("V", stats.v.map(|v| format!("{:+.3}", oriented(v))));
     parts.join("  ")
 }
 
@@ -732,7 +747,7 @@ mod tests {
         }
         let analysis = cache.get(node).expect("analysis");
         let root = PositionState::initial();
-        let rows = project_analysis_rows(analysis, &root, 2, 2, true);
+        let rows = project_analysis_rows(analysis, &root, 2, 2, true, Color::White);
         let mv = |text: &str, uci: &str| PvMoveView {
             text: text.to_owned(),
             uci: uci.to_owned(),
@@ -771,13 +786,18 @@ mod tests {
             panic!("verbose line");
         };
         let mut line = AnalysisLine::new("e7e5");
-        assert_eq!(format_lc0_stats(&line, Color::Black), "");
+        assert_eq!(format_lc0_stats(&line, Color::Black, Color::White), "");
         line.stats = Some(stats);
         // Black to move: Lc0's Q +0.06 / V -0.04 are Black's; White sees -0.06 / +0.04.
         assert_eq!(
-            format_lc0_stats(&line, Color::Black),
+            format_lc0_stats(&line, Color::Black, Color::White),
             "N 1.2k  P 12.5%  Q -0.060  D 0.500  M 90  U 0.123  S -0.020  V +0.040"
         );
-        assert!(format_lc0_stats(&line, Color::White).contains("Q +0.060"));
+        // Side-to-move POV (Black) keeps Lc0's Q +0.06 / V -0.04 signs.
+        assert_eq!(
+            format_lc0_stats(&line, Color::Black, Color::Black),
+            "N 1.2k  P 12.5%  Q +0.060  D 0.500  M 90  U 0.123  S -0.020  V -0.040"
+        );
+        assert!(format_lc0_stats(&line, Color::White, Color::White).contains("Q +0.060"));
     }
 }

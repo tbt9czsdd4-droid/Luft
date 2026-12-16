@@ -16,6 +16,7 @@ pub mod menu;
 pub mod movelist;
 pub mod paste;
 pub mod pgn_store;
+pub mod preferences;
 pub mod preview;
 pub mod state;
 pub mod themes;
@@ -23,8 +24,8 @@ pub mod themes;
 pub use action::Action;
 pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, format_count,
-    format_lc0_stats, format_progress, format_san_line, format_score, project_analysis_rows,
-    san_line_moves,
+    format_lc0_stats, format_progress, format_san_line, format_score, format_score_for,
+    project_analysis_rows, san_line_moves,
 };
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
@@ -36,9 +37,10 @@ pub use board::{
     project_squares, promotion_role_from_index, square_to_grid,
 };
 pub use config::{
-    AppConfig, BoardConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore,
-    EngineKindOverride, EngineProfile, UciOptionValue, backup_path_for, load_config,
-    load_config_from_path, resolve_config_path, save_config_to_path,
+    AnalysisConfig, AppConfig, BoardConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION,
+    ConfigLoadResult, ConfigStore, EngineKindOverride, EngineProfile, EvalBarPlacement,
+    GeneralConfig, ScorePov, UciOptionValue, backup_path_for, load_config, load_config_from_path,
+    resolve_config_path, save_config_to_path,
 };
 pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
@@ -53,6 +55,10 @@ pub use movelist::{
 };
 pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
+pub use preferences::{
+    PreferenceUpdate, ShortcutOverviewRow, format_loss, format_node_limit_input,
+    format_visit_share_percent, parse_node_limit, project_shortcuts_overview,
+};
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};
 pub use themes::{

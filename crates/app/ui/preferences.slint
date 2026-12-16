@@ -1,0 +1,1015 @@
+import { ScrollView } from "std-widgets.slint";
+
+export struct ShortcutItem {
+    is-header: bool,
+    label: string,
+    shortcut: string,
+}
+
+component PrefButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 5px;
+    background: !enabled ? #23272e
+        : active ? #2563eb
+        : (touch.pressed ? #3b4452 : (touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: active ? #3b82f6 : #39414e;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? #64748b : (root.active ? #ffffff : #e2e8f0);
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    min-height: 40px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: #e2e8f0;
+                font-size: 13px;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            if root.subtitle != "" : Text {
+                text: root.subtitle;
+                color: #8b949e;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        // Pill toggle switch.
+        Rectangle {
+            width: 40px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.checked ? #2563eb : #39414e;
+            animate background { duration: 120ms; }
+
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                x: root.checked ? parent.width - self.width - 3px : 3px;
+                y: 3px;
+                border-radius: 8px;
+                background: #f8fafc;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.toggled(!root.checked);
+                }
+            }
+        }
+    }
+}
+
+component StepperRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> value-text;
+    in property <color> swatch: transparent;
+    callback decrement();
+    callback increment();
+
+    min-height: 36px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+
+            if root.swatch != transparent : Rectangle {
+                width: 10px;
+                height: 10px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: root.swatch;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                alignment: center;
+
+                Text {
+                    text: root.title;
+                    color: #e2e8f0;
+                    font-size: 12px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+
+                if root.subtitle != "" : Text {
+                    text: root.subtitle;
+                    color: #8b949e;
+                    font-size: 10px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+
+            PrefButton {
+                width: 28px;
+                height: 26px;
+                label: "−";
+                clicked => { root.decrement(); }
+            }
+
+            Rectangle {
+                width: 62px;
+                height: 26px;
+                border-radius: 4px;
+                background: #181b21;
+                border-width: 1px;
+                border-color: #333944;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.value-text;
+                    color: #f1f5f9;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            PrefButton {
+                width: 28px;
+                height: 26px;
+                label: "+";
+                clicked => { root.increment(); }
+            }
+        }
+    }
+}
+
+component PrefCard inherits Rectangle {
+    border-radius: 6px;
+    background: #242830;
+    border-width: 1px;
+    border-color: #333944;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        @children
+    }
+}
+
+component SidebarTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 5px;
+    background: active ? #2563eb : (touch.has-hover ? #282d36 : transparent);
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: root.active ? #ffffff : #cbd5e1;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component PreferencesWindow inherits Window {
+    title: "Luft — Preferences";
+    preferred-width: 720px;
+    preferred-height: 560px;
+    min-width: 580px;
+    min-height: 440px;
+    background: #1f2226;
+
+    // Active tab: 0 = General, 1 = Board & Pieces, 2 = Engines, 3 = Analysis, 4 = Shortcuts.
+    in-out property <int> active-tab: 0;
+
+    // General tab state.
+    // 0 = White, 1 = Side to move.
+    in property <int> score-pov-index: 0;
+    // 0 = Left, 1 = Right, 2 = Hidden.
+    in property <int> eval-bar-index: 0;
+    in property <string> config-path: "";
+
+    // Placeholder summaries for M5.3 / M5.4 tabs.
+    in property <string> current-pieces-id: "cburnett";
+    in property <string> current-theme-id: "brown";
+    in property <string> engines-summary: "No engines configured.";
+
+    // Analysis tab state.
+    in property <bool> show-arrows: true;
+    // 0 = Score, 1 = Winrate, 2 = Visits, 3 = Policy, 4 = Rank, 5 = None.
+    in property <int> arrow-label-index: 0;
+    in property <bool> show-next-move-arrow: false;
+    in property <bool> show-lc0-stats: false;
+    in property <string> good-loss-text: "0.02";
+    in property <string> bad-loss-text: "0.04";
+    in property <string> max-loss-text: "0.10";
+    in property <string> min-visit-text: "1.0%";
+    in-out property <string> node-limit-text: "";
+    // Active preset chip: 0 = Unlimited, 1 = 1M, 2 = 5M, 3 = 10M, 4 = 25M, -1 = custom.
+    in property <int> node-limit-preset: 0;
+    in property <string> node-limit-error: "";
+
+    // Shortcuts tab state (read-only in M5).
+    in property <[ShortcutItem]> shortcuts;
+
+    // Save status / error banner.
+    in property <string> save-error: "";
+
+    // Callbacks into Rust.
+    callback score-pov-selected(int);
+    callback eval-bar-selected(int);
+    callback show-arrows-toggled(bool);
+    callback arrow-label-selected(int);
+    callback show-next-move-arrow-toggled(bool);
+    callback show-lc0-stats-toggled(bool);
+    callback step-good-loss(int);
+    callback step-bad-loss(int);
+    callback step-max-loss(int);
+    callback step-min-visit(int);
+    callback reset-arrow-thresholds();
+    callback node-limit-submitted(string);
+    callback node-limit-preset-selected(int);
+    callback close-requested();
+
+    public function focus-window() {
+        pref-keys.focus();
+    }
+
+    init => {
+        pref-keys.focus();
+    }
+
+    pref-keys := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                accept
+            } else {
+                reject
+            }
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Left tab navigation sidebar.
+                Rectangle {
+                    width: 172px;
+                    background: #181b21;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "PREFERENCES";
+                            color: #64748b;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.8px;
+                        }
+
+                        Rectangle { height: 4px; }
+
+                        SidebarTab {
+                            label: "General";
+                            active: root.active-tab == 0;
+                            clicked => {
+                                root.active-tab = 0;
+                                content-scroll.content-y = 0px;
+                                pref-keys.focus();
+                            }
+                        }
+
+                        SidebarTab {
+                            label: "Board & Pieces";
+                            active: root.active-tab == 1;
+                            clicked => {
+                                root.active-tab = 1;
+                                content-scroll.content-y = 0px;
+                                pref-keys.focus();
+                            }
+                        }
+
+                        SidebarTab {
+                            label: "Engines";
+                            active: root.active-tab == 2;
+                            clicked => {
+                                root.active-tab = 2;
+                                content-scroll.content-y = 0px;
+                                pref-keys.focus();
+                            }
+                        }
+
+                        SidebarTab {
+                            label: "Analysis";
+                            active: root.active-tab == 3;
+                            clicked => {
+                                root.active-tab = 3;
+                                content-scroll.content-y = 0px;
+                                pref-keys.focus();
+                            }
+                        }
+
+                        SidebarTab {
+                            label: "Shortcuts";
+                            active: root.active-tab == 4;
+                            clicked => {
+                                root.active-tab = 4;
+                                content-scroll.content-y = 0px;
+                                pref-keys.focus();
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        Text {
+                            text: "Settings are saved to config.toml automatically.";
+                            color: #64748b;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        height: parent.height;
+                        background: #333944;
+                    }
+                }
+
+                // Right tab content area.
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+
+                    content-scroll := ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 14px;
+                            alignment: start;
+
+                            if root.save-error != "" : Rectangle {
+                                border-radius: 5px;
+                                background: #3f1d24;
+                                border-width: 1px;
+                                border-color: #7f1d1d;
+
+                                HorizontalLayout {
+                                    padding: 10px;
+
+                                    Text {
+                                        text: root.save-error;
+                                        color: #fecaca;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            // === Tab 0: General ===
+                            if root.active-tab == 0 : VerticalLayout {
+                                spacing: 14px;
+
+                                Text {
+                                    text: "General";
+                                    color: #f8fafc;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Score perspective";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Applies to analysis lines, Lc0 Q/V stats, and arrowhead labels. The evaluation bar always shows White vs Black.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "White POV";
+                                            active: root.score-pov-index == 0;
+                                            clicked => { root.score-pov-selected(0); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Side to move";
+                                            active: root.score-pov-index == 1;
+                                            clicked => { root.score-pov-selected(1); }
+                                        }
+                                    }
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Evaluation bar";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Default placement beside the board. Use View menu or press B to toggle temporarily during a session.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Left";
+                                            active: root.eval-bar-index == 0;
+                                            clicked => { root.eval-bar-selected(0); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Right";
+                                            active: root.eval-bar-index == 1;
+                                            clicked => { root.eval-bar-selected(1); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Hidden";
+                                            active: root.eval-bar-index == 2;
+                                            clicked => { root.eval-bar-selected(2); }
+                                        }
+                                    }
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Configuration file";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.config-path;
+                                        color: #94a3b8;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            // === Tab 1: Board & Pieces (M5.3) ===
+                            if root.active-tab == 1 : VerticalLayout {
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Board & Pieces";
+                                    color: #f8fafc;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Active appearance";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Piece set: " + root.current-pieces-id + "  ·  Board theme: " + root.current-theme-id;
+                                        color: #cbd5e1;
+                                        font-size: 12px;
+                                    }
+
+                                    Text {
+                                        text: "Live piece-set and board-theme pickers, coordinate options, and highlight toggles will be added in M5.3.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            // === Tab 2: Engines (M5.4–M5.5) ===
+                            if root.active-tab == 2 : VerticalLayout {
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Engines";
+                                    color: #f8fafc;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Engine profiles";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.engines-summary;
+                                        color: #cbd5e1;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Text {
+                                        text: "Engine profile setup (binary path, arguments, Threads/Hash/WeightsFile, and dynamic UCI options) will be added in M5.4–M5.5.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            // === Tab 3: Analysis ===
+                            if root.active-tab == 3 : VerticalLayout {
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Analysis";
+                                    color: #f8fafc;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Board arrows & panel";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    ToggleRow {
+                                        title: "Show engine arrows";
+                                        subtitle: "Draw candidate-move arrows on the board (toggle temporarily with A)";
+                                        checked: root.show-arrows;
+                                        toggled(v) => { root.show-arrows-toggled(v); }
+                                    }
+
+                                    ToggleRow {
+                                        title: "Show played-move arrow";
+                                        subtitle: "Highlight the game's actual next move alongside engine arrows";
+                                        checked: root.show-next-move-arrow;
+                                        toggled(v) => { root.show-next-move-arrow-toggled(v); }
+                                    }
+
+                                    ToggleRow {
+                                        title: "Show Lc0 statistics";
+                                        subtitle: "Show N, P, Q, D, M, U, S, V row beneath each MCTS line";
+                                        checked: root.show-lc0-stats;
+                                        toggled(v) => { root.show-lc0-stats-toggled(v); }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #333944;
+                                    }
+
+                                    Text {
+                                        text: "Arrowhead label";
+                                        color: #e2e8f0;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Score";
+                                            active: root.arrow-label-index == 0;
+                                            clicked => { root.arrow-label-selected(0); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Winrate";
+                                            active: root.arrow-label-index == 1;
+                                            clicked => { root.arrow-label-selected(1); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Visits % (Lc0)";
+                                            active: root.arrow-label-index == 2;
+                                            clicked => { root.arrow-label-selected(2); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Policy (Lc0)";
+                                            active: root.arrow-label-index == 3;
+                                            clicked => { root.arrow-label-selected(3); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Rank";
+                                            active: root.arrow-label-index == 4;
+                                            clicked => { root.arrow-label-selected(4); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "None";
+                                            active: root.arrow-label-index == 5;
+                                            clicked => { root.arrow-label-selected(5); }
+                                        }
+                                    }
+                                }
+
+                                PrefCard {
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: "Arrow thresholds";
+                                            color: #f1f5f9;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+
+                                        PrefButton {
+                                            height: 24px;
+                                            label: "Reset defaults";
+                                            clicked => { root.reset-arrow-thresholds(); }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Expected-score (E) loss relative to the best move colours secondary arrows; moves losing more than the Bad threshold are coloured red.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    StepperRow {
+                                        title: "Good move max loss";
+                                        subtitle: "Green arrow while E loss is below this";
+                                        swatch: #66aa66;
+                                        value-text: root.good-loss-text;
+                                        decrement => { root.step-good-loss(-1); }
+                                        increment => { root.step-good-loss(1); }
+                                    }
+
+                                    StepperRow {
+                                        title: "Bad move max loss";
+                                        subtitle: "Yellow arrow below this; red at or above";
+                                        swatch: #cccc66;
+                                        value-text: root.bad-loss-text;
+                                        decrement => { root.step-bad-loss(-1); }
+                                        increment => { root.step-bad-loss(1); }
+                                    }
+
+                                    StepperRow {
+                                        title: "Alpha-beta hide threshold";
+                                        subtitle: "Hide non-best alpha-beta arrows at or above this E loss";
+                                        swatch: #cc6666;
+                                        value-text: root.max-loss-text;
+                                        decrement => { root.step-max-loss(-1); }
+                                        increment => { root.step-max-loss(1); }
+                                    }
+
+                                    StepperRow {
+                                        title: "MCTS minimum visit share";
+                                        subtitle: "Hide non-best MCTS arrows below this share of visits (N)";
+                                        swatch: #66aaaa;
+                                        value-text: root.min-visit-text;
+                                        decrement => { root.step-min-visit(-1); }
+                                        increment => { root.step-min-visit(1); }
+                                    }
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Default node limit";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Per-position limit for engines that do not specify their own node_limit (helps cap Lc0 RAM). Leave blank or 0 for unlimited; suffixes like 500k or 10M are supported.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            border-radius: 5px;
+                                            background: #181b21;
+                                            border-width: 1px;
+                                            border-color: limit-input.has-focus ? #3b82f6 : #39414e;
+
+                                            if root.node-limit-text == "" : Text {
+                                                x: 10px;
+                                                width: parent.width - 20px;
+                                                height: parent.height;
+                                                text: "Unlimited (e.g. 10M, 500k)";
+                                                color: #64748b;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            limit-input := TextInput {
+                                                x: 10px;
+                                                width: parent.width - 20px;
+                                                height: parent.height;
+                                                text <=> root.node-limit-text;
+                                                color: #f1f5f9;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                accepted => {
+                                                    root.node-limit-submitted(root.node-limit-text);
+                                                }
+                                            }
+                                        }
+
+                                        PrefButton {
+                                            width: 68px;
+                                            label: "Apply";
+                                            clicked => {
+                                                root.node-limit-submitted(root.node-limit-text);
+                                            }
+                                        }
+                                    }
+
+                                    if root.node-limit-error != "" : Text {
+                                        text: root.node-limit-error;
+                                        color: #fca5a5;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            label: "Unlimited";
+                                            active: root.node-limit-preset == 0;
+                                            clicked => { root.node-limit-preset-selected(0); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            label: "1M";
+                                            active: root.node-limit-preset == 1;
+                                            clicked => { root.node-limit-preset-selected(1); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            label: "5M";
+                                            active: root.node-limit-preset == 2;
+                                            clicked => { root.node-limit-preset-selected(2); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            label: "10M";
+                                            active: root.node-limit-preset == 3;
+                                            clicked => { root.node-limit-preset-selected(3); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            label: "25M";
+                                            active: root.node-limit-preset == 4;
+                                            clicked => { root.node-limit-preset-selected(4); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // === Tab 4: Shortcuts (read-only in M5) ===
+                            if root.active-tab == 4 : VerticalLayout {
+                                spacing: 10px;
+
+                                Text {
+                                    text: "Keyboard Shortcuts";
+                                    color: #f8fafc;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: "Read-only overview of current shortcuts. Interactive key remapping and the ? cheat sheet arrive in M9.1.";
+                                    color: #8b949e;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+
+                                PrefCard {
+                                    for item in root.shortcuts : Rectangle {
+                                        height: item.is-header ? 24px : 26px;
+
+                                        if item.is-header : Text {
+                                            x: 0px;
+                                            y: 6px;
+                                            width: parent.width;
+                                            text: item.label;
+                                            color: #93c5fd;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+
+                                        if !item.is-header : HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: item.label;
+                                                color: #e2e8f0;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            Rectangle {
+                                                min-width: 36px;
+                                                height: 22px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 4px;
+                                                background: #181b21;
+                                                border-width: 1px;
+                                                border-color: #39414e;
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+
+                                                    Text {
+                                                        text: item.shortcut;
+                                                        color: #f1f5f9;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer bar.
+            Rectangle {
+                height: 46px;
+                background: #181b21;
+
+                Rectangle {
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #333944;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: space-between;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Esc to close";
+                        color: #64748b;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+
+                    PrefButton {
+                        width: 72px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        label: "Close";
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}

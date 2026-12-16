@@ -23,9 +23,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use luft_core::EngineKind;
+use luft_core::{Color, EngineKind, Move};
 use serde::{Deserialize, Serialize};
 
+use crate::arrows::{ArrowLabel, ArrowOptions};
+use crate::eval_bar::EvalBarSide;
 use crate::themes::{DEFAULT_BOARD_THEME, DEFAULT_PIECE_SET};
 
 /// Current persisted TOML configuration schema version.
@@ -175,6 +177,156 @@ impl EngineProfile {
     }
 }
 
+/// Perspective used when formatting engine scores in the analysis panel and arrow labels.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScorePov {
+    /// Positive scores always mean White is better (eval bar always uses White vs Black).
+    #[default]
+    White,
+    /// Positive scores mean the side to move in the displayed position is better.
+    SideToMove,
+}
+
+impl ScorePov {
+    /// Every POV option in Preferences order.
+    pub const ALL: [Self; 2] = [Self::White, Self::SideToMove];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::White => "White",
+            Self::SideToMove => "Side to move",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::White => "white",
+            Self::SideToMove => "side_to_move",
+        }
+    }
+
+    /// Concrete display colour for a position where `side_to_move` is to play.
+    #[must_use]
+    pub const fn display_color(self, side_to_move: Color) -> Color {
+        match self {
+            Self::White => Color::White,
+            Self::SideToMove => side_to_move,
+        }
+    }
+}
+
+/// Configured default placement of the evaluation bar (`[general].eval_bar`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvalBarPlacement {
+    #[default]
+    Left,
+    Right,
+    Hidden,
+}
+
+impl EvalBarPlacement {
+    /// Every placement option in Preferences order.
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Hidden];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Hidden => "Hidden",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    /// Initial `(visible, side)` pair for [`crate::AppState`].
+    #[must_use]
+    pub const fn to_view_state(self) -> (bool, EvalBarSide) {
+        match self {
+            Self::Left => (true, EvalBarSide::Left),
+            Self::Right => (true, EvalBarSide::Right),
+            Self::Hidden => (false, EvalBarSide::Left),
+        }
+    }
+}
+
+/// `[general]` section: score display perspective and default eval-bar placement.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub score_pov: ScorePov,
+    pub eval_bar: EvalBarPlacement,
+}
+
+/// `[analysis]` section: engine arrows, arrowhead labels, colour/filter thresholds,
+/// Lc0 stats visibility, and default per-position node limit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalysisConfig {
+    pub show_arrows: bool,
+    pub arrow_label: ArrowLabel,
+    pub show_next_move_arrow: bool,
+    pub show_lc0_stats: bool,
+    pub arrow_good_loss: f64,
+    pub arrow_bad_loss: f64,
+    pub arrow_max_loss: f64,
+    pub arrow_min_visit_share: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_node_limit: Option<u64>,
+}
+
+impl Default for AnalysisConfig {
+    fn default() -> Self {
+        let arrows = ArrowOptions::default();
+        Self {
+            show_arrows: true,
+            arrow_label: ArrowLabel::default(),
+            show_next_move_arrow: false,
+            show_lc0_stats: false,
+            arrow_good_loss: arrows.good_max_loss,
+            arrow_bad_loss: arrows.bad_max_loss,
+            arrow_max_loss: arrows.alpha_beta_max_loss,
+            arrow_min_visit_share: arrows.mcts_min_visit_share,
+            default_node_limit: None,
+        }
+    }
+}
+
+impl AnalysisConfig {
+    /// Effective positive default node limit, treating `Some(0)` as unlimited (`None`).
+    #[must_use]
+    pub fn effective_default_node_limit(&self) -> Option<u64> {
+        self.default_node_limit.filter(|&nodes| nodes > 0)
+    }
+
+    /// Build [`ArrowOptions`] from the configured thresholds and optional played move.
+    #[must_use]
+    pub fn arrow_options(&self, next_move: Option<Move>) -> ArrowOptions {
+        ArrowOptions {
+            mcts_min_visit_share: self.arrow_min_visit_share,
+            alpha_beta_max_loss: self.arrow_max_loss,
+            good_max_loss: self.arrow_good_loss,
+            bad_max_loss: self.arrow_bad_loss,
+            next_move,
+        }
+    }
+}
+
 /// `[board]` section: ids of the piece set (`pieces/<id>/`) and board theme
 /// (`boards/<id>.toml`), see [`crate::themes`]. Unknown ids fall back at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,9 +348,8 @@ impl Default for BoardConfig {
 /// Top-level persisted Luft configuration (`config.toml`).
 ///
 /// Uses `#[serde(default)]` so partial hand-edited files load cleanly and future
-/// sections (`[general]`, `[board]`, `[analysis]`, `[keymap]`) can be added
-/// without breaking existing user configs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// sections (`[keymap]`, etc.) can be added without breaking existing user configs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     /// Config schema version (`CONFIG_SCHEMA_VERSION`).
@@ -206,8 +357,12 @@ pub struct AppConfig {
     /// Optional `id` of the currently selected [`EngineProfile`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_engine: Option<String>,
+    /// General preferences (`[general]`).
+    pub general: GeneralConfig,
     /// Board look (`[board]`).
     pub board: BoardConfig,
+    /// Analysis & arrow preferences (`[analysis]`).
+    pub analysis: AnalysisConfig,
     /// Configured UCI engine profiles.
     #[serde(default)]
     pub engines: Vec<EngineProfile>,
@@ -218,7 +373,9 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: None,
+            general: GeneralConfig::default(),
             board: BoardConfig::default(),
+            analysis: AnalysisConfig::default(),
             engines: Vec::new(),
         }
     }
@@ -240,6 +397,17 @@ impl AppConfig {
         self.engines.first()
     }
 
+    /// Effective per-position node limit for `profile`: the profile's own `node_limit` if set
+    /// (`Some(0)` = explicitly unlimited), else `[analysis].default_node_limit`.
+    #[must_use]
+    pub fn effective_node_limit_for(&self, profile: &EngineProfile) -> Option<u64> {
+        match profile.node_limit {
+            Some(0) => None,
+            Some(nodes) => Some(nodes),
+            None => self.analysis.effective_default_node_limit(),
+        }
+    }
+
     /// Repair minor metadata inconsistencies in-memory and return any non-fatal warnings.
     pub fn normalize(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
@@ -253,13 +421,46 @@ impl AppConfig {
             ));
         }
 
-        let defaults = BoardConfig::default();
+        let board_defaults = BoardConfig::default();
         if self.board.pieces.trim().is_empty() {
-            self.board.pieces = defaults.pieces;
+            self.board.pieces = board_defaults.pieces;
         }
         if self.board.theme.trim().is_empty() {
-            self.board.theme = defaults.theme;
+            self.board.theme = board_defaults.theme;
         }
+
+        let analysis_defaults = AnalysisConfig::default();
+        normalize_unit_float(
+            &mut self.analysis.arrow_good_loss,
+            analysis_defaults.arrow_good_loss,
+            "analysis.arrow_good_loss",
+            &mut warnings,
+        );
+        normalize_unit_float(
+            &mut self.analysis.arrow_bad_loss,
+            analysis_defaults.arrow_bad_loss,
+            "analysis.arrow_bad_loss",
+            &mut warnings,
+        );
+        if self.analysis.arrow_bad_loss < self.analysis.arrow_good_loss {
+            warnings.push(format!(
+                "`analysis.arrow_bad_loss` ({:.4}) was below `arrow_good_loss` ({:.4}); raised to match",
+                self.analysis.arrow_bad_loss, self.analysis.arrow_good_loss
+            ));
+            self.analysis.arrow_bad_loss = self.analysis.arrow_good_loss;
+        }
+        normalize_unit_float(
+            &mut self.analysis.arrow_max_loss,
+            analysis_defaults.arrow_max_loss,
+            "analysis.arrow_max_loss",
+            &mut warnings,
+        );
+        normalize_unit_float(
+            &mut self.analysis.arrow_min_visit_share,
+            analysis_defaults.arrow_min_visit_share,
+            "analysis.arrow_min_visit_share",
+            &mut warnings,
+        );
 
         let mut used_ids = HashSet::new();
         for (idx, engine) in self.engines.iter_mut().enumerate() {
@@ -314,7 +515,7 @@ impl AppConfig {
 }
 
 /// Outcome of loading Luft's TOML config from disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfigLoadResult {
     pub config: AppConfig,
     pub path: PathBuf,
@@ -326,7 +527,7 @@ pub struct ConfigLoadResult {
 }
 
 /// UI-thread handle holding the loaded [`AppConfig`], its resolved disk path, and backup state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfigStore {
     config: AppConfig,
     path: PathBuf,
@@ -394,18 +595,173 @@ impl ConfigStore {
         Ok(backup)
     }
 
+    /// Patch the file on disk via [`patch_config_file`] and update `broken_file_on_disk`.
+    fn patch(&mut self, edit: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<Option<PathBuf>> {
+        let (backup, still_broken) =
+            patch_config_file(&self.path, &self.config, self.broken_file_on_disk, edit)?;
+        self.broken_file_on_disk = still_broken;
+        Ok(backup)
+    }
+
     /// Select `id` as the active engine in memory and persist only `active_engine` to disk.
     ///
     /// The file is re-read and patched in place, so comments, formatting, unknown keys, and
     /// edits made while Luft is running survive. See [`patch_config_file`] for edge cases.
     pub fn set_active_engine(&mut self, id: &str) -> Result<Option<PathBuf>> {
         self.config.active_engine = Some(id.to_owned());
-        let (backup, still_broken) =
-            patch_config_file(&self.path, &self.config, self.broken_file_on_disk, |doc| {
-                set_value_keeping_decor(doc, "active_engine", id);
-            })?;
-        self.broken_file_on_disk = still_broken;
-        Ok(backup)
+        self.patch(|doc| {
+            set_value_keeping_decor(doc, "active_engine", id);
+        })
+    }
+
+    /// Set `[general].score_pov` and persist it in place.
+    pub fn set_score_pov(&mut self, pov: ScorePov) -> Result<Option<PathBuf>> {
+        self.config.general.score_pov = pov;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "score_pov", pov.as_toml_str());
+        })
+    }
+
+    /// Set `[general].eval_bar` and persist it in place.
+    pub fn set_eval_bar(&mut self, placement: EvalBarPlacement) -> Result<Option<PathBuf>> {
+        self.config.general.eval_bar = placement;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
+        })
+    }
+
+    /// Set `[analysis].show_arrows` and persist it in place.
+    pub fn set_show_arrows(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.analysis.show_arrows = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "show_arrows", show);
+        })
+    }
+
+    /// Set `[analysis].arrow_label` and persist it in place.
+    pub fn set_arrow_label(&mut self, label: ArrowLabel) -> Result<Option<PathBuf>> {
+        self.config.analysis.arrow_label = label;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_label", label.as_toml_str());
+        })
+    }
+
+    /// Set `[analysis].show_next_move_arrow` and persist it in place.
+    pub fn set_show_next_move_arrow(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.analysis.show_next_move_arrow = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "show_next_move_arrow", show);
+        })
+    }
+
+    /// Set `[analysis].show_lc0_stats` and persist it in place.
+    pub fn set_show_lc0_stats(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.analysis.show_lc0_stats = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "show_lc0_stats", show);
+        })
+    }
+
+    /// Set `[analysis].arrow_good_loss` (clamped to `0..=1`, raising `arrow_bad_loss` if needed)
+    /// and persist in place.
+    pub fn set_arrow_good_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
+        let loss = clean_unit_float(loss);
+        self.config.analysis.arrow_good_loss = loss;
+        let raise_bad = self.config.analysis.arrow_bad_loss < loss;
+        if raise_bad {
+            self.config.analysis.arrow_bad_loss = loss;
+        }
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_good_loss", loss);
+            if raise_bad {
+                set_table_value_keeping_decor(doc, "analysis", "arrow_bad_loss", loss);
+            }
+        })
+    }
+
+    /// Set `[analysis].arrow_bad_loss` (clamped to `0..=1`, lowering `arrow_good_loss` if needed)
+    /// and persist in place.
+    pub fn set_arrow_bad_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
+        let loss = clean_unit_float(loss);
+        self.config.analysis.arrow_bad_loss = loss;
+        let lower_good = self.config.analysis.arrow_good_loss > loss;
+        if lower_good {
+            self.config.analysis.arrow_good_loss = loss;
+        }
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_bad_loss", loss);
+            if lower_good {
+                set_table_value_keeping_decor(doc, "analysis", "arrow_good_loss", loss);
+            }
+        })
+    }
+
+    /// Set `[analysis].arrow_max_loss` (alpha-beta hide threshold, clamped to `0..=1`) and persist.
+    pub fn set_arrow_max_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
+        let loss = clean_unit_float(loss);
+        self.config.analysis.arrow_max_loss = loss;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_max_loss", loss);
+        })
+    }
+
+    /// Set `[analysis].arrow_min_visit_share` (MCTS minimum visit share in `0..=1`) and persist.
+    pub fn set_arrow_min_visit_share(&mut self, share: f64) -> Result<Option<PathBuf>> {
+        let share = clean_unit_float(share);
+        self.config.analysis.arrow_min_visit_share = share;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_min_visit_share", share);
+        })
+    }
+
+    /// Reset all four arrow threshold keys to [`AnalysisConfig::default`] and persist in place.
+    pub fn reset_arrow_thresholds(&mut self) -> Result<Option<PathBuf>> {
+        let defaults = AnalysisConfig::default();
+        self.config.analysis.arrow_good_loss = defaults.arrow_good_loss;
+        self.config.analysis.arrow_bad_loss = defaults.arrow_bad_loss;
+        self.config.analysis.arrow_max_loss = defaults.arrow_max_loss;
+        self.config.analysis.arrow_min_visit_share = defaults.arrow_min_visit_share;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(
+                doc,
+                "analysis",
+                "arrow_good_loss",
+                defaults.arrow_good_loss,
+            );
+            set_table_value_keeping_decor(
+                doc,
+                "analysis",
+                "arrow_bad_loss",
+                defaults.arrow_bad_loss,
+            );
+            set_table_value_keeping_decor(
+                doc,
+                "analysis",
+                "arrow_max_loss",
+                defaults.arrow_max_loss,
+            );
+            set_table_value_keeping_decor(
+                doc,
+                "analysis",
+                "arrow_min_visit_share",
+                defaults.arrow_min_visit_share,
+            );
+        })
+    }
+
+    /// Set `[analysis].default_node_limit` (`None` or `Some(0)` removes the key = unlimited).
+    pub fn set_default_node_limit(&mut self, limit: Option<u64>) -> Result<Option<PathBuf>> {
+        let limit = limit
+            .filter(|&n| n > 0)
+            .map(|n| n.min(i64::MAX.cast_unsigned()));
+        self.config.analysis.default_node_limit = limit;
+        self.patch(|doc| match limit {
+            Some(n) => {
+                let value = i64::try_from(n).unwrap_or(i64::MAX);
+                set_table_value_keeping_decor(doc, "analysis", "default_node_limit", value);
+            }
+            None => remove_table_key(doc, "analysis", "default_node_limit"),
+        })
     }
 }
 
@@ -591,13 +947,68 @@ pub fn patch_config_file(
 
 /// Set top-level `key` to `value`, keeping an existing value's surrounding whitespace and
 /// trailing comment; a missing key is inserted with default formatting.
-fn set_value_keeping_decor(doc: &mut toml_edit::DocumentMut, key: &str, value: &str) {
+fn set_value_keeping_decor(
+    doc: &mut toml_edit::DocumentMut,
+    key: &str,
+    value: impl Into<toml_edit::Value>,
+) {
+    let value = value.into();
     if let Some(existing) = doc.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
         let decor = existing.decor().clone();
-        *existing = toml_edit::Value::from(value);
+        *existing = value;
         *existing.decor_mut() = decor;
     } else {
         doc[key] = toml_edit::value(value);
+    }
+}
+
+/// Set `[table].key` to `value`, creating `[table]` if absent and preserving existing decor.
+fn set_table_value_keeping_decor(
+    doc: &mut toml_edit::DocumentMut,
+    table: &str,
+    key: &str,
+    value: impl Into<toml_edit::Value>,
+) {
+    let value = value.into();
+    if !doc.get(table).is_some_and(toml_edit::Item::is_table) {
+        doc[table] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    if let Some(tbl) = doc.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
+        if let Some(existing) = tbl.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+            let decor = existing.decor().clone();
+            *existing = value;
+            *existing.decor_mut() = decor;
+        } else {
+            tbl[key] = toml_edit::value(value);
+        }
+    }
+}
+
+/// Remove `key` from `[table]` if present.
+fn remove_table_key(doc: &mut toml_edit::DocumentMut, table: &str, key: &str) {
+    if let Some(tbl) = doc.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
+        tbl.remove(key);
+    }
+}
+
+/// Clamp a unit-interval threshold (`0..=1`) and round to 4 decimal places so TOML stays clean.
+fn clean_unit_float(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    (value.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0
+}
+
+fn normalize_unit_float(value: &mut f64, default: f64, name: &str, warnings: &mut Vec<String>) {
+    if !value.is_finite() {
+        warnings.push(format!("`{name}` was not finite; reset to {default}"));
+        *value = default;
+    } else if *value < 0.0 || *value > 1.0 {
+        let clamped = value.clamp(0.0, 1.0);
+        warnings.push(format!(
+            "`{name}` ({value}) must be between 0 and 1; clamped to {clamped}"
+        ));
+        *value = clamped;
     }
 }
 
@@ -750,9 +1161,24 @@ mod tests {
         let config = AppConfig {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: Some("lc0-bt4".to_string()),
+            general: GeneralConfig {
+                score_pov: ScorePov::SideToMove,
+                eval_bar: EvalBarPlacement::Right,
+            },
             board: BoardConfig {
                 pieces: "merida".to_string(),
                 theme: "wood4".to_string(),
+            },
+            analysis: AnalysisConfig {
+                show_arrows: false,
+                arrow_label: ArrowLabel::Visits,
+                show_next_move_arrow: true,
+                show_lc0_stats: true,
+                arrow_good_loss: 0.015,
+                arrow_bad_loss: 0.05,
+                arrow_max_loss: 0.12,
+                arrow_min_visit_share: 0.02,
+                default_node_limit: Some(5_000_000),
             },
             engines: vec![
                 EngineProfile {
@@ -1026,6 +1452,136 @@ some_setting = true
             half_edited
         );
         assert_eq!(load_config_from_path(&path).warning, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn general_and_analysis_patchers_preserve_comments_and_clamp_invariants() {
+        let dir = unique_temp_dir("patch_prefs");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let original = "# top comment\nversion = 1\n\n[board]\npieces = \"fantasy\" # favourite\ntheme = \"wood4\"\n";
+        fs::write(&path, original).expect("write config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        store
+            .set_score_pov(ScorePov::SideToMove)
+            .expect("set score_pov");
+        store
+            .set_eval_bar(EvalBarPlacement::Hidden)
+            .expect("set eval_bar");
+        store.set_show_arrows(false).expect("set show_arrows");
+        store
+            .set_arrow_label(ArrowLabel::Policy)
+            .expect("set arrow_label");
+        store
+            .set_show_next_move_arrow(true)
+            .expect("set show_next_move_arrow");
+        store.set_show_lc0_stats(true).expect("set show_lc0_stats");
+        // Raising good_loss above bad_loss (0.04) raises bad_loss to match.
+        store
+            .set_arrow_good_loss(0.06)
+            .expect("set arrow_good_loss");
+        assert_eq!(store.config().analysis.arrow_good_loss, 0.06);
+        assert_eq!(store.config().analysis.arrow_bad_loss, 0.06);
+        // Lowering bad_loss below good_loss lowers good_loss to match.
+        store.set_arrow_bad_loss(0.03).expect("set arrow_bad_loss");
+        assert_eq!(store.config().analysis.arrow_good_loss, 0.03);
+        assert_eq!(store.config().analysis.arrow_bad_loss, 0.03);
+        store.set_arrow_max_loss(0.15).expect("set arrow_max_loss");
+        store
+            .set_arrow_min_visit_share(0.025)
+            .expect("set arrow_min_visit_share");
+        store
+            .set_default_node_limit(Some(5_000_000))
+            .expect("set default_node_limit");
+
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(on_disk.contains("# top comment"), "{on_disk}");
+        assert!(
+            on_disk.contains("pieces = \"fantasy\" # favourite"),
+            "{on_disk}"
+        );
+        assert!(
+            on_disk.contains("score_pov = \"side_to_move\""),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
+        assert!(
+            on_disk.contains("default_node_limit = 5000000"),
+            "{on_disk}"
+        );
+
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config, *store.config());
+
+        // Clearing default_node_limit removes the key; reset_arrow_thresholds restores defaults.
+        store
+            .set_default_node_limit(None)
+            .expect("clear default_node_limit");
+        store
+            .reset_arrow_thresholds()
+            .expect("reset arrow thresholds");
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(!on_disk.contains("default_node_limit"), "{on_disk}");
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.analysis.default_node_limit, None);
+        assert_eq!(reloaded.config.analysis.arrow_good_loss, 0.02);
+        assert_eq!(reloaded.config.analysis.arrow_bad_loss, 0.04);
+        assert_eq!(reloaded.config.analysis.arrow_max_loss, 0.10);
+        assert_eq!(reloaded.config.analysis.arrow_min_visit_share, 0.01);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_clamps_thresholds_and_effective_node_limit_respects_profile_override() {
+        let dir = unique_temp_dir("norm_prefs");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "[analysis]\narrow_good_loss = 0.08\narrow_bad_loss = 0.03\narrow_max_loss = 1.5\narrow_min_visit_share = -0.2\ndefault_node_limit = 10000000\n",
+        )
+        .expect("write config");
+
+        let loaded = load_config_from_path(&path);
+        assert!(loaded.warning.is_some());
+        assert_eq!(loaded.config.analysis.arrow_good_loss, 0.08);
+        assert_eq!(loaded.config.analysis.arrow_bad_loss, 0.08);
+        assert_eq!(loaded.config.analysis.arrow_max_loss, 1.0);
+        assert_eq!(loaded.config.analysis.arrow_min_visit_share, 0.0);
+
+        let inherits = EngineProfile {
+            id: "a".to_owned(),
+            node_limit: None,
+            ..EngineProfile::default()
+        };
+        let overrides = EngineProfile {
+            id: "b".to_owned(),
+            node_limit: Some(250_000),
+            ..EngineProfile::default()
+        };
+        let explicit_unlimited = EngineProfile {
+            id: "c".to_owned(),
+            node_limit: Some(0),
+            ..EngineProfile::default()
+        };
+        assert_eq!(
+            loaded.config.effective_node_limit_for(&inherits),
+            Some(10_000_000)
+        );
+        assert_eq!(
+            loaded.config.effective_node_limit_for(&overrides),
+            Some(250_000)
+        );
+        assert_eq!(
+            loaded.config.effective_node_limit_for(&explicit_unlimited),
+            None
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

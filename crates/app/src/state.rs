@@ -13,9 +13,11 @@ use luft_core::{
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
+use crate::config::{AppConfig, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
+use crate::preferences::PreferenceUpdate;
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +28,7 @@ pub struct PendingPromotion {
 }
 
 /// Side effects emitted by [`AppState::apply`] for the UI shell and background workers to perform.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     /// Board visuals changed (position, orientation, selection, legal targets, pending promotion,
     /// user drawings, or overlay toggles).
@@ -70,6 +72,10 @@ pub enum Effect {
     PlayEngineLine(usize),
     /// Analysis display options changed; re-render the analysis panel only.
     SyncAnalysisView,
+    /// Open or focus the Preferences window.
+    OpenPreferences,
+    /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
+    PersistPreference(PreferenceUpdate),
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
@@ -89,6 +95,7 @@ pub struct AppState {
     show_next_move_arrow: bool,
     show_eval_bar: bool,
     eval_bar_side: EvalBarSide,
+    score_pov: ScorePov,
     analysis_enabled: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
@@ -123,12 +130,25 @@ impl AppState {
             show_next_move_arrow: false,
             show_eval_bar: true,
             eval_bar_side: EvalBarSide::default(),
+            score_pov: ScorePov::default(),
             analysis_enabled: false,
             show_engine_stats: false,
             game_picker_open: false,
             dirty: false,
             edit_revision: 0,
         }
+    }
+
+    /// Apply startup view defaults from persisted [`AppConfig`] (`[general]` and `[analysis]`).
+    pub fn apply_config_defaults(&mut self, config: &AppConfig) {
+        self.score_pov = config.general.score_pov;
+        let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
+        self.show_eval_bar = show_eval_bar;
+        self.eval_bar_side = eval_bar_side;
+        self.show_engine_arrows = config.analysis.show_arrows;
+        self.arrow_label = config.analysis.arrow_label;
+        self.show_next_move_arrow = config.analysis.show_next_move_arrow;
+        self.show_engine_stats = config.analysis.show_lc0_stats;
     }
 
     /// Borrow the underlying in-memory multi-game [`PgnStore`].
@@ -247,6 +267,16 @@ impl AppState {
     /// Which side of the board the evaluation bar sits on.
     pub const fn eval_bar_side(&self) -> EvalBarSide {
         self.eval_bar_side
+    }
+
+    /// Configured score point of view (`White` or `SideToMove`).
+    pub const fn score_pov(&self) -> ScorePov {
+        self.score_pov
+    }
+
+    /// Concrete display colour for engine scores in the currently displayed position.
+    pub fn display_score_color(&self) -> Color {
+        self.score_pov.display_color(self.current_position().turn())
     }
 
     /// Whether continuous engine analysis of the displayed position is on (`Space`).
@@ -533,7 +563,63 @@ impl AppState {
                 self.show_engine_stats = !self.show_engine_stats;
                 vec![Effect::SyncAnalysisView]
             }
+            Action::OpenPreferences => vec![Effect::OpenPreferences],
+            Action::UpdatePreference(update) => self.apply_preference(update),
         }
+    }
+
+    fn apply_preference(&mut self, update: PreferenceUpdate) -> Vec<Effect> {
+        let mut effects = vec![Effect::PersistPreference(update.clone())];
+        match update {
+            PreferenceUpdate::ScorePov(pov) => {
+                self.score_pov = pov;
+                effects.push(Effect::SyncBoard);
+                effects.push(Effect::SyncAnalysisView);
+            }
+            PreferenceUpdate::EvalBar(placement) => {
+                match placement {
+                    EvalBarPlacement::Left => {
+                        self.show_eval_bar = true;
+                        self.eval_bar_side = EvalBarSide::Left;
+                    }
+                    EvalBarPlacement::Right => {
+                        self.show_eval_bar = true;
+                        self.eval_bar_side = EvalBarSide::Right;
+                    }
+                    EvalBarPlacement::Hidden => {
+                        self.show_eval_bar = false;
+                    }
+                }
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ShowArrows(show) => {
+                self.show_engine_arrows = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ArrowLabel(label) => {
+                self.arrow_label = label;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ShowNextMoveArrow(show) => {
+                self.show_next_move_arrow = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ShowLc0Stats(show) => {
+                self.show_engine_stats = show;
+                effects.push(Effect::SyncAnalysisView);
+            }
+            PreferenceUpdate::ArrowGoodLoss(_)
+            | PreferenceUpdate::ArrowBadLoss(_)
+            | PreferenceUpdate::ArrowMaxLoss(_)
+            | PreferenceUpdate::ArrowMinVisitShare(_)
+            | PreferenceUpdate::ResetAnalysisThresholds => {
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::DefaultNodeLimit(_) => {
+                effects.push(Effect::SyncAnalysis);
+            }
+        }
+        effects
     }
 
     fn current_file_dir(&self) -> Option<PathBuf> {
@@ -1684,6 +1770,81 @@ mod tests {
         assert_eq!(
             state.apply(Action::PlayEngineLine(2)),
             vec![Effect::PlayEngineLine(2)]
+        );
+    }
+
+    #[test]
+    fn config_defaults_and_preference_updates_stay_distinct_from_session_view_toggles() {
+        let mut cfg = AppConfig::default();
+        cfg.general.score_pov = ScorePov::SideToMove;
+        cfg.general.eval_bar = EvalBarPlacement::Hidden;
+        cfg.analysis.show_arrows = false;
+        cfg.analysis.arrow_label = ArrowLabel::Winrate;
+        cfg.analysis.show_next_move_arrow = true;
+        cfg.analysis.show_lc0_stats = true;
+
+        let mut state = AppState::new();
+        state.apply_config_defaults(&cfg);
+        assert_eq!(state.score_pov(), ScorePov::SideToMove);
+        assert!(!state.show_eval_bar());
+        assert_eq!(state.eval_bar_side(), EvalBarSide::Left);
+        assert!(!state.show_engine_arrows());
+        assert_eq!(state.arrow_label(), ArrowLabel::Winrate);
+        assert!(state.show_next_move_arrow());
+        assert!(state.show_engine_stats());
+
+        // Session-only toggles never emit PersistPreference.
+        assert_eq!(state.apply(Action::ToggleArrows), vec![Effect::SyncBoard]);
+        assert_eq!(state.apply(Action::ToggleEvalBar), vec![Effect::SyncBoard]);
+        assert_eq!(
+            state.apply(Action::ToggleEngineStats),
+            vec![Effect::SyncAnalysisView]
+        );
+        assert_eq!(
+            state.apply(Action::OpenPreferences),
+            vec![Effect::OpenPreferences]
+        );
+
+        // Preference updates emit PersistPreference plus the right UI/engine effects.
+        assert_eq!(
+            state.apply(Action::UpdatePreference(PreferenceUpdate::ScorePov(
+                ScorePov::White
+            ))),
+            vec![
+                Effect::PersistPreference(PreferenceUpdate::ScorePov(ScorePov::White)),
+                Effect::SyncBoard,
+                Effect::SyncAnalysisView,
+            ]
+        );
+        assert_eq!(state.score_pov(), ScorePov::White);
+
+        assert_eq!(
+            state.apply(Action::UpdatePreference(PreferenceUpdate::EvalBar(
+                EvalBarPlacement::Right
+            ))),
+            vec![
+                Effect::PersistPreference(PreferenceUpdate::EvalBar(EvalBarPlacement::Right)),
+                Effect::SyncBoard,
+            ]
+        );
+        assert!(state.show_eval_bar());
+        assert_eq!(state.eval_bar_side(), EvalBarSide::Right);
+
+        // Hiding via Preferences keeps the last side so pressing B later restores it.
+        state.apply(Action::UpdatePreference(PreferenceUpdate::EvalBar(
+            EvalBarPlacement::Hidden,
+        )));
+        assert!(!state.show_eval_bar());
+        assert_eq!(state.eval_bar_side(), EvalBarSide::Right);
+
+        assert_eq!(
+            state.apply(Action::UpdatePreference(
+                PreferenceUpdate::DefaultNodeLimit(Some(2_000_000))
+            )),
+            vec![
+                Effect::PersistPreference(PreferenceUpdate::DefaultNodeLimit(Some(2_000_000))),
+                Effect::SyncAnalysis,
+            ]
         );
     }
 }

@@ -7,10 +7,11 @@ use std::path::PathBuf;
 
 use crate::arrows::ArrowLabel;
 use crate::eval_bar::EvalBarSide;
+use crate::preferences::PreferenceUpdate;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
 /// A single command handled by [`crate::state::AppState::apply`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     // --- Game lifecycle, file I/O, multi-game store & clipboard ---
     /// Start a new empty game from the standard starting position (`Ctrl+N`).
@@ -137,4 +138,10 @@ pub enum Action {
     PlayEngineLine(usize),
     /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).
     ToggleEngineStats,
+
+    // --- Preferences ---
+    /// Open or focus the Preferences window (`Ctrl+,`).
+    OpenPreferences,
+    /// Apply and persist a setting changed in the Preferences window.
+    UpdatePreference(PreferenceUpdate),
 }

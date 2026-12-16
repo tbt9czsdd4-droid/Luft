@@ -23,6 +23,7 @@ pub enum MenuCommand {
     CopyFen,
     CopyPgn,
     SmartPaste,
+    Preferences,
     // View
     FlipBoard,
     ShowEngineArrows,
@@ -52,7 +53,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -61,6 +62,7 @@ impl MenuCommand {
         Self::CopyFen,
         Self::CopyPgn,
         Self::SmartPaste,
+        Self::Preferences,
         Self::FlipBoard,
         Self::ShowEngineArrows,
         Self::ShowNextMoveArrow,
@@ -103,6 +105,7 @@ impl MenuCommand {
             Self::CopyFen => "copy-fen",
             Self::CopyPgn => "copy-pgn",
             Self::SmartPaste => "smart-paste",
+            Self::Preferences => "preferences",
             Self::FlipBoard => "flip-board",
             Self::ShowEngineArrows => "show-engine-arrows",
             Self::ShowNextMoveArrow => "show-next-move-arrow",
@@ -152,6 +155,7 @@ impl MenuCommand {
             "copy-fen" => Some(Self::CopyFen),
             "copy-pgn" => Some(Self::CopyPgn),
             "smart-paste" => Some(Self::SmartPaste),
+            "preferences" => Some(Self::Preferences),
             "flip-board" => Some(Self::FlipBoard),
             "show-engine-arrows" => Some(Self::ShowEngineArrows),
             "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
@@ -196,6 +200,7 @@ impl MenuCommand {
             Self::CopyFen => Action::CopyFen,
             Self::CopyPgn => Action::CopyPgn,
             Self::SmartPaste => Action::SmartPaste,
+            Self::Preferences => Action::OpenPreferences,
             Self::FlipBoard => Action::FlipBoard,
             Self::ShowEngineArrows => Action::ToggleArrows,
             Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
@@ -230,6 +235,7 @@ impl MenuCommand {
             Self::CopyFen => "Copy FEN",
             Self::CopyPgn => "Copy PGN",
             Self::SmartPaste => "Smart Paste",
+            Self::Preferences => "Preferences...",
             Self::FlipBoard => "Flip Board",
             Self::ShowEngineArrows => "Engine Arrows",
             Self::ShowNextMoveArrow => "Played-Move Arrow",
@@ -276,6 +282,7 @@ impl MenuCommand {
             | Self::CopyFen
             | Self::CopyPgn
             | Self::SmartPaste
+            | Self::Preferences
             | Self::FlipBoard
             | Self::ShowEngineArrows
             | Self::ShowNextMoveArrow

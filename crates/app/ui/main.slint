@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+export { PreferencesWindow, ShortcutItem } from "preferences.slint";
 
 export struct BoardSquare {
     col: int,
@@ -373,6 +374,18 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("smart-paste");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Preferences...";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(Control + ",");
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("preferences");
                 }
             }
         }

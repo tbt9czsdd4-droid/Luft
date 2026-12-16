@@ -28,6 +28,7 @@ use std::collections::HashSet;
 use luft_core::{
     Color, EngineKind, Eval, Move, PositionState, Score, Square, standard_castle_king_dest,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::analysis::{AnalysisLine, NodeAnalysis};
 use crate::board::square_to_grid;
@@ -84,12 +85,13 @@ impl ArrowClass {
 }
 
 /// What the arrowhead label shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ArrowLabel {
-    /// White-POV engine score, compact (`+0.3`, `-12`, `#5`, `#-3`).
+    /// Engine score, compact (`+0.3`, `-12`, `#5`, `#-3`).
     #[default]
     Score,
-    /// White-POV expected score in whole percent (`54`); `100`/`0` only for mates.
+    /// Expected score in whole percent (`54`); `100`/`0` only for mates.
     Winrate,
     /// Share of the node's visits in whole percent (MCTS; alpha-beta falls back to the score).
     Visits,
@@ -112,16 +114,29 @@ impl ArrowLabel {
         Self::None,
     ];
 
-    /// Menu title.
+    /// Menu / Preferences title.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Score => "Score",
-            Self::Winrate => "Winrate (White)",
+            Self::Winrate => "Winrate",
             Self::Visits => "Visits % (Lc0)",
             Self::Policy => "Policy (Lc0)",
             Self::Rank => "Rank",
             Self::None => "None",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Score => "score",
+            Self::Winrate => "winrate",
+            Self::Visits => "visits",
+            Self::Policy => "policy",
+            Self::Rank => "rank",
+            Self::None => "none",
         }
     }
 }
@@ -393,14 +408,15 @@ pub struct ArrowLayer {
     pub head_moves: Vec<(Square, String)>,
 }
 
-/// Arrows of `analysis` for the board: geometry for the orientation, head labels, and
-/// one-click moves.
+/// Arrows of `analysis` for the board: geometry for the orientation, head labels (formatted from
+/// `pov`'s point of view), and one-click moves.
 #[must_use]
 pub fn arrow_layer(
     analysis: &NodeAnalysis,
     position: &PositionState,
     options: &ArrowOptions,
     label: ArrowLabel,
+    pov: Color,
     flipped: bool,
 ) -> ArrowLayer {
     let arrows = engine_arrows(analysis, position, options);
@@ -414,7 +430,7 @@ pub fn arrow_layer(
         layer.paths.push((shape.path, arrow.class));
         if arrow.has_head {
             let line = arrow.rank.and_then(|rank| lines.get(rank).copied());
-            let text = label_text(arrow, line, total, label);
+            let text = label_text(arrow, line, total, label, pov);
             if !text.is_empty() {
                 let (x, y) = shape.head_base;
                 layer.labels.push(HeadLabel {
@@ -436,15 +452,23 @@ fn label_text(
     line: Option<&AnalysisLine>,
     total: Option<u64>,
     label: ArrowLabel,
+    pov: Color,
 ) -> String {
     let Some(line) = line else {
         return String::new();
     };
-    let score = || line.best_eval().map(compact_score).unwrap_or_default();
+    let score = || {
+        line.best_eval()
+            .map(|eval| compact_score_for(eval, pov))
+            .unwrap_or_default()
+    };
     match label {
         ArrowLabel::None => String::new(),
         ArrowLabel::Score => score(),
-        ArrowLabel::Winrate => line.best_eval().map(winrate).unwrap_or_default(),
+        ArrowLabel::Winrate => line
+            .best_eval()
+            .map(|eval| winrate_for(eval, pov))
+            .unwrap_or_default(),
         #[allow(clippy::cast_precision_loss)] // display only
         ArrowLabel::Visits => match (line.visits(), total) {
             (Some(n), Some(total)) => format!("{:.0}", 100.0 * n as f64 / total as f64),
@@ -461,8 +485,17 @@ fn label_text(
 
 /// White-POV score short enough for a head: tenths of a pawn below 10, whole pawns above.
 pub(crate) fn compact_score(eval: Eval) -> String {
+    compact_score_for(eval, Color::White)
+}
+
+/// Score from `pov`'s point of view, short enough for an arrowhead.
+pub(crate) fn compact_score_for(eval: Eval, pov: Color) -> String {
     match eval.score {
         Some(Score::Cp(cp)) => {
+            let cp = match pov {
+                Color::White => cp,
+                Color::Black => cp.saturating_neg(),
+            };
             let tenths = (f64::from(cp) / 10.0).round();
             if tenths == 0.0 {
                 "0.0".to_owned()
@@ -472,24 +505,32 @@ pub(crate) fn compact_score(eval: Eval) -> String {
                 format!("{:+.0}", f64::from(cp) / 100.0)
             }
         }
-        Some(Score::Mate { winner, moves }) => match winner {
-            Color::White => format!("#{moves}"),
-            Color::Black => format!("#-{moves}"),
-        },
-        None => winrate(eval),
+        Some(Score::Mate { winner, moves }) => {
+            if winner == pov {
+                format!("#{moves}")
+            } else {
+                format!("#-{moves}")
+            }
+        }
+        None => winrate_for(eval, pov),
     }
 }
 
 /// White-POV expected score in whole percent; `100` and `0` are kept for mates.
 pub(crate) fn winrate(eval: Eval) -> String {
-    let Some(e) = eval.expected_score() else {
+    winrate_for(eval, Color::White)
+}
+
+/// Expected score in whole percent from `pov`'s point of view; `100` and `0` are kept for mates.
+pub(crate) fn winrate_for(eval: Eval, pov: Color) -> String {
+    let Some(e) = eval.expected_score_for(pov) else {
         return String::new();
     };
     let mate = |side| matches!(eval.score, Some(Score::Mate { winner, .. }) if winner == side);
     let percent = (e * 100.0).round();
-    let percent = if percent >= 100.0 && !mate(Color::White) {
+    let percent = if percent >= 100.0 && !mate(pov) {
         99.0
-    } else if percent <= 0.0 && !mate(Color::Black) {
+    } else if percent <= 0.0 && !mate(!pov) {
         1.0
     } else {
         percent
@@ -880,7 +921,16 @@ mod tests {
         let mut node = analysis(EngineKind::Mcts, lines);
         node.root_visits = Some(1000);
         let root = PositionState::initial();
-        let layer = |label| arrow_layer(&node, &root, &ArrowOptions::default(), label, false);
+        let layer = |label| {
+            arrow_layer(
+                &node,
+                &root,
+                &ArrowOptions::default(),
+                label,
+                Color::White,
+                false,
+            )
+        };
 
         let score = layer(ArrowLabel::Score);
         // One translucent outline per arrow, in draw order.
@@ -942,9 +992,30 @@ mod tests {
             &root,
             &ArrowOptions::default(),
             ArrowLabel::Visits,
+            Color::White,
             false,
         );
         assert_eq!(texts(&ab_layer), ["+0.3"]);
+
+        // Black POV flips score and winrate labels.
+        let black_score = arrow_layer(
+            &node,
+            &root,
+            &ArrowOptions::default(),
+            ArrowLabel::Score,
+            Color::Black,
+            false,
+        );
+        assert_eq!(texts(&black_score), ["-0.3", "0.0"]);
+        let black_wr = arrow_layer(
+            &node,
+            &root,
+            &ArrowOptions::default(),
+            ArrowLabel::Winrate,
+            Color::Black,
+            false,
+        );
+        assert_eq!(texts(&black_wr), ["47", "50"]);
     }
 
     #[test]

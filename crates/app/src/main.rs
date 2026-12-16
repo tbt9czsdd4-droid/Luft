@@ -11,14 +11,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, ArrowOptions,
-    AssetRoots, BoardPointerController, BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET,
-    DrainReport, Effect, EngineProfile, EngineSession, EvalBarSide, FileIoEvent, FileIoRequest,
-    FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers, MoveListView,
-    MoveRowKind, PIECE_CODES, PointerMoveUpdate, Rgb, arrow_layer, eval_bar_view, format_progress,
-    hover_is_valid, hovered_preview, piece_asset_code, project_analysis_rows, project_menu_state,
-    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
-    resolve_board_theme, resolve_piece_set,
+    ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
+    BoardPointerController, BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET, DrainReport,
+    Effect, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent,
+    FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers,
+    MoveListView, MoveRowKind, PIECE_CODES, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
+    arrow_layer, eval_bar_view, format_loss, format_node_limit_input, format_progress,
+    format_visit_share_percent, hover_is_valid, hovered_preview, parse_node_limit,
+    piece_asset_code, project_analysis_rows, project_menu_state, project_move_list,
+    project_promotion_choices, project_shortcuts_overview, project_squares,
+    promotion_role_from_index, resolve_board_theme, resolve_piece_set,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -35,7 +37,8 @@ mod ui {
 
 use ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, EvalBar, GamePickerItem,
-    MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice, PvMove,
+    MainWindow, MenuChoice, MoveListRow, MoveToken, PreferencesWindow, PromotionChoice, PvMove,
+    ShortcutItem,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -47,6 +50,20 @@ const ENGINE_MENU_PREFIX: &str = "engine:";
 const MAX_ANALYSIS_ROWS: usize = 12;
 /// Moves of each principal variation shown in the panel.
 const PV_MOVES: usize = 12;
+/// Node-limit preset buttons shown in Preferences -> Analysis (0 = Unlimited).
+const NODE_LIMIT_PRESETS: [Option<u64>; 5] = [
+    None,
+    Some(1_000_000),
+    Some(5_000_000),
+    Some(10_000_000),
+    Some(25_000_000),
+];
+/// Step size for `arrow_good_loss` and `arrow_bad_loss` steppers in Preferences.
+const LOSS_FINE_STEP: f64 = 0.005;
+/// Step size for `arrow_max_loss` stepper in Preferences.
+const LOSS_COARSE_STEP: f64 = 0.01;
+/// Step size for `arrow_min_visit_share` stepper in Preferences (0.5%).
+const VISIT_SHARE_STEP: f64 = 0.005;
 
 type PieceAtlas = HashMap<&'static str, Image>;
 
@@ -350,6 +367,8 @@ struct UiController {
     line_hover: Option<LineHover>,
     /// Line preview the board currently shows instead of the current position.
     preview: Option<BoardPreview>,
+    /// Separate Preferences window (kept hidden until opened via `Ctrl+,` or Edit menu).
+    preferences: Option<slint::Weak<PreferencesWindow>>,
 }
 
 impl UiController {
@@ -368,7 +387,8 @@ impl UiController {
         clipboard: Box<dyn ClipboardSink>,
         file_io: Box<dyn FileIoSink>,
     ) -> Self {
-        let state = AppState::new();
+        let mut state = AppState::new();
+        state.apply_config_defaults(config.config());
         let move_list = project_move_list(&state);
         Self {
             state,
@@ -388,7 +408,12 @@ impl UiController {
             pv_models: Vec::new(),
             line_hover: None,
             preview: None,
+            preferences: None,
         }
+    }
+
+    fn set_preferences_window(&mut self, pref: slint::Weak<PreferencesWindow>) {
+        self.preferences = Some(pref);
     }
 
     #[cfg(test)]
@@ -528,6 +553,7 @@ impl UiController {
                 MAX_ANALYSIS_ROWS,
                 PV_MOVES,
                 self.state.show_engine_stats(),
+                self.state.display_score_color(),
             );
         }
         while self.pv_models.len() < self.analysis_rows.len() {
@@ -618,15 +644,17 @@ impl UiController {
             .get(self.state.current_node_id())
             .filter(|_| self.state.show_engine_arrows() && self.preview.is_none())
             .map(|analysis| {
-                let options = ArrowOptions {
-                    next_move: self.state.next_move_for_arrows(),
-                    ..ArrowOptions::default()
-                };
+                let options = self
+                    .config
+                    .config()
+                    .analysis
+                    .arrow_options(self.state.next_move_for_arrows());
                 arrow_layer(
                     analysis,
                     self.state.current_position(),
                     &options,
                     self.state.arrow_label(),
+                    self.state.display_score_color(),
                     self.state.board_flipped(),
                 )
             })
@@ -711,14 +739,14 @@ impl UiController {
         }
     }
 
-    /// Search for the displayed node with the session profile's node limit (`None` if game over).
+    /// Search for the displayed node with the session profile's effective node limit
+    /// (`None` if game over).
     fn search_request(&self) -> Option<SearchRequest> {
         let session = self.engine.as_ref()?;
-        let node_limit = self
-            .config
-            .config()
+        let config = self.config.config();
+        let node_limit = config
             .engine_by_id(session.profile_id())
-            .and_then(EngineProfile::effective_node_limit);
+            .and_then(|profile| config.effective_node_limit_for(profile));
         let tree = self.state.tree();
         SearchRequest::for_node(
             tree,
@@ -758,6 +786,124 @@ impl UiController {
         if report.analysis_changed || self.engine.is_none() {
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
+        }
+    }
+
+    fn sync_preferences(&self, pref: &PreferencesWindow) {
+        let cfg = self.config.config();
+        let pov_idx = ScorePov::ALL
+            .iter()
+            .position(|&p| p == cfg.general.score_pov)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_score_pov_index(pov_idx);
+
+        let eval_bar_idx = EvalBarPlacement::ALL
+            .iter()
+            .position(|&p| p == cfg.general.eval_bar)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_eval_bar_index(eval_bar_idx);
+        pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
+
+        pref.set_current_pieces_id(SharedString::from(cfg.board.pieces.as_str()));
+        pref.set_current_theme_id(SharedString::from(cfg.board.theme.as_str()));
+        let engines_summary = if cfg.engines.is_empty() {
+            "No engines configured yet.".to_owned()
+        } else {
+            let names: Vec<&str> = cfg
+                .engines
+                .iter()
+                .map(EngineProfile::display_name)
+                .collect();
+            format!("{} configured: {}", cfg.engines.len(), names.join(", "))
+        };
+        pref.set_engines_summary(SharedString::from(engines_summary));
+
+        pref.set_show_arrows(cfg.analysis.show_arrows);
+        let label_idx = ArrowLabel::ALL
+            .iter()
+            .position(|&l| l == cfg.analysis.arrow_label)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_arrow_label_index(label_idx);
+        pref.set_show_next_move_arrow(cfg.analysis.show_next_move_arrow);
+        pref.set_show_lc0_stats(cfg.analysis.show_lc0_stats);
+        pref.set_good_loss_text(SharedString::from(format_loss(
+            cfg.analysis.arrow_good_loss,
+        )));
+        pref.set_bad_loss_text(SharedString::from(format_loss(cfg.analysis.arrow_bad_loss)));
+        pref.set_max_loss_text(SharedString::from(format_loss(cfg.analysis.arrow_max_loss)));
+        pref.set_min_visit_text(SharedString::from(format_visit_share_percent(
+            cfg.analysis.arrow_min_visit_share,
+        )));
+
+        let limit = cfg.analysis.effective_default_node_limit();
+        pref.set_node_limit_text(SharedString::from(format_node_limit_input(limit)));
+        let preset_idx = NODE_LIMIT_PRESETS
+            .iter()
+            .position(|&p| p == limit)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(-1);
+        pref.set_node_limit_preset(preset_idx);
+        pref.set_node_limit_error(SharedString::new());
+
+        let shortcuts: Vec<ShortcutItem> =
+            project_shortcuts_overview(&self.keymap, cfg!(target_os = "macos"))
+                .into_iter()
+                .map(|row| ShortcutItem {
+                    is_header: row.is_header,
+                    label: SharedString::from(row.label),
+                    shortcut: SharedString::from(row.shortcut),
+                })
+                .collect();
+        pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+    }
+
+    fn open_preferences(&self) {
+        let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) else {
+            return;
+        };
+        pref.set_save_error(SharedString::new());
+        self.sync_preferences(&pref);
+        if let Err(err) = pref.show() {
+            eprintln!("luft: failed to open Preferences window: {err}");
+        } else {
+            pref.invoke_focus_window();
+        }
+    }
+
+    fn persist_preference(&mut self, update: &PreferenceUpdate, window: &MainWindow) {
+        let result = match update {
+            PreferenceUpdate::ScorePov(pov) => self.config.set_score_pov(*pov),
+            PreferenceUpdate::EvalBar(placement) => self.config.set_eval_bar(*placement),
+            PreferenceUpdate::ShowArrows(show) => self.config.set_show_arrows(*show),
+            PreferenceUpdate::ArrowLabel(label) => self.config.set_arrow_label(*label),
+            PreferenceUpdate::ShowNextMoveArrow(show) => {
+                self.config.set_show_next_move_arrow(*show)
+            }
+            PreferenceUpdate::ShowLc0Stats(show) => self.config.set_show_lc0_stats(*show),
+            PreferenceUpdate::ArrowGoodLoss(loss) => self.config.set_arrow_good_loss(*loss),
+            PreferenceUpdate::ArrowBadLoss(loss) => self.config.set_arrow_bad_loss(*loss),
+            PreferenceUpdate::ArrowMaxLoss(loss) => self.config.set_arrow_max_loss(*loss),
+            PreferenceUpdate::ArrowMinVisitShare(share) => {
+                self.config.set_arrow_min_visit_share(*share)
+            }
+            PreferenceUpdate::DefaultNodeLimit(limit) => self.config.set_default_node_limit(*limit),
+            PreferenceUpdate::ResetAnalysisThresholds => self.config.reset_arrow_thresholds(),
+        };
+        let save_err = match result {
+            Ok(_) => None,
+            Err(err) => {
+                let msg = format!("Failed to save config: {err:#}");
+                eprintln!("luft: {msg}");
+                Self::set_status_banner(window, &msg, true);
+                Some(msg)
+            }
+        };
+        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+            self.sync_preferences(&pref);
+            pref.set_save_error(save_err.map(SharedString::from).unwrap_or_default());
         }
     }
 
@@ -916,6 +1062,8 @@ impl UiController {
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
+                Effect::OpenPreferences => self.open_preferences(),
+                Effect::PersistPreference(update) => self.persist_preference(update, window),
                 Effect::GameReplaced => {
                     self.line_hover = None;
                     self.preview = None;
@@ -1411,6 +1559,228 @@ fn wire_ui_callbacks(
     }
 }
 
+fn wire_preferences_callbacks(
+    main_window: &MainWindow,
+    pref_window: &PreferencesWindow,
+    controller: Rc<RefCell<UiController>>,
+) {
+    controller
+        .borrow_mut()
+        .set_preferences_window(pref_window.as_weak());
+    controller.borrow().sync_preferences(pref_window);
+
+    let dispatch_pref = |update: PreferenceUpdate,
+                         main_weak: &slint::Weak<MainWindow>,
+                         controller: &Rc<RefCell<UiController>>| {
+        if let Some(win) = main_weak.upgrade() {
+            controller
+                .borrow_mut()
+                .dispatch(&win, Action::UpdatePreference(update));
+        }
+    };
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_score_pov_selected(move |idx| {
+            if let Some(&pov) = usize::try_from(idx).ok().and_then(|i| ScorePov::ALL.get(i)) {
+                dispatch_pref(PreferenceUpdate::ScorePov(pov), &main_weak, &controller);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_eval_bar_selected(move |idx| {
+            if let Some(&placement) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| EvalBarPlacement::ALL.get(i))
+            {
+                dispatch_pref(
+                    PreferenceUpdate::EvalBar(placement),
+                    &main_weak,
+                    &controller,
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_show_arrows_toggled(move |show| {
+            dispatch_pref(PreferenceUpdate::ShowArrows(show), &main_weak, &controller);
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_arrow_label_selected(move |idx| {
+            if let Some(&label) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| ArrowLabel::ALL.get(i))
+            {
+                dispatch_pref(PreferenceUpdate::ArrowLabel(label), &main_weak, &controller);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_show_next_move_arrow_toggled(move |show| {
+            dispatch_pref(
+                PreferenceUpdate::ShowNextMoveArrow(show),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_show_lc0_stats_toggled(move |show| {
+            dispatch_pref(
+                PreferenceUpdate::ShowLc0Stats(show),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_step_good_loss(move |delta| {
+            let current = controller.borrow().config.config().analysis.arrow_good_loss;
+            let next = (current + f64::from(delta) * LOSS_FINE_STEP).clamp(0.0, 1.0);
+            dispatch_pref(
+                PreferenceUpdate::ArrowGoodLoss(next),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_step_bad_loss(move |delta| {
+            let current = controller.borrow().config.config().analysis.arrow_bad_loss;
+            let next = (current + f64::from(delta) * LOSS_FINE_STEP).clamp(0.0, 1.0);
+            dispatch_pref(
+                PreferenceUpdate::ArrowBadLoss(next),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_step_max_loss(move |delta| {
+            let current = controller.borrow().config.config().analysis.arrow_max_loss;
+            let next = (current + f64::from(delta) * LOSS_COARSE_STEP).clamp(0.0, 1.0);
+            dispatch_pref(
+                PreferenceUpdate::ArrowMaxLoss(next),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_step_min_visit(move |delta| {
+            let current = controller
+                .borrow()
+                .config
+                .config()
+                .analysis
+                .arrow_min_visit_share;
+            let next = (current + f64::from(delta) * VISIT_SHARE_STEP).clamp(0.0, 1.0);
+            dispatch_pref(
+                PreferenceUpdate::ArrowMinVisitShare(next),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_reset_arrow_thresholds(move || {
+            dispatch_pref(
+                PreferenceUpdate::ResetAnalysisThresholds,
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_node_limit_submitted(move |text| match parse_node_limit(text.as_str()) {
+            Ok(limit) => {
+                dispatch_pref(
+                    PreferenceUpdate::DefaultNodeLimit(limit),
+                    &main_weak,
+                    &controller,
+                );
+            }
+            Err(err) => {
+                if let Some(pref) = pref_weak.upgrade() {
+                    pref.set_node_limit_error(SharedString::from(err));
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_node_limit_preset_selected(move |idx| {
+            if let Some(&limit) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| NODE_LIMIT_PRESETS.get(i))
+            {
+                dispatch_pref(
+                    PreferenceUpdate::DefaultNodeLimit(limit),
+                    &main_weak,
+                    &controller,
+                );
+            }
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        pref_window.on_close_requested(move || {
+            if let Some(pref) = pref_weak.upgrade() {
+                let _ = pref.hide();
+            }
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        main_window.window().on_close_requested(move || {
+            if let Some(pref) = pref_weak.upgrade() {
+                let _ = pref.hide();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+}
+
 fn main() -> Result<()> {
     let _core = luft_core::CRATE_NAME;
     let _engine_core = luft_engine::core_crate_name();
@@ -1427,12 +1797,15 @@ fn main() -> Result<()> {
     let controller = Rc::new(RefCell::new(UiController::new(pieces, config)));
 
     let window = MainWindow::new().context("failed to create Slint main window")?;
+    let pref_window =
+        PreferencesWindow::new().context("failed to create Slint Preferences window")?;
     controller.borrow_mut().sync_all(&window);
     asset_warnings.extend(apply_board_theme(&window, &theme));
     show_startup_warnings(&window, &asset_warnings);
 
     // Keep file I/O drain timer and temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
     wire_ui_callbacks(&window, Rc::clone(&controller), !cli.spike_draw);
+    wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
     let file_io_timer = Timer::default();
     {
         let win_weak = window.as_weak();
@@ -2602,5 +2975,185 @@ mod tests {
                 .contains("Invalid config")
         );
         let _ = std::fs::remove_file(&broken_path);
+    }
+
+    #[test]
+    fn preferences_window_persists_general_and_analysis_settings_and_updates_live_views() {
+        use std::sync::mpsc::{self, Sender};
+
+        use luft_core::EngineKind;
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+        use slint::Model;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m52_prefs_{}.toml", std::process::id()));
+        std::fs::write(
+            &config_path,
+            "# user comment\nversion = 1\n\n[[engines]]\nid = \"sf\"\nname = \"Stockfish\"\npath = \"/opt/stockfish\"\n",
+        )
+        .expect("write initial config");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<Sender<EngineEvent>>>> = Rc::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            let launched = Rc::clone(&launched);
+            Box::new(move |profile: &EngineProfile| {
+                let (tx, rx) = mpsc::channel();
+                launched.borrow_mut().push(tx);
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let config = ConfigStore::load_from_path(config_path.clone());
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&dir).expect("cburnett SVGs must load"),
+                config,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::default(),
+                    read_count: Rc::default(),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // Shortcuts tab is populated read-only and includes Ctrl+,.
+        assert!(
+            pref.get_shortcuts()
+                .iter()
+                .any(|s| !s.is_header && s.label.as_str() == "Preferences")
+        );
+
+        // Move to 1. e4 (Black to move) and start analysis.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SetAnalysis(true));
+        let send = |event: EngineEvent| {
+            launched.borrow()[0].send(event).expect("send");
+            controller.borrow_mut().poll_engine(&window);
+        };
+        send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 9,
+                name: Some("Stockfish 19".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        });
+        assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
+        // Black to move: UCI score cp -30 => White +0.30, Black -0.30.
+        // Second line UCI score cp -200 => White +2.00 (loss ~0.15 > 0.10 => hidden at default 0.10).
+        send(EngineEvent::Line(parse_line(
+            "info depth 10 multipv 1 score cp -30 pv e7e5 g1f3",
+        )));
+        send(EngineEvent::Line(parse_line(
+            "info depth 10 multipv 2 score cp -200 pv c7c5",
+        )));
+        let panel_score = || {
+            window
+                .get_analysis_rows()
+                .row_data(0)
+                .expect("row 0")
+                .score
+                .to_string()
+        };
+        let arrow_labels = || -> Vec<String> {
+            window
+                .get_engine_arrow_labels()
+                .iter()
+                .map(|l| l.text.to_string())
+                .collect()
+        };
+        assert_eq!(panel_score(), "+0.30");
+        assert_eq!(arrow_labels(), ["+0.3"]);
+        assert_eq!(window.get_eval_bar().text.as_str(), "+0.3");
+
+        // Switch Score POV to Side to move: panel & arrow flip to Black POV; eval bar stays White POV.
+        pref.invoke_score_pov_selected(1);
+        assert_eq!(pref.get_score_pov_index(), 1);
+        assert_eq!(panel_score(), "-0.30");
+        assert_eq!(arrow_labels(), ["-0.3"]);
+        assert_eq!(window.get_eval_bar().text.as_str(), "+0.3");
+
+        // Eval bar placement updates live (Right, then Hidden).
+        pref.invoke_eval_bar_selected(1);
+        assert!(window.get_eval_bar().visible && !window.get_eval_bar().left);
+        pref.invoke_eval_bar_selected(2);
+        assert!(!window.get_eval_bar().visible);
+
+        // Raising alpha-beta hide threshold from 0.10 to 0.20 reveals the 2nd arrow live.
+        for _ in 0..10 {
+            pref.invoke_step_max_loss(1);
+        }
+        assert_eq!(pref.get_max_loss_text().as_str(), "0.20");
+        assert_eq!(window.get_engine_arrows().row_count(), 2);
+        pref.invoke_reset_arrow_thresholds();
+        assert_eq!(pref.get_max_loss_text().as_str(), "0.10");
+        assert_eq!(window.get_engine_arrows().row_count(), 1);
+
+        // Invalid node limit reports an error without changing config; valid limit updates engine search.
+        pref.invoke_node_limit_submitted(SharedString::from("not-a-number"));
+        assert!(!pref.get_node_limit_error().is_empty());
+        assert!(link.take().is_empty());
+
+        pref.invoke_node_limit_submitted(SharedString::from("500k"));
+        assert_eq!(pref.get_node_limit_error().as_str(), "");
+        assert_eq!(pref.get_node_limit_text().as_str(), "500k");
+        assert_eq!(link.take(), ["stop"]);
+        send(EngineEvent::Line(parse_line("bestmove e7e5")));
+        assert_eq!(
+            link.take(),
+            ["position startpos moves e2e4", "go nodes 500000"]
+        );
+
+        // Verify persisted TOML kept the original comment and wrote the updated keys.
+        let on_disk = std::fs::read_to_string(&config_path).expect("read config");
+        assert!(on_disk.contains("# user comment"), "{on_disk}");
+        assert!(
+            on_disk.contains("score_pov = \"side_to_move\""),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
+        assert!(on_disk.contains("default_node_limit = 500000"), "{on_disk}");
+
+        let _ = std::fs::remove_file(&config_path);
     }
 }

@@ -174,7 +174,7 @@ pub enum ShortcutScope {
 }
 
 /// One shortcut entry binding a [`KeyChord`] to an [`Action`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeyBinding {
     pub chord: KeyChord,
     pub action: Action,
@@ -182,7 +182,7 @@ pub struct KeyBinding {
 }
 
 /// Lookup table mapping keyboard chords to [`Action`]s.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
     bindings: Vec<KeyBinding>,
 }
@@ -286,6 +286,11 @@ impl Keymap {
                 chord: KeyChord::primary(Key::char('v')),
                 action: SmartPaste,
                 scope: NoTextInput,
+            },
+            KeyBinding {
+                chord: KeyChord::primary(Key::char(',')),
+                action: OpenPreferences,
+                scope: Global,
             },
             // Board & view toggles
             KeyBinding {
@@ -464,6 +469,7 @@ mod tests {
             (KeyChord::primary(Key::char('c')), Action::CopyFen),
             (KeyChord::primary_shift(Key::char('c')), Action::CopyPgn),
             (KeyChord::primary(Key::char('v')), Action::SmartPaste),
+            (KeyChord::primary(Key::char(',')), Action::OpenPreferences),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
             (KeyChord::unmodified(Key::char('c')), Action::ClearDrawings),
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
@@ -566,6 +572,10 @@ mod tests {
         assert_eq!(
             keymap.lookup(KeyChord::primary(Key::char('r')), true),
             Some(&Action::ReturnToMainLine)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::primary(Key::char(',')), true),
+            Some(&Action::OpenPreferences)
         );
         assert_eq!(
             keymap.lookup(KeyChord::alt(Key::char('1')), true),
