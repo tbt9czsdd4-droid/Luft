@@ -1,6 +1,6 @@
-//! PGN parsing into [`GameTree`] preserving headers, nested variations,
-//! comments, NAGs, and `[%...]` comment commands (`[%clk]`, `[%eval]`,
-//! `[%cal]`, `[%csl]`, plus unknown commands).
+//! PGN parsing and serialization for [`GameTree`], preserving headers, nested
+//! variations, comments, NAGs, and `[%...]` comment commands (`[%clk]`,
+//! `[%eval]`, `[%cal]`, `[%csl]`, plus unknown commands).
 
 use std::io::Cursor;
 use std::ops::ControlFlow;
@@ -16,6 +16,8 @@ use crate::tree::{GameNode, GameTree, NodeId};
 
 const SUPPORTED_TAG_LINE_BYTES: usize = 4096;
 const SUPPORTED_COMMENT_BYTES: usize = 4096;
+const PGN_LINE_WRAP_COLUMNS: usize = 80;
+const STANDARD_START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 /// Typed errors returned when parsing PGN input into [`GameTree`]s.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -643,6 +645,334 @@ fn append_prose(target: &mut String, addition: &str) {
     }
 }
 
+/// Serialize a single [`GameTree`] to a standard PGN string.
+///
+/// Preserves headers, nested variations, pre- and post-move comments, NAGs,
+/// `[%eval]`, `[%clk]`, `[%csl]`, `[%cal]`, and any extra `[%...]` commands.
+pub fn serialize_pgn(tree: &GameTree) -> String {
+    let mut out = String::new();
+    let mut header_count = 0usize;
+
+    for (key, value) in tree.headers() {
+        if header_count > 0 {
+            out.push('\n');
+        }
+        out.push('[');
+        out.push_str(key);
+        out.push_str(" \"");
+        out.push_str(&escape_header_value(value));
+        out.push_str("\"]");
+        header_count += 1;
+    }
+
+    // Ensure programmatically constructed custom-FEN / Chess960 games always round-trip.
+    if tree.castling_mode() == CastlingMode::Chess960 && tree.header("Variant").is_none() {
+        if header_count > 0 {
+            out.push('\n');
+        }
+        out.push_str("[Variant \"Chess960\"]");
+        header_count += 1;
+    }
+    if let Some(root_fen) = tree.root_fen()
+        && root_fen != STANDARD_START_FEN
+        && tree.header("FEN").is_none()
+    {
+        if tree.header("SetUp").is_none() {
+            if header_count > 0 {
+                out.push('\n');
+            }
+            out.push_str("[SetUp \"1\"]");
+            header_count += 1;
+        }
+        if header_count > 0 {
+            out.push('\n');
+        }
+        out.push_str("[FEN \"");
+        out.push_str(&escape_header_value(root_fen));
+        out.push_str("\"]");
+        header_count += 1;
+    }
+
+    if header_count > 0 {
+        out.push_str("\n\n");
+    }
+
+    let mut writer = PgnMovetextWriter::new();
+    let root_id = tree.root();
+    if let Some(root_node) = tree.node(root_id) {
+        if let Some(root_comment) = format_node_comment(root_node.annotations()) {
+            writer.push_token(&root_comment);
+        }
+
+        if let Some((&first_child, root_variations)) = root_node.children().split_first() {
+            serialize_line(tree, first_child, root_variations, true, &mut writer);
+        }
+    }
+
+    let result_str = tree
+        .result()
+        .map(format_outcome)
+        .or_else(|| {
+            tree.header("Result")
+                .and_then(parse_outcome_str)
+                .map(format_outcome)
+        })
+        .unwrap_or("*");
+    writer.push_token(result_str);
+
+    out.push_str(&writer.finish());
+    out
+}
+
+/// Serialize a sequence of [`GameTree`]s into a multi-game PGN separated by blank lines.
+pub fn serialize_pgn_games(games: &[GameTree]) -> String {
+    let mut out = String::new();
+    for (idx, game) in games.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(&serialize_pgn(game));
+    }
+    out
+}
+
+fn serialize_line(
+    tree: &GameTree,
+    first_node: NodeId,
+    first_siblings: &[NodeId],
+    mut force_black_move_number: bool,
+    writer: &mut PgnMovetextWriter,
+) {
+    let mut curr_id = first_node;
+    let mut sibling_variations = first_siblings;
+
+    while let Some(node) = tree.node(curr_id) {
+        let Some(parent_id) = node.parent() else {
+            break;
+        };
+        let Some(parent_node) = tree.node(parent_id) else {
+            break;
+        };
+        let Some(incoming) = node.incoming() else {
+            break;
+        };
+
+        let ann = node.annotations();
+        let pre_comment = ann.pre_comment.trim();
+        if !pre_comment.is_empty() {
+            writer.push_token(&format!("{{ {} }}", sanitize_comment_text(pre_comment)));
+            force_black_move_number = true;
+        }
+
+        let parent_pos = parent_node.position();
+        let move_num = parent_pos.fullmoves();
+        match parent_pos.turn() {
+            Color::White => {
+                writer.push_token(&format!("{move_num}."));
+            }
+            Color::Black if force_black_move_number => {
+                writer.push_token(&format!("{move_num}..."));
+            }
+            Color::Black => {}
+        }
+
+        writer.push_token(&incoming.san);
+
+        for nag in &ann.nags {
+            writer.push_token(&format!("${}", nag.0));
+        }
+
+        let had_post_comment = if let Some(comment) = format_node_comment(ann) {
+            writer.push_token(&comment);
+            true
+        } else {
+            false
+        };
+
+        let had_variations = !sibling_variations.is_empty();
+        for &var_root in sibling_variations {
+            writer.open_paren();
+            serialize_line(tree, var_root, &[], true, writer);
+            writer.close_paren();
+        }
+
+        force_black_move_number = had_post_comment || had_variations;
+
+        let Some((&next_main, next_siblings)) = node.children().split_first() else {
+            break;
+        };
+        curr_id = next_main;
+        sibling_variations = next_siblings;
+    }
+}
+
+fn format_node_comment(ann: &NodeAnnotations) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(eval) = &ann.eval {
+        let trimmed = eval.trim();
+        if !trimmed.is_empty() {
+            parts.push(format!("[%eval {}]", sanitize_comment_text(trimmed)));
+        }
+    }
+
+    if let Some(clk) = &ann.clock {
+        let trimmed = clk.trim();
+        if !trimmed.is_empty() {
+            parts.push(format!("[%clk {}]", sanitize_comment_text(trimmed)));
+        }
+    }
+
+    format_drawing_commands(&ann.drawings, &mut parts);
+
+    for cmd in &ann.extra_commands {
+        let name = sanitize_comment_text(cmd.name.trim());
+        if name.is_empty() {
+            continue;
+        }
+        let val = sanitize_comment_text(cmd.value.trim());
+        if val.is_empty() {
+            parts.push(format!("[%{name}]"));
+        } else {
+            parts.push(format!("[%{name} {val}]"));
+        }
+    }
+
+    let prose = ann.comment.trim();
+    if !prose.is_empty() {
+        parts.push(sanitize_comment_text(prose));
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("{{ {} }}", parts.join(" ")))
+    }
+}
+
+/// Emit `[%csl ...]` and `[%cal ...]` commands grouped by contiguous runs of circles vs arrows,
+/// keeping compact tags while preserving exact drawing order across round trips.
+fn format_drawing_commands(drawings: &[BoardDrawing], out: &mut Vec<String>) {
+    let mut i = 0usize;
+    while i < drawings.len() {
+        match drawings[i] {
+            BoardDrawing::Circle { .. } => {
+                let mut items = Vec::new();
+                while let Some(&BoardDrawing::Circle { color, square }) = drawings.get(i) {
+                    items.push(format!("{}{}", color.pgn_code(), square));
+                    i += 1;
+                }
+                out.push(format!("[%csl {}]", items.join(",")));
+            }
+            BoardDrawing::Arrow { .. } => {
+                let mut items = Vec::new();
+                while let Some(&BoardDrawing::Arrow { color, from, to }) = drawings.get(i) {
+                    items.push(format!("{}{}{}", color.pgn_code(), from, to));
+                    i += 1;
+                }
+                out.push(format!("[%cal {}]", items.join(",")));
+            }
+        }
+    }
+}
+
+fn format_outcome(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Known(KnownOutcome::Decisive {
+            winner: Color::White,
+        }) => "1-0",
+        Outcome::Known(KnownOutcome::Decisive {
+            winner: Color::Black,
+        }) => "0-1",
+        Outcome::Known(KnownOutcome::Draw) => "1/2-1/2",
+        Outcome::Unknown => "*",
+    }
+}
+
+fn escape_header_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\r' | '\n' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn sanitize_comment_text(text: &str) -> String {
+    if !text.contains('}') {
+        return text.to_owned();
+    }
+    text.replace('}', ")")
+}
+
+struct PgnMovetextWriter {
+    buf: String,
+    col: usize,
+    need_space: bool,
+}
+
+impl PgnMovetextWriter {
+    const fn new() -> Self {
+        Self {
+            buf: String::new(),
+            col: 0,
+            need_space: false,
+        }
+    }
+
+    fn push_token(&mut self, token: &str) {
+        if token.is_empty() {
+            return;
+        }
+        let first_line_len = token.find('\n').unwrap_or(token.len());
+        if self.need_space {
+            if self.col > 0 && self.col + 1 + first_line_len > PGN_LINE_WRAP_COLUMNS {
+                self.buf.push('\n');
+                self.col = 0;
+            } else {
+                self.buf.push(' ');
+                self.col += 1;
+            }
+        }
+        self.buf.push_str(token);
+        if let Some(last_nl) = token.rfind('\n') {
+            self.col = token.len() - last_nl - 1;
+        } else {
+            self.col += token.len();
+        }
+        self.need_space = true;
+    }
+
+    fn open_paren(&mut self) {
+        if self.need_space {
+            if self.col > 0 && self.col + 2 > PGN_LINE_WRAP_COLUMNS {
+                self.buf.push('\n');
+                self.col = 0;
+            } else {
+                self.buf.push(' ');
+                self.col += 1;
+            }
+        }
+        self.buf.push('(');
+        self.col += 1;
+        self.need_space = false;
+    }
+
+    fn close_paren(&mut self) {
+        self.buf.push(')');
+        self.col += 1;
+        self.need_space = true;
+    }
+
+    fn finish(self) -> String {
+        self.buf
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,5 +1261,105 @@ mod tests {
             parse_pgn("1. e4 { unterminated comment"),
             Err(PgnError::Syntax { game: 1, .. })
         ));
+    }
+
+    #[test]
+    fn serializes_and_round_trips_programmatic_trees_custom_fen_chess960_and_escaping() {
+        // Empty default game
+        let empty = GameTree::new();
+        assert_eq!(empty.to_pgn(), "*");
+        let empty_reparsed = parse_pgn(&empty.to_pgn()).expect("reparse empty");
+        assert_eq!(empty_reparsed.len(), 1);
+        assert_eq!(empty_reparsed.result(), Some(Outcome::Unknown));
+        assert_eq!(serialize_pgn_games(&[]), "");
+
+        // Rich programmatic game with escaped headers, variations, NAGs, tags, and brace in prose
+        let mut tree = GameTree::new();
+        tree.set_header("Event", "Test \"Match\" \\ 2026");
+        tree.set_header("White", "Alice");
+        tree.set_header("Black", "Bob");
+        tree.set_header("Result", "1-0");
+        tree.set_result(Some(Outcome::Known(KnownOutcome::Decisive {
+            winner: Color::White,
+        })));
+
+        let root = tree.root();
+        let e4 = tree.add_san_move(root, "e4").expect("e4");
+        let d4 = tree.add_san_move(root, "d4").expect("d4");
+        let _d5 = tree.add_san_move(d4, "d5").expect("d5");
+        let e5 = tree.add_san_move(e4, "e5").expect("e5");
+        let c5 = tree.add_san_move(e4, "c5").expect("c5");
+        let nf3 = tree.add_san_move(e5, "Nf3").expect("Nf3");
+
+        {
+            let e4_ann = tree.annotations_mut(e4).expect("e4 ann");
+            e4_ann.add_nag(Nag::GOOD);
+            e4_ann.set_eval(Some("0.20".to_string()));
+            e4_ann.set_clock(Some("0:10:00".to_string()));
+            e4_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Green,
+                from: Square::E2,
+                to: Square::E4,
+            });
+            e4_ann.push_extra_command("emt", "0:00:02");
+            e4_ann.set_comment("Best by test } safe");
+        }
+        tree.annotations_mut(c5)
+            .expect("c5 ann")
+            .set_pre_comment("Sharp counter");
+        tree.annotations_mut(nf3)
+            .expect("nf3 ann")
+            .add_nag(Nag::WHITE_SLIGHT);
+
+        let pgn = tree.to_pgn();
+        assert!(pgn.contains("[Event \"Test \\\"Match\\\" \\\\ 2026\"]"));
+        assert!(pgn.contains("1. e4 $1"));
+        assert!(pgn.contains("(1. d4 d5) 1... e5"));
+        assert!(pgn.contains("({ Sharp counter } 1... c5)"));
+        assert!(pgn.contains("2. Nf3 $14"));
+
+        let reparsed = parse_pgn(&pgn).expect("reparse programmatic game");
+        assert_eq!(reparsed.header("Event"), Some("Test \"Match\" \\ 2026"));
+        let rep_e4 = reparsed.main_line()[1];
+        let rep_e4_ann = reparsed.annotations(rep_e4).expect("rep e4 ann");
+        assert_eq!(rep_e4_ann.comment, "Best by test ) safe");
+        assert_eq!(rep_e4_ann.eval.as_deref(), Some("0.20"));
+        assert_eq!(rep_e4_ann.clock.as_deref(), Some("0:10:00"));
+        assert_eq!(rep_e4_ann.nags, vec![Nag::GOOD]);
+        assert_eq!(
+            rep_e4_ann.extra_commands,
+            vec![CommentCommand::new("emt", "0:00:02")]
+        );
+        assert_eq!(rep_e4_ann.drawings.len(), 1);
+
+        // Programmatic Chess960 game without manually set headers auto-emits Variant/SetUp/FEN.
+        let mut tree960 = GameTree::from_fen(
+            "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("960 tree");
+        let ooo = tree960
+            .add_san_move(tree960.root(), "O-O-O")
+            .expect("O-O-O");
+        let _oo = tree960.add_san_move(ooo, "O-O").expect("O-O");
+
+        let pgn960 = tree960.to_pgn();
+        assert!(pgn960.contains("[Variant \"Chess960\"]"));
+        assert!(pgn960.contains("[SetUp \"1\"]"));
+        let expected_fen960 = tree960.root_fen().expect("960 root fen");
+        assert!(pgn960.contains(&format!("[FEN \"{expected_fen960}\"]")));
+
+        let reparsed960 = parse_pgn(&pgn960).expect("reparse 960");
+        assert_eq!(reparsed960.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(reparsed960.root_fen(), tree960.root_fen());
+        let rep_main = reparsed960.main_line();
+        assert_eq!(
+            reparsed960
+                .uci_position_command(*rep_main.last().expect("last"))
+                .expect("uci"),
+            tree960
+                .uci_position_command(*tree960.main_line().last().expect("last"))
+                .expect("uci")
+        );
     }
 }

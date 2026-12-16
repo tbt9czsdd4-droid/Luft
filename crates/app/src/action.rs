@@ -18,6 +18,8 @@ pub enum Action {
     },
     /// Copy the current position's FEN to the system clipboard (`Ctrl+C` when no text field is focused).
     CopyFen,
+    /// Copy the current game's PGN to the system clipboard (`Ctrl+Shift+C`).
+    CopyPgn,
 
     // --- Board move input ---
     /// Left-click on a board square (drives click-click piece selection, castling, and moves).

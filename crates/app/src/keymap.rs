@@ -133,6 +133,13 @@ impl KeyChord {
         }
     }
 
+    pub const fn primary_shift(key: Key) -> Self {
+        Self {
+            modifiers: Modifiers::PRIMARY_SHIFT,
+            key,
+        }
+    }
+
     pub const fn alt(key: Key) -> Self {
         Self {
             modifiers: Modifiers::ALT,
@@ -259,6 +266,11 @@ impl Keymap {
                 chord: KeyChord::primary(Key::char('c')),
                 action: CopyFen,
                 scope: NoTextInput,
+            },
+            KeyBinding {
+                chord: KeyChord::primary_shift(Key::char('c')),
+                action: CopyPgn,
+                scope: Global,
             },
             // Board & view toggles
             KeyBinding {
@@ -407,6 +419,7 @@ mod tests {
             (KeyChord::primary(Key::Backspace), Action::DeleteFromHere),
             (KeyChord::primary(Key::char('n')), Action::NewGame),
             (KeyChord::primary(Key::char('c')), Action::CopyFen),
+            (KeyChord::primary_shift(Key::char('c')), Action::CopyPgn),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
             (KeyChord::unmodified(Key::char('c')), Action::ClearDrawings),
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
@@ -481,6 +494,10 @@ mod tests {
             Some(&Action::NewGame)
         );
         assert_eq!(
+            keymap.lookup(KeyChord::primary_shift(Key::char('c')), true),
+            Some(&Action::CopyPgn)
+        );
+        assert_eq!(
             keymap.lookup(KeyChord::primary(Key::Up), true),
             Some(&Action::PromoteVariation)
         );
@@ -534,6 +551,14 @@ mod tests {
         assert_eq!(
             KeyChord::primary(Key::char('l')).display_label(true),
             "Cmd+L"
+        );
+        assert_eq!(
+            KeyChord::primary_shift(Key::char('c')).display_label(false),
+            "Ctrl+Shift+C"
+        );
+        assert_eq!(
+            KeyChord::primary_shift(Key::char('c')).display_label(true),
+            "Cmd+Shift+C"
         );
         assert_eq!(KeyChord::alt(Key::char('3')).display_label(false), "Alt+3");
         assert_eq!(

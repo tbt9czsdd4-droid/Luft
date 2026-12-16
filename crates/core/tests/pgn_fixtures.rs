@@ -1,6 +1,6 @@
 use luft_core::{
     BoardDrawing, Color, CommentCommand, DrawingColor, GameTree, KnownOutcome, Nag, NodeId,
-    Outcome, Square, parse_pgn, parse_pgn_games,
+    Outcome, Square, parse_pgn, parse_pgn_games, serialize_pgn, serialize_pgn_games,
 };
 
 fn main_line_sans(tree: &GameTree) -> Vec<String> {
@@ -391,4 +391,53 @@ fn parses_chesscom_multi_game_fixture_and_crlf_variants() {
     let crlf_with_bom = format!("\u{FEFF}{}\r\n\r\n", raw.replace('\n', "\r\n"));
     let crlf_games = parse_pgn_games(&crlf_with_bom).expect("parse CRLF + BOM");
     assert_eq!(crlf_games, games);
+}
+
+#[test]
+fn round_trips_single_and_multi_game_lichess_and_chesscom_fixtures_losslessly() {
+    // 1. Single-game Lichess annotated export
+    let lichess_raw = include_str!("../../../tests/fixtures/lichess_game.pgn");
+    let lichess_tree = parse_pgn(lichess_raw).expect("parse lichess_game.pgn");
+    let lichess_serialized = serialize_pgn(&lichess_tree);
+    let lichess_reparsed = parse_pgn(&lichess_serialized).expect("reparse lichess_game.pgn");
+    assert_eq!(
+        lichess_reparsed, lichess_tree,
+        "lichess_game.pgn must round-trip losslessly"
+    );
+    assert_eq!(
+        serialize_pgn(&lichess_reparsed),
+        lichess_serialized,
+        "lichess_game.pgn serialization must be idempotent"
+    );
+
+    // 2. Multi-chapter Lichess study (nested variations, pre-comments, drawings, custom FEN)
+    let study_raw = include_str!("../../../tests/fixtures/lichess_study.pgn");
+    let study_games = parse_pgn_games(study_raw).expect("parse lichess_study.pgn");
+    let study_serialized = serialize_pgn_games(&study_games);
+    let study_reparsed = parse_pgn_games(&study_serialized).expect("reparse lichess_study.pgn");
+    assert_eq!(
+        study_reparsed, study_games,
+        "lichess_study.pgn must round-trip losslessly across all chapters"
+    );
+    assert_eq!(
+        serialize_pgn_games(&study_reparsed),
+        study_serialized,
+        "lichess_study.pgn serialization must be idempotent"
+    );
+
+    // 3. Multi-game Chess.com export (tenths-of-second clocks, [%emt], drawings, variations, 0-1 & 1/2-1/2)
+    let chesscom_raw = include_str!("../../../tests/fixtures/chesscom_game.pgn");
+    let chesscom_games = parse_pgn_games(chesscom_raw).expect("parse chesscom_game.pgn");
+    let chesscom_serialized = serialize_pgn_games(&chesscom_games);
+    let chesscom_reparsed =
+        parse_pgn_games(&chesscom_serialized).expect("reparse chesscom_game.pgn");
+    assert_eq!(
+        chesscom_reparsed, chesscom_games,
+        "chesscom_game.pgn must round-trip losslessly across all games"
+    );
+    assert_eq!(
+        serialize_pgn_games(&chesscom_reparsed),
+        chesscom_serialized,
+        "chesscom_game.pgn serialization must be idempotent"
+    );
 }

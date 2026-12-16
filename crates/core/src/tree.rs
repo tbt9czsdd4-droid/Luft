@@ -196,6 +196,11 @@ impl GameTree {
         self.result = result;
     }
 
+    /// Serialize this game tree to a standard PGN string.
+    pub fn to_pgn(&self) -> String {
+        crate::pgn::serialize_pgn(self)
+    }
+
     /// Returns true if `id` refers to a live node in this tree.
     pub fn contains(&self, id: NodeId) -> bool {
         self.node(id).is_some()

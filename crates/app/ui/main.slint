@@ -211,6 +211,15 @@ export component MainWindow inherits Window {
                     root.menu-action("copy-fen");
                 }
             }
+
+            MenuItem {
+                title: "Copy PGN";
+                shortcut: @keys(Control + Shift + C);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("copy-pgn");
+                }
+            }
         }
 
         Menu {

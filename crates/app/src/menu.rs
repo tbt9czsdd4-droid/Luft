@@ -15,6 +15,7 @@ pub enum MenuCommand {
     NewGame,
     // Edit
     CopyFen,
+    CopyPgn,
     // View
     FlipBoard,
     // Navigate
@@ -34,9 +35,10 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::NewGame,
         Self::CopyFen,
+        Self::CopyPgn,
         Self::FlipBoard,
         Self::FirstMove,
         Self::PrevMove,
@@ -56,6 +58,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => "new-game",
             Self::CopyFen => "copy-fen",
+            Self::CopyPgn => "copy-pgn",
             Self::FlipBoard => "flip-board",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
@@ -76,6 +79,7 @@ impl MenuCommand {
         match id {
             "new-game" => Some(Self::NewGame),
             "copy-fen" => Some(Self::CopyFen),
+            "copy-pgn" => Some(Self::CopyPgn),
             "flip-board" => Some(Self::FlipBoard),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
@@ -97,6 +101,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => Action::NewGame,
             Self::CopyFen => Action::CopyFen,
+            Self::CopyPgn => Action::CopyPgn,
             Self::FlipBoard => Action::FlipBoard,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
@@ -117,6 +122,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => "New Game",
             Self::CopyFen => "Copy FEN",
+            Self::CopyPgn => "Copy PGN",
             Self::FlipBoard => "Flip Board",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
@@ -143,7 +149,7 @@ impl MenuCommand {
     /// Whether this command is currently actionable given `menu_state`.
     pub const fn is_enabled(self, menu_state: &MenuState) -> bool {
         match self {
-            Self::NewGame | Self::CopyFen | Self::FlipBoard => true,
+            Self::NewGame | Self::CopyFen | Self::CopyPgn | Self::FlipBoard => true,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
             Self::NextMove | Self::LastMove => menu_state.can_go_forward,
             Self::PrevVariation => menu_state.can_prev_variation,
@@ -227,11 +233,12 @@ mod tests {
     fn menu_state_tracks_navigation_variations_and_flip_across_tree() {
         let mut state = AppState::new();
 
-        // At empty root: only NewGame, CopyFen, and FlipBoard are enabled.
+        // At empty root: only NewGame, CopyFen, CopyPgn, and FlipBoard are enabled.
         let root_menu = project_menu_state(&state);
         assert!(!root_menu.board_flipped);
         assert!(MenuCommand::NewGame.is_enabled(&root_menu));
         assert!(MenuCommand::CopyFen.is_enabled(&root_menu));
+        assert!(MenuCommand::CopyPgn.is_enabled(&root_menu));
         assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
         for cmd in [
             MenuCommand::FirstMove,
@@ -347,6 +354,7 @@ mod tests {
             MenuCommand::ReturnToMainLine,
             MenuCommand::FlipBoard,
             MenuCommand::CopyFen,
+            MenuCommand::CopyPgn,
             MenuCommand::FirstMove,
             MenuCommand::LastMove,
             MenuCommand::PrevMove,

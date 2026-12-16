@@ -917,6 +917,43 @@ mod tests {
             "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
         );
 
+        // Copy PGN via Ctrl+Shift+C must fire EXACTLY ONCE (no double-fire with MenuBar)
+        // and serialize the full game tree including nested variations.
+        let expected_pgn = controller.borrow().state.tree().to_pgn();
+        assert_eq!(expected_pgn, "1. e4 e6 (1... e5) (1... c5 2. Nf3) *");
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Shift),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("C"),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Shift),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        assert_eq!(
+            copied.borrow().len(),
+            3,
+            "Ctrl+Shift+C must copy PGN exactly once, not double-fire"
+        );
+        assert_eq!(
+            copied.borrow().last().map(String::as_str),
+            Some(expected_pgn.as_str())
+        );
+
+        // Edit -> Copy PGN menu callback copies the identical PGN.
+        window.invoke_menu_action(SharedString::from(MenuCommand::CopyPgn.as_id()));
+        assert_eq!(copied.borrow().len(), 4);
+        assert_eq!(
+            copied.borrow().last().map(String::as_str),
+            Some(expected_pgn.as_str())
+        );
+
         // New Game via MenuBar callback resets tree and menu enabled states.
         window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));
         assert_eq!(controller.borrow().state.tree().len(), 1);

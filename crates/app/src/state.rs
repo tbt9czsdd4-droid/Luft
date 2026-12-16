@@ -164,6 +164,7 @@ impl AppState {
             Action::NewGame => self.replace_game(GameTree::new()),
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
             Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
+            Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree.to_pgn())],
 
             Action::ClickSquare(square) => self.click_square(square),
             Action::PlayMove {
@@ -958,6 +959,15 @@ mod tests {
         assert_eq!(
             state.apply(Action::CopyFen),
             vec![Effect::CopyToClipboard(expected_fen)]
+        );
+        assert_eq!(state.current_node_id(), before_id);
+
+        // CopyPgn emits CopyToClipboard with the full serialized PGN (including comment) without mutating state.
+        let expected_pgn = state.tree().to_pgn();
+        assert_eq!(expected_pgn, "1. e4 { Best by test } *");
+        assert_eq!(
+            state.apply(Action::CopyPgn),
+            vec![Effect::CopyToClipboard(expected_pgn)]
         );
         assert_eq!(state.current_node_id(), before_id);
 
