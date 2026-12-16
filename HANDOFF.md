@@ -1,8 +1,8 @@
-# Handoff: 2026-12-16, after M4.5 (M4 milestone gate)
+# Handoff: 2026-12-17, after M4 (milestone gate passed)
 
 ## State
-- Milestone: **M4 Arrows, eval bar, line preview (5/5)**: at the milestone gate, waiting for the user's manual check and review before M5.
-- Last commit: `M4.5` lichess-style engine arrows.
+- Milestone: **M4 Arrows, eval bar, line preview: done** (5/5). User passed the M4 gate visual checks on 2026-12-17. Next milestone: **M5 Preferences, engine settings, themes**.
+- Last commit: M4 gate record; `M4.5` lichess-style engine arrows before it.
 - Build and tests: green (`./scripts/check.sh`, 165 offline tests, 3 `#[ignore]` live tests).
 
 ## Done in M4.5
@@ -12,16 +12,15 @@
 - `arrows.rs`: `EngineArrow.loss`, `EngineArrow::width`, `arrow_shape` -> `ArrowShape { path, head_base }` (replaces `arrow_shapes`/`ArrowShapes`); `ArrowLayer.paths` is one outline per arrow in draw order; `HeadLabel.class`.
 - Checked: headless app screenshot via Slint MCP (`SLINT_BACKEND=headless`, `SLINT_MCP_PORT`, scratch `LUFT_CONFIG`) with Lc0; zoomed SVG render of the tail arc.
 
-## Next: M4 milestone gate (user)
-Manual check, `cargo run -p luft`, with Stockfish and then Lc0:
-1. `Space`; arrows are slim, see-through, pointed, best widest, worse moves thinner; pills readable on light and dark squares; flip (`Flip`) keeps them right.
-2. Click through a game quickly: arrows and eval bar keep up, no stutter, no stale arrows.
-3. Hover lines (board preview, arrows hidden), click a move in a line, `F1`–`F3`, click an arrowhead square: each plays the right move.
-After the user's review: start **M5.1**.
+## M4 gate (passed, user, 2026-12-17)
+With Stockfish and Lc0: slim translucent arrows with pills readable and flip-correct; arrows and eval bar keep up while clicking through a game; line hover preview, line clicks, `F1`–`F3`, and arrowhead clicks play the right moves.
+
+## Next: M5.1
+Runtime loaders for SVG piece sets (`assets/pieces/<set>/`) and board themes (`assets/boards/<theme>.toml`); bundle 2–3 piece sets with `LICENSE` files and several board themes (see `ROADMAP.md`). Ask the user before choosing which piece sets/themes to bundle (licences) and the theme file format (persisted schema).
 
 ## Open issues and gotchas
 - `./scripts/check.sh` once failed (exit 101) without captured output; many reruns green. If it recurs, save the full output.
-- Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M4/M6.
+- Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M6.
 - Arrow thresholds/widths are constants until M5.2 (persist via `patch_config_file`, not `save()`); view options likewise.
 - Panel stats rows elide on narrow panels; revisit with M5 layout.
 - Provisional shortcuts reviewed in `M9.1`.
