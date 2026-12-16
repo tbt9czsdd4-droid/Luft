@@ -132,7 +132,7 @@ pub enum Action {
     SetAnalysis(bool),
     /// Switch to the engine profile with this `id` (persisted as `active_engine`).
     SelectEngine(String),
-    /// Play the first move of the analysis line with this 0-based rank (`Enter`, `F2`, `F3`, `F4`).
+    /// Play the first move of the analysis line with this 0-based rank (`F1`–`F4`).
     /// Does nothing when the current position has no such line.
     PlayEngineLine(usize),
     /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).

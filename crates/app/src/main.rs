@@ -1902,7 +1902,7 @@ mod tests {
         );
         assert_eq!(rows(), ["+0.20|9|1... e5 2. Nf3"]);
 
-        // Clicking a line move plays the line up to it; Enter replays the best move through
+        // Clicking a line move plays the line up to it; F1 replays the best move through
         // the existing tree; F2 without a second line does nothing. No engine traffic while off.
         let e4_node = controller.borrow().state.current_node_id();
         let san = || {
@@ -1930,7 +1930,7 @@ mod tests {
         controller
             .borrow_mut()
             .dispatch(&window, Action::SelectNode(e4_node));
-        press(SlintKey::Return);
+        press(SlintKey::F1);
         assert_eq!(san().as_deref(), Some("e5"));
         assert_eq!(controller.borrow().state.tree().len(), tree_len);
         controller

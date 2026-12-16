@@ -490,7 +490,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play Best Move";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(Return);
+                shortcut: @keys(F1);
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-1");

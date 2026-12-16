@@ -320,7 +320,7 @@ impl Keymap {
                 scope: NoTextInput,
             },
             KeyBinding {
-                chord: KeyChord::unmodified(Key::Enter),
+                chord: KeyChord::unmodified(Key::F(1)),
                 action: PlayEngineLine(0),
                 scope: NoTextInput,
             },
@@ -470,7 +470,7 @@ mod tests {
             (KeyChord::unmodified(Key::char('b')), Action::ToggleEvalBar),
             (KeyChord::unmodified(Key::Escape), Action::CancelInteraction),
             (KeyChord::unmodified(Key::Space), Action::ToggleAnalysis),
-            (KeyChord::unmodified(Key::Enter), Action::PlayEngineLine(0)),
+            (KeyChord::unmodified(Key::F(1)), Action::PlayEngineLine(0)),
             (KeyChord::unmodified(Key::F(2)), Action::PlayEngineLine(1)),
             (KeyChord::unmodified(Key::F(3)), Action::PlayEngineLine(2)),
             (KeyChord::unmodified(Key::F(4)), Action::PlayEngineLine(3)),
