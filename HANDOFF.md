@@ -5,7 +5,7 @@
 - Last commit: `M4.3` evaluation bar.
 - Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 160 offline tests, 3 `#[ignore]` live tests).
 - M4.3 manual check (below) confirmed by the user with Stockfish (all passed). Machine engine paths are in Claude's memory, not in the repo.
-- Still open from M4.2: Lc0-only checks (arrows filter at N >= 1%; Visits % / Policy labels; no stutter).
+- M4.2 Lc0 checks passed (user, local Lc0 profile `lc0`): N >= 1% filter, Visits % / Policy labels, no stutter.
 
 ## Done in M4.3
 - User decisions: bar on the **left** by default, side Left/Right in the View menu, `B` hides/shows; text = compact White-POV score (arrow-label format: `+0.3`, `-12`, `#5`, `#-3`; `55%` when only WDL/Q); neutral 50% bar without text when there is no evaluation; all session-only until M5.2.
