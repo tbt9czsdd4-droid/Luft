@@ -12,6 +12,7 @@ use luft_core::{
 };
 
 use crate::action::Action;
+use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
@@ -41,6 +42,8 @@ pub enum Effect {
     GameReplaced,
     /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
     CopyToClipboard(String),
+    /// Read plain text from the system clipboard and feed it into [`Action::ApplySmartPaste`].
+    ReadClipboardForSmartPaste,
     /// Open an OS file picker dialog off the UI thread to load a PGN file.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
     /// Open an OS Save As dialog off the UI thread and write `contents` for `revision`.
@@ -277,6 +280,8 @@ impl AppState {
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
             Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
+            Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
+            Action::ApplySmartPaste(text) => self.apply_smart_paste(&text),
 
             Action::ClickSquare(square) => self.click_square(square),
             Action::PlayMove {
@@ -578,6 +583,51 @@ impl AppState {
     fn load_fen(&mut self, fen: &str, castling_mode: CastlingMode) -> Vec<Effect> {
         match GameTree::from_fen(fen, castling_mode) {
             Ok(tree) => self.replace_game(tree),
+            Err(err) => vec![Effect::ShowError(err.to_string())],
+        }
+    }
+
+    fn apply_smart_paste(&mut self, input: &str) -> Vec<Effect> {
+        match parse_smart_paste(input) {
+            Ok(ParsedPaste::Fen(tree)) => {
+                let mut effects = self.replace_game(tree);
+                effects.push(Effect::SyncGamePicker);
+                effects.push(Effect::SyncWindowTitle);
+                effects.push(Effect::ShowStatus("Pasted FEN".to_string()));
+                effects
+            }
+            Ok(ParsedPaste::Pgn(games)) => {
+                let Some(store) = PgnStore::from_games(games, None) else {
+                    return vec![Effect::ShowError("PGN contains no games".to_string())];
+                };
+                let multi = store.is_multi_game();
+                let count = store.len();
+                self.store = store;
+                self.current = self.store.active_game().root();
+                self.selected_square = None;
+                self.pending_promotion = None;
+                self.game_picker_open = multi;
+                self.dirty = false;
+                self.edit_revision = self.edit_revision.wrapping_add(1);
+
+                let status = if multi {
+                    format!("Pasted PGN ({count} games)")
+                } else {
+                    "Pasted PGN".to_string()
+                };
+                vec![
+                    Effect::GameReplaced,
+                    Effect::PositionChanged(self.current),
+                    Effect::SyncBoard,
+                    Effect::SyncMoveList,
+                    Effect::SyncGamePicker,
+                    Effect::SyncWindowTitle,
+                    Effect::ShowStatus(status),
+                ]
+            }
+            Ok(ParsedPaste::Url { kind, .. }) => {
+                vec![Effect::ShowStatus(kind.deferred_note().to_string())]
+            }
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
     }
@@ -1391,5 +1441,57 @@ mod tests {
         assert_eq!(state.current_file_path(), None);
         assert!(!state.game_picker_open());
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn smart_paste_handles_fen_single_and_multi_pgn_urls_and_errors() {
+        let mut state = AppState::new();
+        assert_eq!(
+            state.apply(Action::SmartPaste),
+            vec![Effect::ReadClipboardForSmartPaste]
+        );
+
+        // Paste a FEN position -> replaces game, clears file path, emits Pasted FEN status.
+        let fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+        let effects = state.apply(Action::ApplySmartPaste(fen.to_string()));
+        assert!(effects.contains(&Effect::GameReplaced));
+        assert!(effects.contains(&Effect::ShowStatus("Pasted FEN".to_string())));
+        assert_eq!(state.current_position().to_fen(), fen);
+        assert_eq!(state.game_count(), 1);
+        assert!(!state.game_picker_open());
+
+        // Pasting a Lichess or Chess.com URL leaves current game untouched and shows M8 note.
+        let before_fen = state.current_position().to_fen();
+        let url_effects = state.apply(Action::ApplySmartPaste(
+            "https://lichess.org/AbCdEfGh1234".to_string(),
+        ));
+        assert!(matches!(
+            url_effects.as_slice(),
+            [Effect::ShowStatus(msg)] if msg.contains("Lichess") && msg.contains("URL import arrives in M8")
+        ));
+        assert_eq!(state.current_position().to_fen(), before_fen);
+
+        let chesscom_effects = state.apply(Action::ApplySmartPaste(
+            "https://www.chess.com/game/live/123456789012".to_string(),
+        ));
+        assert!(matches!(
+            chesscom_effects.as_slice(),
+            [Effect::ShowStatus(msg)] if msg.contains("Chess.com") && msg.contains("URL import arrives in M8")
+        ));
+        assert_eq!(state.current_position().to_fen(), before_fen);
+
+        // Pasting garbage emits ShowError and leaves current position untouched.
+        let err_effects = state.apply(Action::ApplySmartPaste("not chess data".to_string()));
+        assert!(matches!(err_effects.as_slice(), [Effect::ShowError(_)]));
+        assert_eq!(state.current_position().to_fen(), before_fen);
+
+        // Pasting a multi-game PGN populates PgnStore and opens the game picker.
+        let multi_pgn = "1. e4 e5 *\n\n1. d4 d5 *\n";
+        let pgn_effects = state.apply(Action::ApplySmartPaste(multi_pgn.to_string()));
+        assert!(pgn_effects.contains(&Effect::GameReplaced));
+        assert!(pgn_effects.contains(&Effect::ShowStatus("Pasted PGN (2 games)".to_string())));
+        assert_eq!(state.game_count(), 2);
+        assert_eq!(state.current_file_path(), None);
+        assert!(state.game_picker_open());
     }
 }

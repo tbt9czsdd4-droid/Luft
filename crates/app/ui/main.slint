@@ -288,6 +288,18 @@ export component MainWindow inherits Window {
                     root.menu-action("copy-pgn");
                 }
             }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Smart Paste";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(Control + V);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("smart-paste");
+                }
+            }
         }
 
         Menu {

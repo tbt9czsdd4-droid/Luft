@@ -9,6 +9,7 @@ pub mod file_io;
 pub mod keymap;
 pub mod menu;
 pub mod movelist;
+pub mod paste;
 pub mod pgn_store;
 pub mod state;
 
@@ -27,5 +28,6 @@ pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,
 };
+pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use state::{AppState, Effect, PendingPromotion};

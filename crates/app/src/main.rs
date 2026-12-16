@@ -179,9 +179,10 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
         .collect()
 }
 
-/// Clipboard write sink abstracted for deterministic headless testing.
+/// Clipboard read/write sink abstracted for deterministic headless testing.
 trait ClipboardSink {
     fn set_text(&mut self, text: &str) -> Result<()>;
+    fn get_text(&mut self) -> Result<Option<String>>;
 }
 
 /// Lazily initialized system clipboard kept alive for the window lifetime so Linux X11/Wayland
@@ -194,21 +195,35 @@ impl SystemClipboard {
     const fn new() -> Self {
         Self { inner: None }
     }
-}
 
-impl ClipboardSink for SystemClipboard {
-    fn set_text(&mut self, text: &str) -> Result<()> {
+    fn ensure_initialized(&mut self) -> Result<&mut arboard::Clipboard> {
         if self.inner.is_none() {
             let clipboard =
                 arboard::Clipboard::new().context("failed to initialize system clipboard")?;
             self.inner = Some(clipboard);
         }
-        if let Some(clipboard) = self.inner.as_mut() {
-            clipboard
-                .set_text(text.to_owned())
-                .context("failed to write text to system clipboard")?;
+        // INVARIANT: `self.inner` was just populated above if it was `None`.
+        #[allow(clippy::expect_used)]
+        Ok(self
+            .inner
+            .as_mut()
+            .expect("SystemClipboard::inner must be initialized"))
+    }
+}
+
+impl ClipboardSink for SystemClipboard {
+    fn set_text(&mut self, text: &str) -> Result<()> {
+        self.ensure_initialized()?
+            .set_text(text.to_owned())
+            .context("failed to write text to system clipboard")
+    }
+
+    fn get_text(&mut self) -> Result<Option<String>> {
+        match self.ensure_initialized()?.get_text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(err).context("failed to read text from system clipboard"),
         }
-        Ok(())
     }
 }
 
@@ -454,6 +469,19 @@ impl UiController {
                         status_update = Some(("Failed to copy to clipboard", true));
                     }
                 }
+                Effect::ReadClipboardForSmartPaste => match self.clipboard.get_text() {
+                    Ok(Some(text)) => {
+                        let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
+                        self.apply_effects(&paste_effects, window);
+                    }
+                    Ok(None) => {
+                        status_update = Some(("Clipboard is empty or does not contain text", true));
+                    }
+                    Err(err) => {
+                        eprintln!("luft: {err:#}");
+                        status_update = Some(("Failed to read system clipboard", true));
+                    }
+                },
                 Effect::OpenPgnDialog { initial_dir } => {
                     self.file_io.submit(FileIoRequest::OpenPgnDialog {
                         initial_dir: initial_dir.clone(),
@@ -988,12 +1016,20 @@ mod tests {
 
     struct RecordingClipboard {
         writes: Rc<RefCell<Vec<String>>>,
+        next_read: Rc<RefCell<Option<String>>>,
+        read_count: Rc<RefCell<usize>>,
     }
 
     impl ClipboardSink for RecordingClipboard {
         fn set_text(&mut self, text: &str) -> Result<()> {
             self.writes.borrow_mut().push(text.to_string());
+            *self.next_read.borrow_mut() = Some(text.to_string());
             Ok(())
+        }
+
+        fn get_text(&mut self) -> Result<Option<String>> {
+            *self.read_count.borrow_mut() += 1;
+            Ok(self.next_read.borrow().clone())
         }
     }
 
@@ -1027,12 +1063,16 @@ mod tests {
         let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
         let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
         let copied = Rc::new(RefCell::new(Vec::new()));
+        let clipboard_content = Rc::new(RefCell::new(None));
+        let clipboard_reads = Rc::new(RefCell::new(0usize));
         let file_requests = Rc::new(RefCell::new(Vec::new()));
         let file_events = Rc::new(RefCell::new(Vec::new()));
         let controller = Rc::new(RefCell::new(UiController::with_sinks(
             pieces,
             Box::new(RecordingClipboard {
                 writes: Rc::clone(&copied),
+                next_read: Rc::clone(&clipboard_content),
+                read_count: Rc::clone(&clipboard_reads),
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::clone(&file_requests),
@@ -1349,5 +1389,96 @@ mod tests {
         assert_eq!(window.get_game_badge_label().as_str(), "");
         assert_eq!(window.get_status_banner_text().as_str(), "");
         assert_eq!(window.get_window_title().as_str(), "Luft");
+
+        // Smart Paste via Ctrl+V must read clipboard EXACTLY ONCE (no double-fire with MenuBar).
+        let fen_to_paste = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+        *clipboard_content.borrow_mut() = Some(fen_to_paste.to_string());
+        *clipboard_reads.borrow_mut() = 0;
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("v"),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        assert_eq!(
+            *clipboard_reads.borrow(),
+            1,
+            "Ctrl+V must trigger Smart Paste exactly once"
+        );
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            fen_to_paste
+        );
+        assert_eq!(window.get_status_banner_text().as_str(), "Pasted FEN");
+        assert!(!window.get_status_banner_is_error());
+
+        // Smart Paste of a Lichess URL shows the helpful M8 info note without replacing the position.
+        *clipboard_content.borrow_mut() = Some("https://lichess.org/AbCdEfGh1234".to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            fen_to_paste
+        );
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("URL import arrives in M8")
+        );
+        assert!(!window.get_status_banner_is_error());
+
+        // Smart Paste of the Lichess annotated game fixture preserves moves, variations, comments,
+        // NAGs, and [%clk]/[%eval] tags losslessly when copied back out via CopyPgn.
+        let lichess_game_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lichess_game.pgn");
+        let lichess_pgn =
+            std::fs::read_to_string(&lichess_game_path).expect("lichess_game.pgn must read");
+        let expected_tree =
+            luft_core::parse_pgn(&lichess_pgn).expect("lichess_game.pgn must parse");
+        *clipboard_content.borrow_mut() = Some(lichess_pgn);
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(window.get_status_banner_text().as_str(), "Pasted PGN");
+        assert!(!window.get_status_banner_is_error());
+        assert_eq!(controller.borrow().state.tree(), &expected_tree);
+
+        // Copy PGN back out -> re-parse matches original fixture tree identically.
+        window.invoke_menu_action(SharedString::from(MenuCommand::CopyPgn.as_id()));
+        let reparsed_after_copy = luft_core::parse_pgn(
+            clipboard_content
+                .borrow()
+                .as_deref()
+                .expect("CopyPgn must populate clipboard"),
+        )
+        .expect("copied PGN must re-parse");
+        assert_eq!(reparsed_after_copy, expected_tree);
+
+        // Smart Paste of a multi-game Chess.com fixture opens the game picker with both games.
+        let chesscom_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/chesscom_game.pgn");
+        let chesscom_pgn =
+            std::fs::read_to_string(&chesscom_path).expect("chesscom_game.pgn must read");
+        *clipboard_content.borrow_mut() = Some(chesscom_pgn);
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(window.get_game_picker_open());
+        assert_eq!(window.get_game_badge_label().as_str(), "Game 1/2");
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Pasted PGN (2 games)"
+        );
+        window.invoke_game_picker_closed();
+
+        // Empty clipboard surfaces a clear error banner without crashing or mutating state.
+        *clipboard_content.borrow_mut() = None;
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Clipboard is empty")
+        );
     }
 }

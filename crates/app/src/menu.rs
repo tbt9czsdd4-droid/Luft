@@ -20,6 +20,7 @@ pub enum MenuCommand {
     // Edit
     CopyFen,
     CopyPgn,
+    SmartPaste,
     // View
     FlipBoard,
     // Navigate
@@ -39,7 +40,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -47,6 +48,7 @@ impl MenuCommand {
         Self::ChooseGame,
         Self::CopyFen,
         Self::CopyPgn,
+        Self::SmartPaste,
         Self::FlipBoard,
         Self::FirstMove,
         Self::PrevMove,
@@ -71,6 +73,7 @@ impl MenuCommand {
             Self::ChooseGame => "choose-game",
             Self::CopyFen => "copy-fen",
             Self::CopyPgn => "copy-pgn",
+            Self::SmartPaste => "smart-paste",
             Self::FlipBoard => "flip-board",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
@@ -96,6 +99,7 @@ impl MenuCommand {
             "choose-game" => Some(Self::ChooseGame),
             "copy-fen" => Some(Self::CopyFen),
             "copy-pgn" => Some(Self::CopyPgn),
+            "smart-paste" => Some(Self::SmartPaste),
             "flip-board" => Some(Self::FlipBoard),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
@@ -122,6 +126,7 @@ impl MenuCommand {
             Self::ChooseGame => Action::OpenGamePicker,
             Self::CopyFen => Action::CopyFen,
             Self::CopyPgn => Action::CopyPgn,
+            Self::SmartPaste => Action::SmartPaste,
             Self::FlipBoard => Action::FlipBoard,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
@@ -147,6 +152,7 @@ impl MenuCommand {
             Self::ChooseGame => "Choose Game...",
             Self::CopyFen => "Copy FEN",
             Self::CopyPgn => "Copy PGN",
+            Self::SmartPaste => "Smart Paste",
             Self::FlipBoard => "Flip Board",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
@@ -179,6 +185,7 @@ impl MenuCommand {
             | Self::SavePgnAs
             | Self::CopyFen
             | Self::CopyPgn
+            | Self::SmartPaste
             | Self::FlipBoard => true,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
@@ -281,6 +288,7 @@ mod tests {
         assert!(!MenuCommand::ChooseGame.is_enabled(&root_menu));
         assert!(MenuCommand::CopyFen.is_enabled(&root_menu));
         assert!(MenuCommand::CopyPgn.is_enabled(&root_menu));
+        assert!(MenuCommand::SmartPaste.is_enabled(&root_menu));
         assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
         for cmd in [
             MenuCommand::FirstMove,
@@ -397,6 +405,7 @@ mod tests {
             MenuCommand::FlipBoard,
             MenuCommand::CopyFen,
             MenuCommand::CopyPgn,
+            MenuCommand::SmartPaste,
             MenuCommand::OpenPgn,
             MenuCommand::SavePgn,
             MenuCommand::FirstMove,

@@ -40,6 +40,10 @@ pub enum Action {
     CopyFen,
     /// Copy the current game's PGN to the system clipboard (`Ctrl+Shift+C`).
     CopyPgn,
+    /// Read the system clipboard and auto-detect FEN, PGN, or game URL (`Ctrl+V` when no text field is focused).
+    SmartPaste,
+    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, or URL notice).
+    ApplySmartPaste(String),
 
     // --- Board move input ---
     /// Left-click on a board square (drives click-click piece selection, castling, and moves).

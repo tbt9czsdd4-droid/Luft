@@ -1,26 +1,29 @@
-# Handoff: 2026-12-16, after M2.4
+# Handoff: 2026-12-16, after M2.5 (M2 Complete — Gate Review)
 
 ## State
-- Milestone: **M2 Import and export (4/5 tasks done)**
-- Last task commit: `M2.4` File Open (`Ctrl+O`), Save (`Ctrl+S`), Save As, non-blocking `rfd` + disk I/O worker, in-memory multi-game `PgnStore`, and Slint game picker dialog
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 68/68 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: **M2 Import and export (5/5 tasks done — at Milestone Gate)**
+- Last task commit: `M2.5` Smart Paste (`Ctrl+V` / `Edit -> Smart Paste`) via `arboard` auto-detecting FEN (Standard/Chess960), single-/multi-game PGN, or Lichess/Chess.com/generic URLs (displaying the M8 link-import notice)
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 73/73 offline tests green, 1 `#[ignore]` live engine test)
 
-## Done in M2.4
-- Added `rfd` (0.16.1, default `xdg-portal`) to `crates/app/Cargo.toml` and built `crates/app/src/file_io.rs` (`FileIoWorker`, `FileIoRequest`, `FileIoEvent`, `read_and_parse_pgn_file`, `write_pgn_file` with sibling temp-file atomic rename) running native dialogs and disk I/O on a lazily spawned worker thread drained via a 60 ms Slint `Timer` (deduplicating concurrent open/save dialogs).
-- Built `crates/app/src/pgn_store.rs` (`PgnStore` + `GameSummary`) and embedded it into `AppState` with monotonic `edit_revision` dirty tracking, plus `Action::{OpenPgn, SavePgn, SavePgnAs, PgnFileLoaded, PgnFileSaved, FileIoFailed, OpenGamePicker, CloseGamePicker, SelectGame}`, `Ctrl+O`/`Ctrl+S` keymap bindings, and `File` menu commands (`Open PGN...`, `Save PGN`, `Save PGN As...`, `Choose Game...`).
-- Added Slint UI in `crates/app/ui/main.slint` and `crates/app/src/main.rs`: dynamic window title with filename/game index/`*`, clickable multi-game badge (`Game 1/2`), dismissible status/error banner, and a modal `Choose Game` dialog (auto-opened on multi-game load; `Esc` closes it while `MenuBar` and board shortcuts stay gated).
-- Verified with unit tests for `PgnStore`, `AppState`, temp-file disk round-trip + worker thread, and headless `MainWindow` tests covering `Ctrl+O`/`Ctrl+S` single-fire, multi-game study load, modal gating, switching games, editing, and saving all games back without loss.
+## Done in M2.5
+- Added `crates/app/src/paste.rs` (`parse_smart_paste`, `ParsedPaste`, `PasteUrlKind`, `PasteError`) auto-detecting `http(s)://` and scheme-less `lichess.org/...` / `chess.com/...` URLs (emitting helpful `"URL import arrives in M8"` info notes without disturbing the current game), 4-/6-field Standard & Chess960 FENs (returning specific `FenError`s on malformed FENs), and single-/multi-game PGNs (even when headers contain URLs).
+- Extended `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs` with `get_text` (mapping `arboard::Error::ContentNotAvailable` to an empty-clipboard notice), added `Action::{SmartPaste, ApplySmartPaste}`, `Effect::ReadClipboardForSmartPaste`, `Ctrl+V` (`ShortcutScope::NoTextInput`), and `Edit -> Smart Paste` in `crates/app/ui/main.slint`.
+- Added unit and headless Slint `MainWindow` tests verifying `Ctrl+V` fires once, FEN/multi-game PGN/URL/empty-clipboard handling, and lossless `SmartPaste` -> `CopyPgn` round-trip of `tests/fixtures/lichess_game.pgn` and `tests/fixtures/chesscom_game.pgn`.
+
+## M2 Milestone Gate Summary
+- All 5 M2 tasks (`M2.1`–`M2.5`) are complete and verified against the M2 `Done when:` criterion: real Lichess (`lichess_game.pgn`, `lichess_study.pgn`) and Chess.com (`chesscom_game.pgn`) exports round-trip losslessly across parsing, serialization, file save/reload, and Smart Paste/Copy PGN without losing moves, variations, comments, NAGs, drawings, or `[%clk]`/`[%eval]` tags.
 
 ## Next
-- Task: **M2.5** Implement Smart Paste (`Ctrl+V`) via `arboard`: auto-detect FEN, PGN, or game URL (displaying a helpful "URL import arrives in M8" note for URLs for now). Note: M2.5 is the final task of M2—run the M2 `Done when:` milestone gate checks and stop for user review afterwards.
-- First step: Add `get_text` to `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs`, add a pure classifier/parser helper (e.g. `crates/app/src/paste.rs` or in `crates/core`) that inspects clipboard text for Lichess/Chess.com/HTTP URLs, FEN (4- or 6-field), or single-/multi-game PGN (with clear error feedback if unrecognized), and wire `Action::SmartPaste` on `Ctrl+V` (`NoTextInput`) and `Edit -> Paste`.
+- Wait for user review of the **M2 milestone gate** before starting **M3.1** (minimal TOML config loader/saver with `serde`, `toml`, `directories`, engine profiles, and safe default fallback + warning on broken config).
+- Before coding `M3.1`, confirm TOML config schema / file path conventions with the user if any schema choices are non-obvious (`AGENTS.md` Ask-or-decide rule: persisted file formats/schemas).
 
 ## Open issues and gotchas
 - Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
-- Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed with the user in `M9.1`; re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
+- Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed/refined in `M9.1`; re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
 
 ## Waiting on the user
-- Visual/manual check of M2.4 file dialogs & game picker (`cargo run -p luft`, open `tests/fixtures/lichess_study.pgn` with `Ctrl+O`, pick chapters, play a move, save a copy via `File -> Save PGN As...` or `Ctrl+S`). No blockers for **M2.5**.
+- M2 milestone gate review (plus optional quick manual test of `Ctrl+O`/`Ctrl+S`, game picker, and `Ctrl+V` Smart Paste with FEN, PGN, and a Lichess/Chess.com URL).
+- Approval to proceed to **M3.1** (and any preferences on the TOML config schema/location).
 
 ## How to run
 - `./scripts/check.sh`

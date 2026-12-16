@@ -282,6 +282,11 @@ impl Keymap {
                 action: CopyPgn,
                 scope: Global,
             },
+            KeyBinding {
+                chord: KeyChord::primary(Key::char('v')),
+                action: SmartPaste,
+                scope: NoTextInput,
+            },
             // Board & view toggles
             KeyBinding {
                 chord: KeyChord::unmodified(Key::char('f')),
@@ -432,6 +437,7 @@ mod tests {
             (KeyChord::primary(Key::char('s')), Action::SavePgn),
             (KeyChord::primary(Key::char('c')), Action::CopyFen),
             (KeyChord::primary_shift(Key::char('c')), Action::CopyPgn),
+            (KeyChord::primary(Key::char('v')), Action::SmartPaste),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
             (KeyChord::unmodified(Key::char('c')), Action::ClearDrawings),
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
@@ -488,6 +494,7 @@ mod tests {
             KeyChord::unmodified(Key::Backspace),
             KeyChord::primary(Key::Backspace),
             KeyChord::primary(Key::char('c')),
+            KeyChord::primary(Key::char('v')),
         ] {
             assert_eq!(
                 keymap.lookup(chord, true),
