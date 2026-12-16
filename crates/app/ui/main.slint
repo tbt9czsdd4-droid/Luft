@@ -1,3 +1,5 @@
+import { ScrollView } from "std-widgets.slint";
+
 export struct BoardSquare {
     col: int,
     row: int,
@@ -26,12 +28,65 @@ export struct PromotionChoice {
     piece: image,
 }
 
+export struct MoveToken {
+    node-id: int,
+    text: string,
+    is-active: bool,
+}
+
+export struct MoveListRow {
+    is-variation: bool,
+    y-px: float,
+    height-px: float,
+    zebra: bool,
+    move-number: string,
+    white-text: string,
+    white-node-id: int,
+    white-active: bool,
+    black-text: string,
+    black-node-id: int,
+    black-active: bool,
+    indent-level: int,
+    tokens: [MoveToken],
+}
+
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 4px;
+    background: !enabled ? #23272e : (touch.pressed ? #3b4452 : (touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: #39414e;
+
+    Text {
+        text: root.label;
+        color: root.enabled ? #e2e8f0 : #64748b;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "Luft";
-    preferred-width: 720px;
-    preferred-height: 720px;
-    min-width: 360px;
-    min-height: 360px;
+    preferred-width: 1020px;
+    preferred-height: 700px;
+    min-width: 640px;
+    min-height: 420px;
     background: #1f2226;
 
     // Board state projected from Rust `AppState`.
@@ -51,6 +106,15 @@ export component MainWindow inherits Window {
     in property <bool> promotion-active: false;
     in property <[PromotionChoice]> promotion-choices;
 
+    // Move list panel state projected from Rust `MoveListView`.
+    in property <[MoveListRow]> move-rows;
+    in property <float> move-list-content-height: 0.0;
+    in property <string> move-status-title: "Start position";
+    in property <string> move-status-subtitle: "White to move";
+    in property <bool> move-is-at-root: true;
+    in property <bool> move-can-go-back: false;
+    in property <bool> move-can-go-forward: false;
+
     // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
     in property <bool> spike-draw-enabled: false;
     in property <string> spike-status: "";
@@ -60,7 +124,7 @@ export component MainWindow inherits Window {
     in property <string> spike-engine-header: "";
     in property <string> spike-engine-info: "";
 
-    // Pointer & keyboard callbacks into Rust.
+    // Pointer, move-list, navigation & keyboard callbacks into Rust.
     callback board-left-down(float, float);
     callback board-left-up(float, float);
     callback board-left-cancel();
@@ -70,24 +134,43 @@ export component MainWindow inherits Window {
     callback board-pointer-move(float, float);
     callback promotion-chosen(int);
     callback promotion-cancelled();
+    callback move-selected(int);
+    callback nav-first();
+    callback nav-prev();
+    callback nav-next();
+    callback nav-last();
+    callback nav-flip();
     callback key-pressed-event(string, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
     property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
     property <length> engine-hud-height: root.spike-engine-enabled ? 46px : 0px;
     property <length> hud-height: draw-hud-height + engine-hud-height;
+    property <length> content-height: Math.max(0px, root.height - hud-height);
+    property <length> panel-width: Math.max(260px, Math.min(340px, root.width * 0.31));
+    property <length> board-area-width: Math.max(0px, root.width - panel-width);
     property <length> available-size: Math.max(
         0px,
         Math.min(
-            root.width - 2 * board-padding,
-            root.height - hud-height - 2 * board-padding
+            board-area-width - 2 * board-padding,
+            content-height - 2 * board-padding
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     property <length> board-size: square-size * 8;
-    property <length> board-x: (root.width - board-size) / 2;
-    property <length> board-y: (root.height - hud-height - board-size) / 2;
+    property <length> board-x: (board-area-width - board-size) / 2;
+    property <length> board-y: (content-height - board-size) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
+
+    public function ensure-move-visible(row-y: float, row-h: float) {
+        if (root.move-list-content-height * 1px <= move-scroll.visible-height) {
+            move-scroll.content-y = 0px;
+        } else if (row-y * 1px < -move-scroll.content-y) {
+            move-scroll.content-y = -(row-y * 1px);
+        } else if ((row-y + row-h) * 1px > -move-scroll.content-y + move-scroll.visible-height) {
+            move-scroll.content-y = -((row-y + row-h) * 1px - move-scroll.visible-height);
+        }
+    }
 
     init => {
         key-handler.focus();
@@ -111,6 +194,7 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Left pane: interactive chess board.
         board := Rectangle {
             width: board-size;
             height: board-size;
@@ -127,28 +211,24 @@ export component MainWindow inherits Window {
                 height: square-size;
                 background: sq.is-light ? root.light-square-color : root.dark-square-color;
 
-                // Last-move highlight.
                 if sq.is-last-move : Rectangle {
                     width: 100%;
                     height: 100%;
                     background: #9bc70068;
                 }
 
-                // Selected-square highlight.
                 if sq.is-selected : Rectangle {
                     width: 100%;
                     height: 100%;
                     background: #14551e75;
                 }
 
-                // Checked-king highlight.
                 if sq.is-check : Rectangle {
                     width: 100%;
                     height: 100%;
                     background: @radial-gradient(circle, #ff2020dd 0%, #d41414aa 55%, #b8000033 100%);
                 }
 
-                // Subtle frame around square currently hovered during drag.
                 if sq.is-drag-target : Rectangle {
                     width: 100%;
                     height: 100%;
@@ -156,7 +236,6 @@ export component MainWindow inherits Window {
                     border-color: #ffffff88;
                 }
 
-                // Rank coordinate (top-left of leftmost file).
                 if sq.rank-label != "" : Text {
                     x: Math.max(2px, square-size * 0.05);
                     y: Math.max(1px, square-size * 0.03);
@@ -166,7 +245,6 @@ export component MainWindow inherits Window {
                     color: sq.is-light ? root.dark-square-color : root.light-square-color;
                 }
 
-                // File coordinate (bottom-right of bottom rank).
                 if sq.file-label != "" : Text {
                     x: parent.width - self.width - Math.max(3px, square-size * 0.06);
                     y: parent.height - self.height - Math.max(1px, square-size * 0.03);
@@ -176,7 +254,6 @@ export component MainWindow inherits Window {
                     color: sq.is-light ? root.dark-square-color : root.light-square-color;
                 }
 
-                // Chess piece SVG (hidden on origin square while dragging).
                 if sq.has-piece && !sq.hide-piece : Image {
                     source: sq.piece;
                     width: parent.width;
@@ -184,7 +261,6 @@ export component MainWindow inherits Window {
                     image-fit: contain;
                 }
 
-                // Legal-move dot on empty square.
                 if sq.is-legal-target && !sq.has-piece : Rectangle {
                     width: square-size * 0.30;
                     height: square-size * 0.30;
@@ -194,7 +270,6 @@ export component MainWindow inherits Window {
                     background: #14551e66;
                 }
 
-                // Legal capture ring on occupied square.
                 if sq.is-legal-target && sq.has-piece : Rectangle {
                     width: square-size * 0.92;
                     height: square-size * 0.92;
@@ -310,6 +385,348 @@ export component MainWindow inherits Window {
                         clicked => {
                             key-handler.focus();
                             root.promotion-chosen(choice.role-index);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right pane: Move list panel with nested variations and navigation bar.
+        move-panel := Rectangle {
+            x: board-area-width;
+            y: 0px;
+            width: panel-width;
+            height: content-height;
+            background: #242830;
+
+            // Subtle left divider.
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: #333944;
+            }
+
+            VerticalLayout {
+                x: 1px;
+                y: 0px;
+                width: parent.width - 1px;
+                height: parent.height;
+                spacing: 0px;
+
+                // Header showing current move / game status + clickable Start button.
+                Rectangle {
+                    height: 52px;
+                    background: #1c2027;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+
+                            Text {
+                                text: root.move-status-title;
+                                color: #f1f5f9;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: root.move-status-subtitle;
+                                color: #94a3b8;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 52px;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: root.move-is-at-root ? #2563eb : (start-touch.has-hover ? #333b47 : #2b313c);
+                            border-width: 1px;
+                            border-color: root.move-is-at-root ? #3b82f6 : #3b4452;
+
+                            Text {
+                                text: "Start";
+                                color: root.move-is-at-root ? #ffffff : #cbd5e1;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                width: 100%;
+                                height: 100%;
+                            }
+
+                            start-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-first();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+                }
+
+                // Scrollable move list body.
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    if root.move-rows.length == 0 : Text {
+                        width: parent.width - 24px;
+                        x: 12px;
+                        y: 24px;
+                        text: "Play moves on the board to build a game tree.";
+                        color: #7c8798;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    move-scroll := ScrollView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.visible-width;
+                        content-height: Math.max(self.visible-height, root.move-list-content-height * 1px);
+
+                        for row in root.move-rows : Rectangle {
+                            x: 0px;
+                            y: row.y-px * 1px;
+                            width: move-scroll.visible-width;
+                            height: row.height-px * 1px;
+                            background: row.is-variation ? #1e2229 : (row.zebra ? #282d36 : #242830);
+
+                            // Main-line 3-column move pair row.
+                            if !row.is-variation : HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                Text {
+                                    width: 34px;
+                                    text: row.move-number;
+                                    color: #8b949e;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                }
+
+                                // White move cell.
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: parent.height - 4px;
+                                    y: 2px;
+                                    border-radius: 4px;
+                                    background: row.white-active ? #2563eb : (white-touch.has-hover && row.white-node-id >= 0 ? #333b47 : transparent);
+
+                                    Text {
+                                        x: 8px;
+                                        width: parent.width - 12px;
+                                        height: parent.height;
+                                        text: row.white-text;
+                                        color: row.white-active ? #ffffff : (row.white-node-id >= 0 ? #e2e8f0 : #64748b);
+                                        font-size: 13px;
+                                        font-weight: row.white-active ? 700 : 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    white-touch := TouchArea {
+                                        enabled: row.white-node-id >= 0;
+                                        mouse-cursor: row.white-node-id >= 0 ? pointer : default;
+                                        clicked => {
+                                            key-handler.focus();
+                                            root.move-selected(row.white-node-id);
+                                        }
+                                    }
+                                }
+
+                                // Black move cell.
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: parent.height - 4px;
+                                    y: 2px;
+                                    border-radius: 4px;
+                                    background: row.black-active ? #2563eb : (black-touch.has-hover && row.black-node-id >= 0 ? #333b47 : transparent);
+
+                                    Text {
+                                        x: 8px;
+                                        width: parent.width - 12px;
+                                        height: parent.height;
+                                        text: row.black-text;
+                                        color: row.black-active ? #ffffff : (row.black-node-id >= 0 ? #e2e8f0 : #64748b);
+                                        font-size: 13px;
+                                        font-weight: row.black-active ? 700 : 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    black-touch := TouchArea {
+                                        enabled: row.black-node-id >= 0;
+                                        mouse-cursor: row.black-node-id >= 0 ? pointer : default;
+                                        clicked => {
+                                            key-handler.focus();
+                                            root.move-selected(row.black-node-id);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Indented variation row with clickable move chips.
+                            if row.is-variation : Rectangle {
+                                x: Math.min(row.indent-level, 6) * 12px;
+                                y: 0px;
+                                width: Math.max(0px, parent.width - self.x - 6px);
+                                height: parent.height;
+
+                                // Left branch guide bar.
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: 2px;
+                                    height: parent.height;
+                                    background: row.indent-level == 1 ? #4b5563 : (row.indent-level == 2 ? #64748b : #7c8aa0);
+                                }
+
+                                HorizontalLayout {
+                                    x: 6px;
+                                    y: 2px;
+                                    height: parent.height - 4px;
+                                    spacing: 4px;
+                                    alignment: start;
+
+                                    for tok in row.tokens : Rectangle {
+                                        height: parent.height;
+                                        border-radius: 3px;
+                                        background: tok.is-active ? #2563eb : (tok-touch.has-hover ? #333b47 : transparent);
+
+                                        HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: 5px;
+
+                                            Text {
+                                                text: tok.text;
+                                                color: tok.is-active ? #ffffff : #cbd5e1;
+                                                font-size: 12px;
+                                                font-weight: tok.is-active ? 700 : 500;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        tok-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                key-handler.focus();
+                                                root.move-selected(tok.node-id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom navigation bar + keyboard hint footer.
+                Rectangle {
+                    height: 62px;
+                    background: #1c2027;
+
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 6px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            NavButton {
+                                horizontal-stretch: 1;
+                                label: "|<";
+                                enabled: root.move-can-go-back;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-first();
+                                }
+                            }
+
+                            NavButton {
+                                horizontal-stretch: 1;
+                                label: "<";
+                                enabled: root.move-can-go-back;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-prev();
+                                }
+                            }
+
+                            NavButton {
+                                horizontal-stretch: 1;
+                                label: ">";
+                                enabled: root.move-can-go-forward;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-next();
+                                }
+                            }
+
+                            NavButton {
+                                horizontal-stretch: 1;
+                                label: ">|";
+                                enabled: root.move-can-go-forward;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-last();
+                                }
+                            }
+
+                            NavButton {
+                                horizontal-stretch: 1;
+                                label: "Flip";
+                                enabled: true;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.nav-flip();
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Arrows: nav/var · Bksp: branch · Ctrl+Up/L/Bksp: edit";
+                            color: #7c8798;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }

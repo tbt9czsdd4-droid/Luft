@@ -1,26 +1,26 @@
-# Handoff: 2026-12-16, after M1.3
+# Handoff: 2026-12-16, after M1.4
 
 ## State
-- Milestone: M1 Board, game tree, navigation (3/5 tasks done)
-- Last commit: `M1.3` Interactive Slint chess board (click-click, drag-drop with drag ghost, legal-move indicators, promotion picker, last-move/check highlights, board flip `F`, coordinates)
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass; 41/41 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: M1 Board, game tree, navigation (4/5 tasks done)
+- Last commit: `M1.4` Move list panel with nested variations, click-to-jump navigation, and keyboard navigation/variation shortcuts
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 46/46 offline tests green, 1 `#[ignore]` live engine test)
 
 ## Done this session
-- Added headless `crates/app/src/board.rs` (exported from `crates/app/src/lib.rs`): `square_to_grid`/`grid_to_square`/`normalized_to_square`, `project_squares`, `project_promotion_choices` (Queen anchored on landing square, expanding inward in both orientations), `BoardPointerController` (unifying click-click, re-click deselect, drag-drop with 0.015 threshold, snap-back on illegal/off-board drops, castling, and promotion), plus 5 headless unit tests.
-- Updated `crates/app/ui/main.slint` with purely presentational board layers: light/dark squares, last-move/selected/check (`@radial-gradient`)/drag-hover highlights, contrasting rank/file edge coordinates, pieces (origin hidden during drag), legal-move dots & capture rings, user-drawing/engine-arrow `Path` layers, unclipped drag ghost overlay, promotion picker overlay, and root `FocusScope` key forwarding.
-- Updated `crates/app/src/main.rs` to wire `AppState`, `BoardPointerController`, `Keymap`, `slint_text_to_key`, and scalar fast-path drag ghost updates while keeping `--spike-draw` and `--spike-engine` working cleanly.
-- Ticked `M1.3` in `ROADMAP.md` and logged M1.3 decisions in `AGENTS.md`.
+- Added pure-Rust `crates/app/src/movelist.rs` (exported from `crates/app/src/lib.rs`): `project_move_list` linearises `GameTree` into 2-column main-line move-pair rows and wrapped, indented variation rows with true FEN move numbers, NAG glyph suffixes, active-node scroll offsets, and `resolve_raw_id` lookup, plus 5 headless unit tests covering nested variations, consecutive branch points, White-move variation splits, custom Black-to-move FENs, and line wrapping.
+- Updated `crates/app/ui/main.slint` with a responsive split layout (board left, move list panel right): status header + clickable `Start` pill, `ScrollView` (`content-width`/`content-height`/`content-y`) rendering main-line rows and indented clickable variation move chips with active highlight + `ensure-move-visible`, and bottom nav bar (`|<`, `<`, `>`, `>|`, `Flip`).
+- Refactored `crates/app/src/main.rs` around a clean `UiController` dispatching all board, move-list, nav-button, and keyboard actions through `AppState::apply`, wiring `Effect::SyncMoveList`, and handling X11/Wayland `Ctrl+letter` control-code decoding (`Ctrl+R`, `Ctrl+L`, `Ctrl+N`) in `slint_text_to_key`.
+- Ticked `M1.4` in `ROADMAP.md` and updated `AGENTS.md` decisions log.
 
 ## Next
-- Task: **M1.4** Add move list panel with nested variations and click-to-jump navigation, wired to `AppState` and all navigation/variation shortcuts (`Left`, `Right`, `Up`, `Down`, `Home`, `End`, `Backspace`, `Ctrl+R`, `Ctrl+Up`, `Ctrl+L`, `Ctrl+Backspace`).
-- First step: Build a pure-Rust move-list projection in `crates/app` (linearising `GameTree` main line + nested variations into clickable tokens/rows with stable `NodeId`s, move numbers, SAN, NAGs, and active-node highlight), add a side panel in `crates/app/ui/main.slint` (`HorizontalLayout` with responsive board + scrollable move list), and wire `Effect::SyncMoveList` + move-click -> `Action::SelectNode(id)`.
+- Task: **M1.5** Add top-level `MenuBar` dispatching existing `Action`s (File: New Game; View: Flip; Navigate/Variations) so menus and keyboard shortcuts share one code path.
+- First step: Add Slint 1.19 `MenuBar` to `MainWindow` in `crates/app/ui/main.slint` with `File` (`New Game`), `View` (`Flip Board`), `Navigate` (`First Move`, `Previous Move`, `Next Move`, `Last Move`, `Previous Variation`, `Next Variation`, `Variation Branch Point`, `Return to Main Line`), and `Variations` (`Promote Variation`, `Promote to Main Line`, `Delete From Here`), wired directly to `UiController::dispatch` in `crates/app/src/main.rs`. Note: **M1.5 is the final task of M1** — run the M1 milestone gate (`Done when:`) and pause for user review afterward.
 
 ## Open issues and gotchas
 - Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
-- M1.3 UI changes await the user's quick visual check (`cargo run -p luft`).
+- M1.4 UI changes await the user's quick visual check (`cargo run -p luft`).
 
 ## Waiting on the user
-- Visual verification of M1.3 interactive board (`cargo run -p luft`: click-click, drag-drop ghost, legal dots/capture rings, promotion picker, check/last-move highlights, `F` flip, coordinates).
+- Visual verification of M1.4 move list panel, nested variations, click-to-jump, and keyboard navigation/editing shortcuts (`cargo run -p luft`).
 
 ## How to run
 - `./scripts/check.sh`

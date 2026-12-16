@@ -11,8 +11,8 @@ use std::rc::Rc;
 use anyhow::{Context, Result};
 use luft::{
     Action, AppState, BoardPointerController, Effect, Key, KeyChord, Keymap, Modifiers,
-    PointerMoveUpdate, piece_asset_code, project_promotion_choices, project_squares,
-    promotion_role_from_index,
+    MoveListView, MoveRowKind, PointerMoveUpdate, piece_asset_code, project_move_list,
+    project_promotion_choices, project_squares, promotion_role_from_index,
 };
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -25,7 +25,7 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{BoardSquare, MainWindow, PromotionChoice};
+use ui::{BoardSquare, MainWindow, MoveListRow, MoveToken, PromotionChoice};
 
 const DEFAULT_PIECE_SET: &str = "cburnett";
 
@@ -108,79 +108,201 @@ fn build_board_squares(
         .collect()
 }
 
-fn sync_drag_ghost(window: &MainWindow, pointer: &BoardPointerController, pieces: &PieceAtlas) {
-    if let Some(ghost) = pointer.drag_ghost() {
-        if let Some(img) = pieces.get(piece_asset_code(ghost.piece)) {
-            window.set_drag_piece(img.clone());
-        }
-        window.set_drag_x(ghost.x_norm);
-        window.set_drag_y(ghost.y_norm);
-        window.set_drag_active(true);
-    } else {
-        window.set_drag_active(false);
-    }
+fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
+    let mut main_pair_idx = 0usize;
+    view.rows
+        .iter()
+        .map(|row| match &row.kind {
+            MoveRowKind::MainPair {
+                move_number,
+                white_text,
+                white_node,
+                white_active,
+                black_text,
+                black_node,
+                black_active,
+            } => {
+                let zebra = main_pair_idx % 2 == 1;
+                main_pair_idx += 1;
+                MoveListRow {
+                    is_variation: false,
+                    y_px: row.y_px,
+                    height_px: row.height_px,
+                    zebra,
+                    move_number: SharedString::from(move_number.as_str()),
+                    white_text: SharedString::from(white_text.as_str()),
+                    white_node_id: white_node
+                        .and_then(|id| i32::try_from(id.raw()).ok())
+                        .unwrap_or(-1),
+                    white_active: *white_active,
+                    black_text: SharedString::from(black_text.as_str()),
+                    black_node_id: black_node
+                        .and_then(|id| i32::try_from(id.raw()).ok())
+                        .unwrap_or(-1),
+                    black_active: *black_active,
+                    indent_level: 0,
+                    tokens: ModelRc::default(),
+                }
+            }
+            MoveRowKind::VariationLine {
+                indent_level,
+                tokens,
+            } => {
+                let slint_tokens: Vec<MoveToken> = tokens
+                    .iter()
+                    .map(|tok| MoveToken {
+                        node_id: tok.raw_id,
+                        text: SharedString::from(tok.text.as_str()),
+                        is_active: tok.is_active,
+                    })
+                    .collect();
+                MoveListRow {
+                    is_variation: true,
+                    y_px: row.y_px,
+                    height_px: row.height_px,
+                    zebra: false,
+                    move_number: SharedString::new(),
+                    white_text: SharedString::new(),
+                    white_node_id: -1,
+                    white_active: false,
+                    black_text: SharedString::new(),
+                    black_node_id: -1,
+                    black_active: false,
+                    indent_level: i32::from(*indent_level),
+                    tokens: ModelRc::from(Rc::new(VecModel::from(slint_tokens))),
+                }
+            }
+        })
+        .collect()
 }
 
-fn sync_board(
-    window: &MainWindow,
-    state: &AppState,
-    pointer: &BoardPointerController,
-    pieces: &PieceAtlas,
-) {
-    let squares = build_board_squares(state, pointer, pieces);
-    window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
-    sync_drag_ghost(window, pointer, pieces);
-
-    if let Some(pending) = state.pending_promotion() {
-        let choices: Vec<PromotionChoice> =
-            project_promotion_choices(pending, state.board_flipped())
-                .into_iter()
-                .enumerate()
-                .map(|(idx, choice)| PromotionChoice {
-                    col: i32::from(choice.col),
-                    row: i32::from(choice.row),
-                    role_index: idx as i32,
-                    piece: pieces
-                        .get(piece_asset_code(choice.piece))
-                        .cloned()
-                        .unwrap_or_default(),
-                })
-                .collect();
-        window.set_promotion_choices(ModelRc::from(Rc::new(VecModel::from(choices))));
-        window.set_promotion_active(true);
-    } else {
-        window.set_promotion_active(false);
-    }
+/// UI-thread controller owning `AppState`, drag state, `Keymap`, and cached move-list lookup.
+struct UiController {
+    state: AppState,
+    pointer: BoardPointerController,
+    keymap: Keymap,
+    pieces: PieceAtlas,
+    move_list: MoveListView,
 }
 
-fn apply_effects(
-    effects: &[Effect],
-    window: &MainWindow,
-    state: &AppState,
-    pointer: &BoardPointerController,
-    pieces: &PieceAtlas,
-) {
-    let mut needs_board_sync = false;
-    for effect in effects {
-        match effect {
-            Effect::SyncBoard | Effect::PositionChanged(_) | Effect::GameReplaced => {
-                needs_board_sync = true;
-            }
-            Effect::SyncMoveList => {
-                // Move list panel arrives in M1.4.
-            }
-            Effect::ShowError(msg) => {
-                eprintln!("luft: {msg}");
-            }
+impl UiController {
+    fn new(pieces: PieceAtlas) -> Self {
+        let state = AppState::new();
+        let move_list = project_move_list(&state);
+        Self {
+            state,
+            pointer: BoardPointerController::new(),
+            keymap: Keymap::default(),
+            pieces,
+            move_list,
         }
     }
-    if needs_board_sync {
-        sync_board(window, state, pointer, pieces);
+
+    fn sync_all(&mut self, window: &MainWindow) {
+        self.sync_board(window);
+        self.sync_move_list(window);
+    }
+
+    fn sync_drag_ghost(&self, window: &MainWindow) {
+        if let Some(ghost) = self.pointer.drag_ghost() {
+            if let Some(img) = self.pieces.get(piece_asset_code(ghost.piece)) {
+                window.set_drag_piece(img.clone());
+            }
+            window.set_drag_x(ghost.x_norm);
+            window.set_drag_y(ghost.y_norm);
+            window.set_drag_active(true);
+        } else {
+            window.set_drag_active(false);
+        }
+    }
+
+    fn sync_board(&self, window: &MainWindow) {
+        let squares = build_board_squares(&self.state, &self.pointer, &self.pieces);
+        window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
+        self.sync_drag_ghost(window);
+
+        if let Some(pending) = self.state.pending_promotion() {
+            let choices: Vec<PromotionChoice> =
+                project_promotion_choices(pending, self.state.board_flipped())
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, choice)| PromotionChoice {
+                        col: i32::from(choice.col),
+                        row: i32::from(choice.row),
+                        role_index: idx as i32,
+                        piece: self
+                            .pieces
+                            .get(piece_asset_code(choice.piece))
+                            .cloned()
+                            .unwrap_or_default(),
+                    })
+                    .collect();
+            window.set_promotion_choices(ModelRc::from(Rc::new(VecModel::from(choices))));
+            window.set_promotion_active(true);
+        } else {
+            window.set_promotion_active(false);
+        }
+    }
+
+    fn sync_move_list(&mut self, window: &MainWindow) {
+        let view = project_move_list(&self.state);
+        let rows = build_move_list_rows(&view);
+        let (scroll_y, scroll_h) = view.active_scroll_target();
+
+        window.set_move_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        window.set_move_list_content_height(view.total_height_px);
+        window.set_move_status_title(SharedString::from(view.status_title.as_str()));
+        window.set_move_status_subtitle(SharedString::from(view.status_subtitle.as_str()));
+        window.set_move_is_at_root(view.is_at_root);
+        window.set_move_can_go_back(view.can_go_back);
+        window.set_move_can_go_forward(view.can_go_forward);
+        window.invoke_ensure_move_visible(scroll_y, scroll_h);
+
+        self.move_list = view;
+    }
+
+    fn apply_effects(&mut self, effects: &[Effect], window: &MainWindow) {
+        let mut needs_board = false;
+        let mut needs_move_list = false;
+
+        for effect in effects {
+            match effect {
+                Effect::SyncBoard => needs_board = true,
+                Effect::SyncMoveList => needs_move_list = true,
+                Effect::PositionChanged(_) | Effect::GameReplaced => {
+                    needs_board = true;
+                    needs_move_list = true;
+                }
+                Effect::ShowError(msg) => {
+                    eprintln!("luft: {msg}");
+                }
+            }
+        }
+
+        if needs_board {
+            self.sync_board(window);
+        }
+        if needs_move_list {
+            self.sync_move_list(window);
+        }
+    }
+
+    fn dispatch(&mut self, window: &MainWindow, action: Action) {
+        let reset_drag = self.pointer.reset();
+        let effects = self.state.apply(action);
+        if effects.is_empty() && reset_drag {
+            self.sync_board(window);
+        } else {
+            self.apply_effects(&effects, window);
+        }
     }
 }
 
 /// Translate Slint's `KeyEvent.text` into our platform-neutral [`Key`].
-fn slint_text_to_key(text: &str) -> Option<Key> {
+///
+/// Checks special keys before printable chars and falls back to ASCII control-letter
+/// decoding (`0x01`..=`0x1a`) when `ctrl_or_meta` is held (for X11/Wayland/Qt backends).
+fn slint_text_to_key(text: &str, ctrl_or_meta: bool) -> Option<Key> {
     let mut chars = text.chars();
     let ch = chars.next()?;
     if chars.next().is_some() {
@@ -233,150 +355,196 @@ fn slint_text_to_key(text: &str) -> Option<Key> {
         Some(Key::F(12))
     } else if !ch.is_control() {
         Some(Key::char(ch))
+    } else if ctrl_or_meta && (1..=26).contains(&(ch as u32)) {
+        Some(Key::char((b'a' + (ch as u8) - 1) as char))
     } else {
         None
     }
 }
 
-fn wire_interactive_board(
+fn wire_ui_callbacks(
     window: &MainWindow,
-    state: Rc<RefCell<AppState>>,
-    pointer: Rc<RefCell<BoardPointerController>>,
-    keymap: Rc<Keymap>,
-    pieces: Rc<PieceAtlas>,
+    controller: Rc<RefCell<UiController>>,
+    wire_board_pointer: bool,
 ) {
-    {
-        let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
-        window.on_board_left_down(move |nx, ny| {
-            let Some(win) = win_weak.upgrade() else {
-                return;
-            };
-            let mut st = state.borrow_mut();
-            let mut ptr = pointer.borrow_mut();
-            let effects = ptr.on_left_down(nx, ny, &mut st);
-            apply_effects(&effects, &win, &st, &ptr, &pieces);
-        });
+    if wire_board_pointer {
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_left_down(move |nx, ny| {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                let UiController {
+                    ref mut state,
+                    ref mut pointer,
+                    ..
+                } = *ctrl;
+                let effects = pointer.on_left_down(nx, ny, state);
+                ctrl.apply_effects(&effects, &win);
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_pointer_move(move |nx, ny| {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                let flipped = ctrl.state.board_flipped();
+                match ctrl.pointer.on_pointer_move(nx, ny, flipped) {
+                    PointerMoveUpdate::None => {}
+                    PointerMoveUpdate::GhostOnly => ctrl.sync_drag_ghost(&win),
+                    PointerMoveUpdate::BoardAndGhost => ctrl.sync_board(&win),
+                }
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_left_up(move |nx, ny| {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                let UiController {
+                    ref mut state,
+                    ref mut pointer,
+                    ..
+                } = *ctrl;
+                let effects = pointer.on_left_up(nx, ny, state);
+                ctrl.apply_effects(&effects, &win);
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_left_cancel(move || {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                if ctrl.pointer.on_cancel() {
+                    ctrl.sync_board(&win);
+                }
+            });
+        }
     }
 
     {
         let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
-        window.on_board_pointer_move(move |nx, ny| {
-            let Some(win) = win_weak.upgrade() else {
-                return;
-            };
-            let st = state.borrow();
-            let mut ptr = pointer.borrow_mut();
-            match ptr.on_pointer_move(nx, ny, st.board_flipped()) {
-                PointerMoveUpdate::None => {}
-                PointerMoveUpdate::GhostOnly => sync_drag_ghost(&win, &ptr, &pieces),
-                PointerMoveUpdate::BoardAndGhost => sync_board(&win, &st, &ptr, &pieces),
-            }
-        });
-    }
-
-    {
-        let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
-        window.on_board_left_up(move |nx, ny| {
-            let Some(win) = win_weak.upgrade() else {
-                return;
-            };
-            let mut st = state.borrow_mut();
-            let mut ptr = pointer.borrow_mut();
-            let effects = ptr.on_left_up(nx, ny, &mut st);
-            apply_effects(&effects, &win, &st, &ptr, &pieces);
-        });
-    }
-
-    {
-        let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
-        window.on_board_left_cancel(move || {
-            let Some(win) = win_weak.upgrade() else {
-                return;
-            };
-            let st = state.borrow();
-            let mut ptr = pointer.borrow_mut();
-            if ptr.on_cancel() {
-                sync_board(&win, &st, &ptr, &pieces);
-            }
-        });
-    }
-
-    {
-        let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
+        let controller = Rc::clone(&controller);
         window.on_promotion_chosen(move |role_index| {
             let Some(win) = win_weak.upgrade() else {
                 return;
             };
-            let Some(role) = promotion_role_from_index(role_index) else {
-                return;
-            };
-            let mut st = state.borrow_mut();
-            let mut ptr = pointer.borrow_mut();
-            ptr.reset();
-            let effects = st.apply(Action::ChoosePromotion(role));
-            apply_effects(&effects, &win, &st, &ptr, &pieces);
+            if let Some(role) = promotion_role_from_index(role_index) {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::ChoosePromotion(role));
+            }
         });
     }
 
     {
         let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let pieces = Rc::clone(&pieces);
+        let controller = Rc::clone(&controller);
         window.on_promotion_cancelled(move || {
             let Some(win) = win_weak.upgrade() else {
                 return;
             };
-            let mut st = state.borrow_mut();
-            let mut ptr = pointer.borrow_mut();
-            ptr.reset();
-            let effects = st.apply(Action::CancelInteraction);
-            apply_effects(&effects, &win, &st, &ptr, &pieces);
+            controller
+                .borrow_mut()
+                .dispatch(&win, Action::CancelInteraction);
         });
     }
 
     {
         let win_weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let pointer = Rc::clone(&pointer);
-        let keymap = Rc::clone(&keymap);
-        let pieces = Rc::clone(&pieces);
-        window.on_key_pressed_event(move |text, ctrl, meta, alt, shift| {
-            let Some(key) = slint_text_to_key(text.as_str()) else {
+        let controller = Rc::clone(&controller);
+        window.on_move_selected(move |raw_id| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if let Some(node_id) = ctrl.move_list.resolve_raw_id(raw_id) {
+                ctrl.dispatch(&win, Action::SelectNode(node_id));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_nav_first(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::FirstMove);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_nav_prev(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::PrevMove);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_nav_next(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::NextMove);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_nav_last(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::LastMove);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_nav_flip(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::FlipBoard);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_key_pressed_event(move |text, ctrl_mod, meta, alt, shift| {
+            let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
                 return false;
             };
-            let chord = KeyChord::new(Modifiers::from_host_raw(ctrl, meta, alt, shift), key);
-            let Some(action) = keymap.lookup(chord, false).cloned() else {
+            let chord = KeyChord::new(Modifiers::from_host_raw(ctrl_mod, meta, alt, shift), key);
+            let mut ctrl = controller.borrow_mut();
+            let Some(action) = ctrl.keymap.lookup(chord, false).cloned() else {
                 return false;
             };
             let Some(win) = win_weak.upgrade() else {
                 return false;
             };
 
-            let mut st = state.borrow_mut();
-            let mut ptr = pointer.borrow_mut();
-            let reset_drag = ptr.reset();
-            let effects = st.apply(action);
-            if effects.is_empty() && reset_drag {
-                sync_board(&win, &st, &ptr, &pieces);
-            } else {
-                apply_effects(&effects, &win, &st, &ptr, &pieces);
-            }
+            ctrl.dispatch(&win, action);
             true
         });
     }
@@ -389,19 +557,17 @@ fn main() -> Result<()> {
     let cli = spike_engine::parse_cli_args(std::env::args().skip(1))?;
 
     let piece_dir = locate_piece_set_dir(DEFAULT_PIECE_SET)?;
-    let pieces = Rc::new(load_piece_images(&piece_dir)?);
-    let state = Rc::new(RefCell::new(AppState::new()));
-    let pointer = Rc::new(RefCell::new(BoardPointerController::new()));
-    let keymap = Rc::new(Keymap::default());
+    let pieces = load_piece_images(&piece_dir)?;
+    let controller = Rc::new(RefCell::new(UiController::new(pieces)));
 
     let window = MainWindow::new().context("failed to create Slint main window")?;
-    sync_board(&window, &state.borrow(), &pointer.borrow(), &pieces);
+    controller.borrow_mut().sync_all(&window);
 
     // Keep temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
+    wire_ui_callbacks(&window, Rc::clone(&controller), !cli.spike_draw);
     let _spike_draw_timer = if cli.spike_draw {
         Some(spike_draw::attach(&window))
     } else {
-        wire_interactive_board(&window, state, pointer, keymap, pieces);
         None
     };
     let _spike_engine_guard = if let Some(ref engine_cli) = cli.spike_engine {
@@ -455,46 +621,51 @@ mod tests {
     }
 
     #[test]
-    fn slint_key_translation_maps_arrows_specials_and_chars() {
+    fn slint_key_translation_maps_arrows_specials_chars_and_ctrl_codes() {
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::LeftArrow)),
+            slint_text_to_key(&SharedString::from(SlintKey::LeftArrow), false),
             Some(Key::Left)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::RightArrow)),
+            slint_text_to_key(&SharedString::from(SlintKey::RightArrow), false),
             Some(Key::Right)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::UpArrow)),
+            slint_text_to_key(&SharedString::from(SlintKey::UpArrow), false),
             Some(Key::Up)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::DownArrow)),
+            slint_text_to_key(&SharedString::from(SlintKey::DownArrow), false),
             Some(Key::Down)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::Home)),
+            slint_text_to_key(&SharedString::from(SlintKey::Home), false),
             Some(Key::Home)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::End)),
+            slint_text_to_key(&SharedString::from(SlintKey::End), false),
             Some(Key::End)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::Backspace)),
+            slint_text_to_key(&SharedString::from(SlintKey::Backspace), true),
             Some(Key::Backspace)
         );
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::Escape)),
+            slint_text_to_key(&SharedString::from(SlintKey::Escape), false),
             Some(Key::Escape)
         );
-        assert_eq!(slint_text_to_key(" "), Some(Key::Space));
+        assert_eq!(slint_text_to_key(" ", false), Some(Key::Space));
         assert_eq!(
-            slint_text_to_key(&SharedString::from(SlintKey::F2)),
+            slint_text_to_key(&SharedString::from(SlintKey::F2), false),
             Some(Key::F(2))
         );
-        assert_eq!(slint_text_to_key("F"), Some(Key::char('f')));
-        assert_eq!(slint_text_to_key("r"), Some(Key::char('r')));
-        assert_eq!(slint_text_to_key(""), None);
+        assert_eq!(slint_text_to_key("F", false), Some(Key::char('f')));
+        assert_eq!(slint_text_to_key("r", true), Some(Key::char('r')));
+        // ASCII control codes emitted for Ctrl+R (\x12), Ctrl+L (\x0c), Ctrl+N (\x0e) on some X11 setups.
+        assert_eq!(slint_text_to_key("\u{0012}", true), Some(Key::char('r')));
+        assert_eq!(slint_text_to_key("\u{000c}", true), Some(Key::char('l')));
+        assert_eq!(slint_text_to_key("\u{000e}", true), Some(Key::char('n')));
+        assert_eq!(slint_text_to_key("\u{0012}", false), None);
+        assert_eq!(slint_text_to_key("", false), None);
     }
 }
