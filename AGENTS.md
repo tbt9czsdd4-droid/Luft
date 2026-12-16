@@ -26,7 +26,7 @@ One milestone at a time, one task per session, one commit per task.
    - `cargo clippy --all-targets -- -D warnings`
    - `cargo test --workspace`
    For UI tasks, also write down the concrete manual check (what to click or press, and what must happen) and run it (or inspect via Slint's debug MCP server if enabled).
-5. **Close:** Tick `- [x]` in `ROADMAP.md`, rewrite `HANDOFF.md` (never append; keep under 500 words via `wc -w HANDOFF.md`), and commit as `M<n>.<k>: <summary>`.
+5. **Close:** Tick `- [x]` in `ROADMAP.md`, rewrite `HANDOFF.md` (never append; keep under 500 words via `wc -w HANDOFF.md`), commit as `M<n>.<k>: <summary>`, and end your final reply with a copy-pasteable one-line prompt the user can give a fresh session to start the next task.
 
 ## Milestone gate
 
