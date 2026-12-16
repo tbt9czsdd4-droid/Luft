@@ -27,7 +27,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 ## M1: Board, game tree, navigation
 
 - [x] **M1.1** Implement position state and game tree in `crates/core`: Chess960-ready move model, stable `NodeId` arena, adding moves, creating/promoting/deleting variations, node comments, NAGs, and drawing slots, with thorough unit tests.
-- [ ] **M1.2** Define the unified `Action` enum, `AppState::apply` returning `Effect`s, and default navigation/board keymap in `crates/app`, with headless unit tests covering tree edits and navigation without a window.
+- [x] **M1.2** Define the unified `Action` enum, `AppState::apply` returning `Effect`s, and default navigation/board keymap in `crates/app`, with headless unit tests covering tree edits and navigation without a window.
 - [ ] **M1.3** Build interactive Slint board: click-click and drag-drop moves with drag ghost, legal-move dots, promotion picker, last-move and check highlights, board flip (`F`), and rank/file coordinates.
 - [ ] **M1.4** Add move list panel with nested variations and click-to-jump navigation, wired to `AppState` and all navigation/variation shortcuts (`Left`, `Right`, `Up`, `Down`, `Home`, `End`, `Backspace`, `Ctrl+R`, `Ctrl+Up`, `Ctrl+L`, `Ctrl+Backspace`).
 - [ ] **M1.5** Add top-level `MenuBar` dispatching existing `Action`s (File: New Game; View: Flip; Navigate/Variations) so menus and keyboard shortcuts share one code path.
