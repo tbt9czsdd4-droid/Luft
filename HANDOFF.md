@@ -1,29 +1,26 @@
-# Handoff: 2026-12-16, after M2.5 (M2 Complete — Gate Review)
+# Handoff: 2026-12-16, after M3.1
 
 ## State
-- Milestone: **M2 Import and export (5/5 tasks done — at Milestone Gate)**
-- Last task commit: `M2.5` Smart Paste (`Ctrl+V` / `Edit -> Smart Paste`) via `arboard` auto-detecting FEN (Standard/Chess960), single-/multi-game PGN, or Lichess/Chess.com/generic URLs (displaying the M8 link-import notice)
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 73/73 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: **M3 Engine core (1/6 tasks done)**
+- Last task commit: `M3.1` Minimal TOML config loader/saver (`serde`, `toml`, `directories`) with safe default fallback + warning banner on broken config, `.bak` backup on later save, and `EngineProfile` structs
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 78/78 offline tests green, 1 `#[ignore]` live engine test)
 
-## Done in M2.5
-- Added `crates/app/src/paste.rs` (`parse_smart_paste`, `ParsedPaste`, `PasteUrlKind`, `PasteError`) auto-detecting `http(s)://` and scheme-less `lichess.org/...` / `chess.com/...` URLs (emitting helpful `"URL import arrives in M8"` info notes without disturbing the current game), 4-/6-field Standard & Chess960 FENs (returning specific `FenError`s on malformed FENs), and single-/multi-game PGNs (even when headers contain URLs).
-- Extended `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs` with `get_text` (mapping `arboard::Error::ContentNotAvailable` to an empty-clipboard notice) and enabled `arboard`'s `wayland-data-control` feature (`wl-clipboard-rs`) in `crates/app/Cargo.toml` so native Wayland clipboards (KDE/wlroots) work alongside X11 fallback; added `Action::{SmartPaste, ApplySmartPaste}`, `Effect::ReadClipboardForSmartPaste`, `Ctrl+V` (`ShortcutScope::NoTextInput`), and `Edit -> Smart Paste` in `crates/app/ui/main.slint`.
-- Added unit and headless Slint `MainWindow` tests verifying `Ctrl+V` fires once, FEN/multi-game PGN/URL/empty-clipboard handling, and lossless `SmartPaste` -> `CopyPgn` round-trip of `tests/fixtures/lichess_game.pgn` and `tests/fixtures/chesscom_game.pgn`.
-
-## M2 Milestone Gate Summary
-- All 5 M2 tasks (`M2.1`–`M2.5`) are complete and verified against the M2 `Done when:` criterion: real Lichess (`lichess_game.pgn`, `lichess_study.pgn`) and Chess.com (`chesscom_game.pgn`) exports round-trip losslessly across parsing, serialization, file save/reload, and Smart Paste/Copy PGN without losing moves, variations, comments, NAGs, drawings, or `[%clk]`/`[%eval]` tags.
+## Done in M3.1
+- Confirmed persisted TOML config design with the user: OS config dir (`directories::ProjectDirs::from("", "", "luft")/config.toml`) + `LUFT_CONFIG` env override; native TOML values in `[engines.uci_options]` (`bool`/`i64`/`String`); broken config files left untouched at startup with a warning, and backed up to `config.toml.bak` before any later save.
+- Added `serde` (`derive`), `toml` (`1`), and `directories` (`6`) to `crates/app/Cargo.toml` and implemented `crates/app/src/config.rs` (`AppConfig`, `EngineProfile`, `EngineKindOverride`, `UciOptionValue`, `ConfigLoadResult`, `ConfigStore`, `resolve_config_path`, `load_config_from_path`, `save_config_to_path`).
+- Wired `ConfigStore::load()` into `UiController` in `crates/app/src/main.rs` so startup warnings from broken or repaired configs surface via the dismissible status banner and `stderr` without crashing.
+- Added offline unit tests in `crates/app/src/config.rs` and `crates/app/src/main.rs` covering path resolution, Stockfish/Lc0 TOML round-trip, partial/future-section hand-edited configs with ID normalization, broken-file non-destructive fallback + `.bak` backup on save, and headless `MainWindow` warning banner display.
 
 ## Next
-- Wait for user review of the **M2 milestone gate** before starting **M3.1** (minimal TOML config loader/saver with `serde`, `toml`, `directories`, engine profiles, and safe default fallback + warning on broken config).
-- Before coding `M3.1`, confirm TOML config schema / file path conventions with the user if any schema choices are non-obvious (`AGENTS.md` Ask-or-decide rule: persisted file formats/schemas).
+- Task: **M3.2** Implement unified `Eval` type in `crates/core` (White POV, `cp`/`mate` + bound, optional WDL permille, optional Q, derived expected score `E`) and engine kind detection (`AlphaBeta` vs `Mcts` from `id name` + override) with unit tests.
+- First step: Add `crates/core/src/eval.rs` (zero UI/thread deps) with `Score` (`Cp(i32)` / `Mate(i32)`), `ScoreBound` (`Exact` / `Lower` / `Upper`), `Wdl` (`win`/`draw`/`loss` permille), `Eval` (White POV normalization helper from side-to-move UCI scores + expected score `E` priority: WDL `(W + D/2)/1000` -> `(Q + 1)/2` -> logistic curve over `cp`, mate -> `1.0`/`0.0`), and `EngineKind` (`AlphaBeta` / `Mcts`) + `detect_engine_kind(id_name, override)` matching `Lc0`/`Leela`/`Ceres` case-insensitively.
 
 ## Open issues and gotchas
-- Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
+- Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3.6/M4/M6.
 - Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed/refined in `M9.1`; re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
 
 ## Waiting on the user
-- M2 milestone gate review (plus optional quick manual test of `Ctrl+O`/`Ctrl+S`, game picker, and `Ctrl+V` Smart Paste with FEN, PGN, and a Lichess/Chess.com URL).
-- Approval to proceed to **M3.1** (and any preferences on the TOML config schema/location).
+- None; no blockers for **M3.2**.
 
 ## How to run
 - `./scripts/check.sh`

@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AppState, BoardPointerController, Effect, FileIoEvent, FileIoRequest, FileIoWorker,
-    Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate,
-    piece_asset_code, project_menu_state, project_move_list, project_promotion_choices,
-    project_squares, promotion_role_from_index,
+    Action, AppState, BoardPointerController, ConfigStore, Effect, FileIoEvent, FileIoRequest,
+    FileIoWorker, Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind,
+    PointerMoveUpdate, piece_asset_code, project_menu_state, project_move_list,
+    project_promotion_choices, project_squares, promotion_role_from_index,
 };
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -243,9 +243,11 @@ impl FileIoSink for FileIoWorker {
     }
 }
 
-/// UI-thread controller owning `AppState`, drag state, `Keymap`, clipboard handle, file I/O worker, and cached move-list lookup.
+/// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
+/// clipboard handle, file I/O worker, and cached move-list lookup.
 struct UiController {
     state: AppState,
+    config: ConfigStore,
     pointer: BoardPointerController,
     keymap: Keymap,
     pieces: PieceAtlas,
@@ -258,6 +260,7 @@ impl UiController {
     fn new(pieces: PieceAtlas) -> Self {
         Self::with_sinks(
             pieces,
+            ConfigStore::load(),
             Box::new(SystemClipboard::new()),
             Box::new(FileIoWorker::new()),
         )
@@ -265,6 +268,7 @@ impl UiController {
 
     fn with_sinks(
         pieces: PieceAtlas,
+        config: ConfigStore,
         clipboard: Box<dyn ClipboardSink>,
         file_io: Box<dyn FileIoSink>,
     ) -> Self {
@@ -272,6 +276,7 @@ impl UiController {
         let move_list = project_move_list(&state);
         Self {
             state,
+            config,
             pointer: BoardPointerController::new(),
             keymap: Keymap::default(),
             pieces,
@@ -287,6 +292,10 @@ impl UiController {
         self.sync_menu(window);
         self.sync_game_picker(window);
         self.sync_window_title(window);
+        if let Some(warning) = self.config.startup_warning() {
+            eprintln!("luft: {warning}");
+            Self::set_status_banner(window, warning, true);
+        }
     }
 
     fn sync_window_title(&self, window: &MainWindow) {
@@ -1069,6 +1078,7 @@ mod tests {
         let file_events = Rc::new(RefCell::new(Vec::new()));
         let controller = Rc::new(RefCell::new(UiController::with_sinks(
             pieces,
+            ConfigStore::in_memory(PathBuf::from("test-config.toml")),
             Box::new(RecordingClipboard {
                 writes: Rc::clone(&copied),
                 next_read: Rc::clone(&clipboard_content),
@@ -1480,5 +1490,35 @@ mod tests {
                 .as_str()
                 .contains("Clipboard is empty")
         );
+
+        // Broken config file on startup falls back to defaults and surfaces a dismissible warning banner.
+        let broken_path = std::env::temp_dir().join(format!(
+            "luft_m31_headless_broken_{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&broken_path, "version = \"not-a-number\"\n").expect("write broken config");
+        let broken_cfg = ConfigStore::load_from_path(broken_path.clone());
+        let mut broken_ctrl = UiController::with_sinks(
+            load_piece_images(&dir).expect("cburnett SVGs must load"),
+            broken_cfg,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        );
+        broken_ctrl.sync_all(&window);
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Invalid config")
+        );
+        let _ = std::fs::remove_file(&broken_path);
     }
 }

@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod board;
+pub mod config;
 pub mod file_io;
 pub mod keymap;
 pub mod menu;
@@ -18,6 +19,11 @@ pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
     SquareView, grid_to_square, normalized_to_square, piece_asset_code, project_promotion_choices,
     project_squares, promotion_role_from_index, square_to_grid,
+};
+pub use config::{
+    AppConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore,
+    EngineKindOverride, EngineProfile, UciOptionValue, backup_path_for, load_config,
+    load_config_from_path, resolve_config_path, save_config_to_path,
 };
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, read_and_parse_pgn_file, write_pgn_file,

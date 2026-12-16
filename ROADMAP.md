@@ -50,7 +50,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ## M3: Engine core
 
-- [ ] **M3.1** Add minimal TOML config loader/saver (`serde`, `toml`, `directories`) with safe default fallback + warning on broken config, including engine profile structs (path, args, kind override, UCI options, node limit).
+- [x] **M3.1** Add minimal TOML config loader/saver (`serde`, `toml`, `directories`) with safe default fallback + warning on broken config, including engine profile structs (path, args, kind override, UCI options, node limit).
 - [ ] **M3.2** Implement unified `Eval` type in `crates/core` (White POV, `cp`/`mate` + bound, optional WDL permille, optional Q, derived expected score `E`) and engine kind detection (`AlphaBeta` vs `Mcts` from `id name` + override) with unit tests.
 - [ ] **M3.3** Implement UCI `option` and `info` parsers in `crates/engine` for both Stockfish and Lc0 (including lenient `VerboseMoveStats` `info string` parsing for N, P, WL, D, M, Q, U, S, V), tested against recorded transcripts in `tests/fixtures/`.
 - [ ] **M3.4** Build UCI process manager in `crates/engine`: spawn with args (and `--show-hidden` for Lc0), stdout reader thread, `uci`/`isready` handshake, `setoption`, debug-level raw I/O logging, crash detection/restart, and clean quit (`quit`, then kill after 2 s).

@@ -8,10 +8,13 @@ repository.workspace = true
 [dependencies]
 anyhow = "1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+directories = "6"
 luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
 rfd = "0.16"
+serde = { version = "1", features = ["derive"] }
 slint = "1.19"
+toml = "1"
 
 [build-dependencies]
 slint-build = "1.19"
