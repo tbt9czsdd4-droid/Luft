@@ -41,7 +41,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M2.1** Add FEN parsing with clear, specific error messages, FEN serialization, and `CopyFen` (`Ctrl+C` when no text field is focused) with unit tests.
 - [x] **M2.2** Implement PGN parsing into the game tree preserving headers, nested variations, comments, NAGs, and `[%...]` commands (`[%clk]`, `[%eval]`, `[%cal]`, `[%csl]`), with fixture tests from real lichess and chess.com exports.
 - [x] **M2.3** Implement PGN serialization and `CopyPgn` (`Ctrl+Shift+C`), verified by round-trip unit tests on single- and multi-game PGN fixtures without losing moves, variations, comments, NAGs, or `[%...]` tags.
-- [ ] **M2.4** Wire file Open (`Ctrl+O`) and Save (`Ctrl+S`) via `rfd` file dialogs, plus an in-memory multi-game PGN store and simple game picker dialog.
+- [x] **M2.4** Wire file Open (`Ctrl+O`) and Save (`Ctrl+S`) via `rfd` file dialogs, plus an in-memory multi-game PGN store and simple game picker dialog.
 - [ ] **M2.5** Implement Smart Paste (`Ctrl+V`) via `arboard`: auto-detect FEN, PGN, or game URL (displaying a helpful "URL import arrives in M8" note for URLs for now).
 
 **Done when:** Lichess and chess.com PGN exports round-trip without losing moves, variations, comments, NAGs, or clock and eval tags.

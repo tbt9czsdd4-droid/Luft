@@ -1,25 +1,26 @@
-# Handoff: 2026-12-16, after M2.3
+# Handoff: 2026-12-16, after M2.4
 
 ## State
-- Milestone: **M2 Import and export (3/5 tasks done)**
-- Last task commit: `M2.3` PGN serialization (`serialize_pgn`, `serialize_pgn_games`, `GameTree::to_pgn`), lossless round-trip fixture tests, and `CopyPgn` (`Ctrl+Shift+C` / `Edit -> Copy PGN`)
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 63/63 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: **M2 Import and export (4/5 tasks done)**
+- Last task commit: `M2.4` File Open (`Ctrl+O`), Save (`Ctrl+S`), Save As, non-blocking `rfd` + disk I/O worker, in-memory multi-game `PgnStore`, and Slint game picker dialog
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 68/68 offline tests green, 1 `#[ignore]` live engine test)
 
-## Done in M2.3
-- Implemented `serialize_pgn` and `serialize_pgn_games` in `crates/core/src/pgn.rs` (plus `GameTree::to_pgn` in `crates/core/src/tree.rs`), preserving headers (with `\"`/`\\` escaping), automatic `[Variant "Chess960"]` / `[SetUp "1"]` / `[FEN "..."]` headers for custom programmatic trees, exact move-number rules (`N.` / `N...` after comments, variations, or Black-to-move starts), nested variations, pre-/post-comments (with `}` sanitization), NAGs (`$N`), `[%eval]`, `[%clk]`, contiguous-run `[%csl]`/`[%cal]` preserving exact drawing order, `extra_commands`, 80-column inter-token wrapping, and game outcomes.
-- Verified exact `GameTree` equality and serialization idempotence across single- and multi-game round-trip tests on `tests/fixtures/lichess_game.pgn`, `tests/fixtures/lichess_study.pgn`, and `tests/fixtures/chesscom_game.pgn` (`crates/core/tests/pgn_fixtures.rs`), plus programmatic/Chess960/escaping unit tests.
-- Wired `Action::CopyPgn`, `KeyChord::primary_shift(Key::char('c'))` (`Ctrl+Shift+C`, `ShortcutScope::Global`), `MenuCommand::CopyPgn` (`Edit -> Copy PGN`), and `MenuBar` item in `crates/app`, with headless Slint verification that `Ctrl+Shift+C` copies PGN once without double-firing.
+## Done in M2.4
+- Added `rfd` (0.16.1, default `xdg-portal`) to `crates/app/Cargo.toml` and built `crates/app/src/file_io.rs` (`FileIoWorker`, `FileIoRequest`, `FileIoEvent`, `read_and_parse_pgn_file`, `write_pgn_file` with sibling temp-file atomic rename) running native dialogs and disk I/O on a lazily spawned worker thread drained via a 60 ms Slint `Timer` (deduplicating concurrent open/save dialogs).
+- Built `crates/app/src/pgn_store.rs` (`PgnStore` + `GameSummary`) and embedded it into `AppState` with monotonic `edit_revision` dirty tracking, plus `Action::{OpenPgn, SavePgn, SavePgnAs, PgnFileLoaded, PgnFileSaved, FileIoFailed, OpenGamePicker, CloseGamePicker, SelectGame}`, `Ctrl+O`/`Ctrl+S` keymap bindings, and `File` menu commands (`Open PGN...`, `Save PGN`, `Save PGN As...`, `Choose Game...`).
+- Added Slint UI in `crates/app/ui/main.slint` and `crates/app/src/main.rs`: dynamic window title with filename/game index/`*`, clickable multi-game badge (`Game 1/2`), dismissible status/error banner, and a modal `Choose Game` dialog (auto-opened on multi-game load; `Esc` closes it while `MenuBar` and board shortcuts stay gated).
+- Verified with unit tests for `PgnStore`, `AppState`, temp-file disk round-trip + worker thread, and headless `MainWindow` tests covering `Ctrl+O`/`Ctrl+S` single-fire, multi-game study load, modal gating, switching games, editing, and saving all games back without loss.
 
 ## Next
-- Task: **M2.4** Wire file Open (`Ctrl+O`) and Save (`Ctrl+S`) via `rfd` file dialogs, plus an in-memory multi-game PGN store and simple game picker dialog.
-- First step: Add `rfd` to `crates/app/Cargo.toml` (already confirmed in `ROADMAP.md`; log in `AGENTS.md` decisions log), design the in-memory multi-game PGN store (`games: Vec<GameTree>`, `active_game_index`, `current_file_path`), run `rfd` dialogs / disk I/O off the UI thread (respecting `AGENTS.md` non-blocking concurrency rule) via worker thread + channel drained on a timer, add `OpenPgn` (`Ctrl+O`), `SavePgn` (`Ctrl+S`), and a simple Slint game picker dialog when a loaded file has multiple games.
+- Task: **M2.5** Implement Smart Paste (`Ctrl+V`) via `arboard`: auto-detect FEN, PGN, or game URL (displaying a helpful "URL import arrives in M8" note for URLs for now). Note: M2.5 is the final task of M2—run the M2 `Done when:` milestone gate checks and stop for user review afterwards.
+- First step: Add `get_text` to `ClipboardSink` / `SystemClipboard` in `crates/app/src/main.rs`, add a pure classifier/parser helper (e.g. `crates/app/src/paste.rs` or in `crates/core`) that inspects clipboard text for Lichess/Chess.com/HTTP URLs, FEN (4- or 6-field), or single-/multi-game PGN (with clear error feedback if unrecognized), and wire `Action::SmartPaste` on `Ctrl+V` (`NoTextInput`) and `Edit -> Paste`.
 
 ## Open issues and gotchas
 - Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
-- Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed/refined with the user in `M9.1`; also re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
+- Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed with the user in `M9.1`; re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
 
 ## Waiting on the user
-- Optional quick manual check of `Ctrl+Shift+C` and `Edit -> Copy PGN` in `cargo run -p luft` (play a few moves + a variation, press `Ctrl+Shift+C` or click `Edit -> Copy PGN`, and paste into an editor/terminal to confirm the PGN matches). No blockers for **M2.4**.
+- Visual/manual check of M2.4 file dialogs & game picker (`cargo run -p luft`, open `tests/fixtures/lichess_study.pgn` with `Ctrl+O`, pick chapters, play a move, save a copy via `File -> Save PGN As...` or `Ctrl+S`). No blockers for **M2.5**.
 
 ## How to run
 - `./scripts/check.sh`

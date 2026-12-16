@@ -1,0 +1,411 @@
+//! In-memory multi-game PGN store and game-picker summary projection.
+//!
+//! Keeps all games loaded from a single- or multi-game PGN file in memory so
+//! editing one game and saving (`Ctrl+S`) preserves every other game in the
+//! collection without loss.
+
+use std::path::{Path, PathBuf};
+
+use luft_core::{GameTree, serialize_pgn_games};
+
+/// Display metadata for one game inside [`PgnStore`], projected for the game picker dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameSummary {
+    /// 0-based index into [`PgnStore::games`].
+    pub index: usize,
+    /// 1-based display number (e.g. `"1"`).
+    pub number_label: String,
+    /// Primary label (e.g. `"Carlsen vs Nakamura"`, study chapter `Event`, or `"Game 1"`).
+    pub title: String,
+    /// Secondary metadata (event/opening, date, and move count joined with `" · "`).
+    pub subtitle: String,
+    /// Game result marker (`"1-0"`, `"0-1"`, `"1/2-1/2"`, or `"*"`).
+    pub result: String,
+    /// Number of half-moves (plies) along the game's main line.
+    pub main_line_plies: usize,
+    /// True if this game is currently selected in the store.
+    pub is_active: bool,
+}
+
+/// Non-empty in-memory collection of PGN games with an active game cursor and optional file path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgnStore {
+    games: Vec<GameTree>,
+    active_index: usize,
+    file_path: Option<PathBuf>,
+}
+
+impl Default for PgnStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PgnStore {
+    /// Create a fresh store containing a single empty standard chess game.
+    pub fn new() -> Self {
+        Self::from_tree(GameTree::new())
+    }
+
+    /// Create a single-game store from an existing [`GameTree`].
+    pub fn from_tree(tree: GameTree) -> Self {
+        Self {
+            games: vec![tree],
+            active_index: 0,
+            file_path: None,
+        }
+    }
+
+    /// Create a store from a non-empty list of games and optional source file path.
+    ///
+    /// Returns `None` if `games` is empty.
+    pub fn from_games(games: Vec<GameTree>, file_path: Option<PathBuf>) -> Option<Self> {
+        if games.is_empty() {
+            return None;
+        }
+        Some(Self {
+            games,
+            active_index: 0,
+            file_path,
+        })
+    }
+
+    /// All games currently held in memory.
+    pub fn games(&self) -> &[GameTree] {
+        &self.games
+    }
+
+    /// Number of games in the store (always at least `1`).
+    pub const fn len(&self) -> usize {
+        self.games.len()
+    }
+
+    /// Always `false` since [`PgnStore`] always holds at least one game.
+    pub const fn is_empty(&self) -> bool {
+        self.games.is_empty()
+    }
+
+    /// True if the store holds more than one game.
+    pub const fn is_multi_game(&self) -> bool {
+        self.games.len() > 1
+    }
+
+    /// 0-based index of the currently active game.
+    pub const fn active_index(&self) -> usize {
+        self.active_index
+    }
+
+    /// Borrow the currently active [`GameTree`].
+    pub fn active_game(&self) -> &GameTree {
+        // INVARIANT: `PgnStore` always contains at least one game and `active_index < games.len()`.
+        #[allow(clippy::expect_used)]
+        self.games
+            .get(self.active_index)
+            .expect("PgnStore::active_index must always point to a valid game")
+    }
+
+    /// Mutably borrow the currently active [`GameTree`].
+    pub fn active_game_mut(&mut self) -> &mut GameTree {
+        // INVARIANT: `PgnStore` always contains at least one game and `active_index < games.len()`.
+        #[allow(clippy::expect_used)]
+        self.games
+            .get_mut(self.active_index)
+            .expect("PgnStore::active_index must always point to a valid game")
+    }
+
+    /// Associated PGN file path on disk, if opened from or saved to a file.
+    pub fn file_path(&self) -> Option<&Path> {
+        self.file_path.as_deref()
+    }
+
+    /// Update the associated PGN file path on disk.
+    pub fn set_file_path(&mut self, path: Option<PathBuf>) {
+        self.file_path = path;
+    }
+
+    /// Switch the active game to `index` (0-based), returning the newly active tree if valid.
+    pub fn select_game(&mut self, index: usize) -> Option<&GameTree> {
+        if index < self.games.len() {
+            self.active_index = index;
+            Some(self.active_game())
+        } else {
+            None
+        }
+    }
+
+    /// Serialize every game in the store to a single PGN string.
+    pub fn serialize_all(&self) -> String {
+        serialize_pgn_games(&self.games)
+    }
+
+    /// Project presentational summaries for all games in the store.
+    pub fn summaries(&self) -> Vec<GameSummary> {
+        self.games
+            .iter()
+            .enumerate()
+            .map(|(index, tree)| summarize_game(index, tree, index == self.active_index))
+            .collect()
+    }
+
+    /// Compact badge label for multi-game collections (e.g. `"Game 1/3"`), or empty for single games.
+    pub fn game_badge_label(&self) -> String {
+        if self.is_multi_game() {
+            format!("Game {}/{}", self.active_index + 1, self.games.len())
+        } else {
+            String::new()
+        }
+    }
+
+    /// Build a descriptive default filename for the Save As dialog.
+    pub fn suggested_filename(&self) -> String {
+        if let Some(name) = self
+            .file_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            return name.to_string();
+        }
+
+        let active = self.active_game();
+        let white = clean_header(active, "White");
+        let black = clean_header(active, "Black");
+        let stem = match (white, black) {
+            (Some(w), Some(b)) => format!("{w}_vs_{b}"),
+            _ => clean_header(active, "Event")
+                .map(str::to_string)
+                .unwrap_or_else(|| "game".to_string()),
+        };
+
+        let sanitized = sanitize_filename_stem(&stem);
+        if sanitized.is_empty() {
+            "game.pgn".to_string()
+        } else {
+            format!("{sanitized}.pgn")
+        }
+    }
+
+    /// Format the main window title reflecting file name, multi-game position, and dirty state.
+    pub fn window_title(&self, dirty: bool) -> String {
+        let mut parts = Vec::new();
+        if let Some(name) = self
+            .file_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(name.to_string());
+        }
+        if self.is_multi_game() {
+            parts.push(format!(
+                "[Game {}/{}]",
+                self.active_index + 1,
+                self.games.len()
+            ));
+        }
+
+        let dirty_suffix = if dirty { "*" } else { "" };
+        if parts.is_empty() {
+            if dirty {
+                "Luft — Untitled*".to_string()
+            } else {
+                "Luft".to_string()
+            }
+        } else {
+            format!("Luft — {}{dirty_suffix}", parts.join(" "))
+        }
+    }
+}
+
+fn clean_header<'a>(tree: &'a GameTree, key: &str) -> Option<&'a str> {
+    let val = tree.header(key)?.trim();
+    if val.is_empty() || val == "?" || val == "????.??.??" {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+fn summarize_game(index: usize, tree: &GameTree, is_active: bool) -> GameSummary {
+    let white = clean_header(tree, "White");
+    let black = clean_header(tree, "Black");
+    let event = clean_header(tree, "Event");
+    let opening = clean_header(tree, "Opening");
+    let date = clean_header(tree, "Date").or_else(|| clean_header(tree, "UTCDate"));
+
+    let (title, used_event_as_title) = if white.is_some() || black.is_some() {
+        (
+            format!("{} vs {}", white.unwrap_or("?"), black.unwrap_or("?")),
+            false,
+        )
+    } else if let Some(ev) = event {
+        (ev.to_string(), true)
+    } else {
+        (format!("Game {}", index + 1), false)
+    };
+
+    let main_line_plies = tree.main_line().len().saturating_sub(1);
+    let moves_label = if main_line_plies == 0 {
+        "Empty".to_string()
+    } else {
+        let full_moves = main_line_plies.div_ceil(2);
+        if full_moves == 1 {
+            "1 move".to_string()
+        } else {
+            format!("{full_moves} moves")
+        }
+    };
+
+    let mut meta = Vec::with_capacity(3);
+    if !used_event_as_title {
+        if let Some(ev) = event {
+            meta.push(ev.to_string());
+        }
+    } else if let Some(op) = opening
+        && op != title
+    {
+        meta.push(op.to_string());
+    }
+    if let Some(d) = date {
+        meta.push(d.to_string());
+    }
+    meta.push(moves_label);
+
+    let result = clean_header(tree, "Result")
+        .map(str::to_string)
+        .or_else(|| tree.result().map(|outcome| outcome.to_string()))
+        .unwrap_or_else(|| "*".to_string());
+
+    GameSummary {
+        index,
+        number_label: (index + 1).to_string(),
+        title,
+        subtitle: meta.join(" · "),
+        result,
+        main_line_plies,
+        is_active,
+    }
+}
+
+fn sanitize_filename_stem(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_underscore = false;
+
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            out.push(ch);
+            prev_underscore = false;
+        } else if !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use luft_core::parse_pgn_games;
+
+    use super::*;
+
+    #[test]
+    fn multi_game_store_preserves_siblings_on_edit_and_serialization() {
+        let pgn = "\
+[Event \"Round 1\"]
+[White \"Alice\"]
+[Black \"Bob\"]
+[Date \"2026.12.15\"]
+[Result \"1-0\"]
+
+1. e4 e5 1-0
+
+[Event \"Opening Repertoire: Najdorf\"]
+[Opening \"Sicilian Defense: Najdorf\"]
+[UTCDate \"2026.12.14\"]
+[Result \"*\"]
+
+1. e4 c5 2. Nf3 d6 *
+";
+        let games = parse_pgn_games(pgn).expect("valid two-game PGN");
+        let mut store = PgnStore::from_games(games, Some(PathBuf::from("/tmp/repertoire.pgn")))
+            .expect("non-empty games");
+
+        assert_eq!(store.len(), 2);
+        assert!(store.is_multi_game());
+        assert_eq!(store.active_index(), 0);
+        assert_eq!(store.game_badge_label(), "Game 1/2");
+        assert_eq!(
+            store.window_title(false),
+            "Luft — repertoire.pgn [Game 1/2]"
+        );
+        assert_eq!(
+            store.window_title(true),
+            "Luft — repertoire.pgn [Game 1/2]*"
+        );
+        assert_eq!(store.suggested_filename(), "repertoire.pgn");
+
+        let summaries = store.summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].title, "Alice vs Bob");
+        assert_eq!(summaries[0].subtitle, "Round 1 · 2026.12.15 · 1 move");
+        assert_eq!(summaries[0].result, "1-0");
+        assert!(summaries[0].is_active);
+
+        assert_eq!(summaries[1].title, "Opening Repertoire: Najdorf");
+        assert_eq!(
+            summaries[1].subtitle,
+            "Sicilian Defense: Najdorf · 2026.12.14 · 2 moves"
+        );
+        assert_eq!(summaries[1].result, "*");
+        assert!(!summaries[1].is_active);
+
+        // Select game 2, append a move, and verify both games serialize back cleanly.
+        assert!(store.select_game(1).is_some());
+        assert_eq!(store.active_index(), 1);
+        assert_eq!(store.game_badge_label(), "Game 2/2");
+        let end = store
+            .active_game()
+            .end_of_line(store.active_game().root())
+            .expect("end of line");
+        store
+            .active_game_mut()
+            .add_san_move(end, "d4")
+            .expect("3. d4 is legal");
+
+        let reparsed = parse_pgn_games(&store.serialize_all()).expect("round-trip multi-game");
+        assert_eq!(reparsed.len(), 2);
+        assert_eq!(reparsed[0].header("White"), Some("Alice"));
+        assert_eq!(reparsed[1].main_line().len(), 6); // root + 5 plies
+
+        // Out-of-bounds selection is rejected safely.
+        assert!(store.select_game(2).is_none());
+        assert_eq!(store.active_index(), 1);
+    }
+
+    #[test]
+    fn empty_game_list_is_rejected_and_suggested_filename_sanitizes_headers() {
+        assert!(PgnStore::from_games(Vec::new(), None).is_none());
+
+        let mut tree = GameTree::new();
+        tree.set_header("White", "Carlsen, Magnus");
+        tree.set_header("Black", "Nakamura / Hikaru");
+        let store = PgnStore::from_tree(tree);
+        assert_eq!(
+            store.suggested_filename(),
+            "Carlsen_Magnus_vs_Nakamura_Hikaru.pgn"
+        );
+        assert_eq!(store.game_badge_label(), "");
+        assert_eq!(store.window_title(false), "Luft");
+        assert_eq!(store.window_title(true), "Luft — Untitled*");
+    }
+}

@@ -5,9 +5,11 @@
 
 pub mod action;
 pub mod board;
+pub mod file_io;
 pub mod keymap;
 pub mod menu;
 pub mod movelist;
+pub mod pgn_store;
 pub mod state;
 
 pub use action::Action;
@@ -16,10 +18,14 @@ pub use board::{
     SquareView, grid_to_square, normalized_to_square, piece_asset_code, project_promotion_choices,
     project_squares, promotion_role_from_index, square_to_grid,
 };
+pub use file_io::{
+    FileIoEvent, FileIoRequest, FileIoWorker, read_and_parse_pgn_file, write_pgn_file,
+};
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
 pub use menu::{MenuCommand, MenuState, project_menu_state};
 pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,
 };
+pub use pgn_store::{GameSummary, PgnStore};
 pub use state::{AppState, Effect, PendingPromotion};

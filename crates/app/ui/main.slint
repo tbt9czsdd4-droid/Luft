@@ -50,6 +50,15 @@ export struct MoveListRow {
     tokens: [MoveToken],
 }
 
+export struct GamePickerItem {
+    index: int,
+    number-label: string,
+    title: string,
+    subtitle: string,
+    result: string,
+    is-active: bool,
+}
+
 component NavButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -82,7 +91,8 @@ component NavButton inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Luft";
+    in property <string> window-title: "Luft";
+    title: root.window-title;
     preferred-width: 1020px;
     preferred-height: 700px;
     min-width: 640px;
@@ -116,6 +126,7 @@ export component MainWindow inherits Window {
     in property <bool> move-can-go-forward: false;
 
     // Menu bar state projected from Rust `MenuState`.
+    in property <bool> menu-has-multiple-games: false;
     in-out property <bool> menu-board-flipped: false;
     in property <bool> menu-can-go-back: false;
     in property <bool> menu-can-go-forward: false;
@@ -123,6 +134,16 @@ export component MainWindow inherits Window {
     in property <bool> menu-can-next-variation: false;
     in property <bool> menu-is-in-variation: false;
     in property <bool> menu-can-delete-from-here: false;
+
+    // Multi-game PGN store & game picker dialog state.
+    in property <string> game-badge-label: "";
+    in property <bool> game-picker-open: false;
+    in property <string> game-picker-subtitle: "";
+    in property <[GamePickerItem]> game-picker-items;
+
+    // Non-fatal status / error banner in the move panel.
+    in property <string> status-banner-text: "";
+    in property <bool> status-banner-is-error: false;
 
     // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
     in property <bool> spike-draw-enabled: false;
@@ -150,6 +171,10 @@ export component MainWindow inherits Window {
     callback nav-last();
     callback nav-flip();
     callback menu-action(string);
+    callback game-picker-requested();
+    callback game-picker-selected(int);
+    callback game-picker-closed();
+    callback status-banner-dismissed();
     callback key-pressed-event(string, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
@@ -192,10 +217,51 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "New Game";
+                enabled: !root.game-picker-open;
                 shortcut: @keys(Control + N);
                 activated => {
                     key-handler.focus();
                     root.menu-action("new-game");
+                }
+            }
+
+            MenuItem {
+                title: "Open PGN...";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(Control + O);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("open-pgn");
+                }
+            }
+
+            MenuItem {
+                title: "Save PGN";
+                enabled: !root.game-picker-open;
+                shortcut: @keys(Control + S);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("save-pgn");
+                }
+            }
+
+            MenuItem {
+                title: "Save PGN As...";
+                enabled: !root.game-picker-open;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("save-pgn-as");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Choose Game...";
+                enabled: !root.game-picker-open && root.menu-has-multiple-games;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("choose-game");
                 }
             }
         }
@@ -205,6 +271,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Copy FEN";
+                enabled: !root.game-picker-open;
                 shortcut: @keys(Control + C);
                 activated => {
                     key-handler.focus();
@@ -214,6 +281,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Copy PGN";
+                enabled: !root.game-picker-open;
                 shortcut: @keys(Control + Shift + C);
                 activated => {
                     key-handler.focus();
@@ -227,6 +295,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Flip Board";
+                enabled: !root.game-picker-open;
                 checkable: true;
                 checked <=> root.menu-board-flipped;
                 shortcut: @keys(F);
@@ -242,7 +311,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "First Move";
-                enabled: root.menu-can-go-back;
+                enabled: !root.game-picker-open && root.menu-can-go-back;
                 shortcut: @keys(Home);
                 activated => {
                     key-handler.focus();
@@ -252,7 +321,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Previous Move";
-                enabled: root.menu-can-go-back;
+                enabled: !root.game-picker-open && root.menu-can-go-back;
                 shortcut: @keys(LeftArrow);
                 activated => {
                     key-handler.focus();
@@ -262,7 +331,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Next Move";
-                enabled: root.menu-can-go-forward;
+                enabled: !root.game-picker-open && root.menu-can-go-forward;
                 shortcut: @keys(RightArrow);
                 activated => {
                     key-handler.focus();
@@ -272,7 +341,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Last Move";
-                enabled: root.menu-can-go-forward;
+                enabled: !root.game-picker-open && root.menu-can-go-forward;
                 shortcut: @keys(End);
                 activated => {
                     key-handler.focus();
@@ -284,7 +353,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Previous Variation";
-                enabled: root.menu-can-prev-variation;
+                enabled: !root.game-picker-open && root.menu-can-prev-variation;
                 shortcut: @keys(UpArrow);
                 activated => {
                     key-handler.focus();
@@ -294,7 +363,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Next Variation";
-                enabled: root.menu-can-next-variation;
+                enabled: !root.game-picker-open && root.menu-can-next-variation;
                 shortcut: @keys(DownArrow);
                 activated => {
                     key-handler.focus();
@@ -306,7 +375,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Variation Branch Point";
-                enabled: root.menu-is-in-variation;
+                enabled: !root.game-picker-open && root.menu-is-in-variation;
                 shortcut: @keys(Backspace);
                 activated => {
                     key-handler.focus();
@@ -316,7 +385,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Return to Main Line";
-                enabled: root.menu-is-in-variation;
+                enabled: !root.game-picker-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + R);
                 activated => {
                     key-handler.focus();
@@ -330,7 +399,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Promote Variation";
-                enabled: root.menu-is-in-variation;
+                enabled: !root.game-picker-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + UpArrow);
                 activated => {
                     key-handler.focus();
@@ -340,7 +409,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Promote to Main Line";
-                enabled: root.menu-is-in-variation;
+                enabled: !root.game-picker-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + L);
                 activated => {
                     key-handler.focus();
@@ -352,7 +421,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Delete From Here";
-                enabled: root.menu-can-delete-from-here;
+                enabled: !root.game-picker-open && root.menu-can-delete-from-here;
                 shortcut: @keys(Control + Backspace);
                 activated => {
                     key-handler.focus();
@@ -633,6 +702,35 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        if root.game-badge-label != "" : Rectangle {
+                            height: 26px;
+                            border-radius: 4px;
+                            background: games-touch.has-hover ? #333b47 : #2b313c;
+                            border-width: 1px;
+                            border-color: #3b4452;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+
+                                Text {
+                                    text: root.game-badge-label;
+                                    color: #93c5fd;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            games-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.game-picker-requested();
+                                }
+                            }
+                        }
+
                         Rectangle {
                             width: 52px;
                             height: 26px;
@@ -667,6 +765,62 @@ export component MainWindow inherits Window {
                         width: parent.width;
                         height: 1px;
                         background: #333944;
+                    }
+                }
+
+                // Dismissible status / error banner.
+                if root.status-banner-text != "" : Rectangle {
+                    min-height: 28px;
+                    background: root.status-banner-is-error ? #3f1d24 : #1e293b;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        spacing: 6px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.status-banner-text;
+                            color: root.status-banner-is-error ? #fecaca : #bfdbfe;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            border-radius: 3px;
+                            background: dismiss-touch.has-hover ? #ffffff18 : transparent;
+
+                            Text {
+                                text: "×";
+                                color: root.status-banner-is-error ? #fca5a5 : #93c5fd;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                width: 100%;
+                                height: 100%;
+                            }
+
+                            dismiss-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.status-banner-dismissed();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: root.status-banner-is-error ? #7f1d1d : #334155;
                     }
                 }
 
@@ -977,6 +1131,205 @@ export component MainWindow inherits Window {
                 font-size: 11px;
                 overflow: elide;
                 text: root.spike-engine-info;
+            }
+        }
+
+        // Multi-game PGN picker dialog overlay.
+        if root.game-picker-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #00000090;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    key-handler.focus();
+                    root.game-picker-closed();
+                }
+            }
+
+            picker-card := Rectangle {
+                width: Math.min(540px, Math.max(300px, parent.width - 48px));
+                height: Math.min(460px, Math.max(240px, parent.height - 64px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: #39414e;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: #000000b0;
+                clip: true;
+
+                // Absorb clicks inside the dialog card so they do not trigger the backdrop.
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 0px;
+
+                    // Dialog header.
+                    Rectangle {
+                        height: 54px;
+                        background: #161920;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Choose Game";
+                                    color: #f8fafc;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.game-picker-subtitle;
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            NavButton {
+                                width: 64px;
+                                label: "Close";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.game-picker-closed();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+                    }
+
+                    // Scrollable list of games.
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+
+                        picker-scroll := ScrollView {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.visible-width;
+                            content-height: Math.max(self.visible-height, root.game-picker-items.length * 54px + 12px);
+
+                            for item in root.game-picker-items : Rectangle {
+                                x: 10px;
+                                y: 6px + item.index * 54px;
+                                width: Math.max(0px, picker-scroll.visible-width - 20px);
+                                height: 48px;
+                                border-radius: 5px;
+                                background: item.is-active ? #1e3a8a : (item-touch.has-hover ? #2d3440 : #242933);
+                                border-width: 1px;
+                                border-color: item.is-active ? #3b82f6 : #323946;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        width: 28px;
+                                        text: item.number-label;
+                                        color: item.is-active ? #bfdbfe : #8b949e;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        Text {
+                                            text: item.title;
+                                            color: item.is-active ? #ffffff : #e2e8f0;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: item.subtitle;
+                                            color: item.is-active ? #bfdbfe : #94a3b8;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 48px;
+                                        text: item.result;
+                                        color: item.is-active ? #ffffff : #cbd5e1;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                item-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.game-picker-selected(item.index);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Footer hint.
+                    Rectangle {
+                        height: 30px;
+                        background: #161920;
+
+                        Rectangle {
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "Click a game to load it · Esc to close";
+                            color: #7c8798;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
         }
     }

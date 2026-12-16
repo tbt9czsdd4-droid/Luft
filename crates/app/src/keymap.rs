@@ -263,6 +263,16 @@ impl Keymap {
                 scope: Global,
             },
             KeyBinding {
+                chord: KeyChord::primary(Key::char('o')),
+                action: OpenPgn,
+                scope: Global,
+            },
+            KeyBinding {
+                chord: KeyChord::primary(Key::char('s')),
+                action: SavePgn,
+                scope: Global,
+            },
+            KeyBinding {
                 chord: KeyChord::primary(Key::char('c')),
                 action: CopyFen,
                 scope: NoTextInput,
@@ -418,6 +428,8 @@ mod tests {
             (KeyChord::primary(Key::char('l')), Action::PromoteToMainLine),
             (KeyChord::primary(Key::Backspace), Action::DeleteFromHere),
             (KeyChord::primary(Key::char('n')), Action::NewGame),
+            (KeyChord::primary(Key::char('o')), Action::OpenPgn),
+            (KeyChord::primary(Key::char('s')), Action::SavePgn),
             (KeyChord::primary(Key::char('c')), Action::CopyFen),
             (KeyChord::primary_shift(Key::char('c')), Action::CopyPgn),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
@@ -492,6 +504,14 @@ mod tests {
         assert_eq!(
             keymap.lookup(KeyChord::primary(Key::char('n')), true),
             Some(&Action::NewGame)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::primary(Key::char('o')), true),
+            Some(&Action::OpenPgn)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::primary(Key::char('s')), true),
+            Some(&Action::SavePgn)
         );
         assert_eq!(
             keymap.lookup(KeyChord::primary_shift(Key::char('c')), true),

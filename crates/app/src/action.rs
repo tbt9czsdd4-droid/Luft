@@ -3,14 +3,34 @@
 //! Every user command (keyboard shortcuts, board clicks/drags, move-list clicks,
 //! and menu items) dispatches an [`Action`] through [`crate::state::AppState::apply`].
 
-use luft_core::{BoardDrawing, CastlingMode, Nag, NodeId, Role, Square};
+use std::path::PathBuf;
+
+use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
 /// A single command handled by [`crate::state::AppState::apply`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    // --- Game lifecycle & clipboard ---
+    // --- Game lifecycle, file I/O, multi-game store & clipboard ---
     /// Start a new empty game from the standard starting position (`Ctrl+N`).
     NewGame,
+    /// Prompt to open a single- or multi-game PGN file from disk (`Ctrl+O`).
+    OpenPgn,
+    /// Save the in-memory PGN store to the current file, or prompt for a path if unsaved (`Ctrl+S`).
+    SavePgn,
+    /// Prompt for a destination path and save the in-memory PGN store there.
+    SavePgnAs,
+    /// Apply a parsed single- or multi-game PGN loaded off the UI thread.
+    PgnFileLoaded { path: PathBuf, games: Vec<GameTree> },
+    /// Record completion of a background PGN save for `revision`.
+    PgnFileSaved { path: PathBuf, revision: u64 },
+    /// Report a non-fatal file dialog or disk I/O failure from the background worker.
+    FileIoFailed(String),
+    /// Open the multi-game picker dialog when the store holds more than one game.
+    OpenGamePicker,
+    /// Close the multi-game picker dialog without switching games.
+    CloseGamePicker,
+    /// Switch the active game to the 0-based `index` in the in-memory PGN store and close the picker.
+    SelectGame(usize),
     /// Start a new game from a custom FEN (Standard or Chess960).
     LoadFen {
         fen: String,

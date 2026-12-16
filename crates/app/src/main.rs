@@ -7,15 +7,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AppState, BoardPointerController, Effect, Key, KeyChord, Keymap, MenuCommand,
-    Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, piece_asset_code, project_menu_state,
-    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
+    Action, AppState, BoardPointerController, Effect, FileIoEvent, FileIoRequest, FileIoWorker,
+    Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate,
+    piece_asset_code, project_menu_state, project_move_list, project_promotion_choices,
+    project_squares, promotion_role_from_index,
 };
 use slint::platform::Key as SlintKey;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 mod spike_draw;
 mod spike_engine;
@@ -25,9 +27,10 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{BoardSquare, MainWindow, MoveListRow, MoveToken, PromotionChoice};
+use ui::{BoardSquare, GamePickerItem, MainWindow, MoveListRow, MoveToken, PromotionChoice};
 
 const DEFAULT_PIECE_SET: &str = "cburnett";
+const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
 
 const PIECE_CODES: [&str; 12] = [
     "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
@@ -209,7 +212,23 @@ impl ClipboardSink for SystemClipboard {
     }
 }
 
-/// UI-thread controller owning `AppState`, drag state, `Keymap`, clipboard handle, and cached move-list lookup.
+/// Non-blocking file I/O driver abstracted for deterministic headless testing.
+trait FileIoSink {
+    fn submit(&mut self, request: FileIoRequest);
+    fn drain_events(&mut self) -> Vec<FileIoEvent>;
+}
+
+impl FileIoSink for FileIoWorker {
+    fn submit(&mut self, request: FileIoRequest) {
+        FileIoWorker::submit(self, request);
+    }
+
+    fn drain_events(&mut self) -> Vec<FileIoEvent> {
+        FileIoWorker::drain_events(self)
+    }
+}
+
+/// UI-thread controller owning `AppState`, drag state, `Keymap`, clipboard handle, file I/O worker, and cached move-list lookup.
 struct UiController {
     state: AppState,
     pointer: BoardPointerController,
@@ -217,14 +236,23 @@ struct UiController {
     pieces: PieceAtlas,
     move_list: MoveListView,
     clipboard: Box<dyn ClipboardSink>,
+    file_io: Box<dyn FileIoSink>,
 }
 
 impl UiController {
     fn new(pieces: PieceAtlas) -> Self {
-        Self::with_clipboard(pieces, Box::new(SystemClipboard::new()))
+        Self::with_sinks(
+            pieces,
+            Box::new(SystemClipboard::new()),
+            Box::new(FileIoWorker::new()),
+        )
     }
 
-    fn with_clipboard(pieces: PieceAtlas, clipboard: Box<dyn ClipboardSink>) -> Self {
+    fn with_sinks(
+        pieces: PieceAtlas,
+        clipboard: Box<dyn ClipboardSink>,
+        file_io: Box<dyn FileIoSink>,
+    ) -> Self {
         let state = AppState::new();
         let move_list = project_move_list(&state);
         Self {
@@ -234,6 +262,7 @@ impl UiController {
             pieces,
             move_list,
             clipboard,
+            file_io,
         }
     }
 
@@ -241,10 +270,54 @@ impl UiController {
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
+        self.sync_game_picker(window);
+        self.sync_window_title(window);
+    }
+
+    fn sync_window_title(&self, window: &MainWindow) {
+        window.set_window_title(SharedString::from(self.state.window_title()));
+        window.set_game_badge_label(SharedString::from(self.state.store().game_badge_label()));
+    }
+
+    fn sync_game_picker(&self, window: &MainWindow) {
+        let store = self.state.store();
+        let open = self.state.game_picker_open();
+        window.set_game_picker_open(open);
+        window.set_game_badge_label(SharedString::from(store.game_badge_label()));
+
+        if !open {
+            return;
+        }
+
+        let subtitle = match store
+            .file_path()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => format!("{name} · {} games", store.len()),
+            None => format!("{} games", store.len()),
+        };
+        window.set_game_picker_subtitle(SharedString::from(subtitle));
+
+        let items: Vec<GamePickerItem> = store
+            .summaries()
+            .into_iter()
+            .map(|summary| GamePickerItem {
+                index: i32::try_from(summary.index).unwrap_or(0),
+                number_label: SharedString::from(summary.number_label),
+                title: SharedString::from(summary.title),
+                subtitle: SharedString::from(summary.subtitle),
+                result: SharedString::from(summary.result),
+                is_active: summary.is_active,
+            })
+            .collect();
+        window.set_game_picker_items(ModelRc::from(Rc::new(VecModel::from(items))));
     }
 
     fn sync_menu(&self, window: &MainWindow) {
         let menu = project_menu_state(&self.state);
+        window.set_menu_has_multiple_games(menu.has_multiple_games);
         window.set_menu_board_flipped(menu.board_flipped);
         window.set_menu_can_go_back(menu.can_go_back);
         window.set_menu_can_go_forward(menu.can_go_forward);
@@ -252,6 +325,34 @@ impl UiController {
         window.set_menu_can_next_variation(menu.can_next_variation);
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
+    }
+
+    fn set_status_banner(window: &MainWindow, message: &str, is_error: bool) {
+        window.set_status_banner_text(SharedString::from(message));
+        window.set_status_banner_is_error(is_error);
+    }
+
+    fn clear_status_banner(window: &MainWindow) {
+        window.set_status_banner_text(SharedString::new());
+        window.set_status_banner_is_error(false);
+    }
+
+    fn poll_file_io(&mut self, window: &MainWindow) {
+        let events = self.file_io.drain_events();
+        for event in events {
+            match event {
+                FileIoEvent::Opened { path, games } => {
+                    self.dispatch(window, Action::PgnFileLoaded { path, games });
+                }
+                FileIoEvent::Saved { path, revision } => {
+                    self.dispatch(window, Action::PgnFileSaved { path, revision });
+                }
+                FileIoEvent::Cancelled => {}
+                FileIoEvent::Failed(msg) => {
+                    self.dispatch(window, Action::FileIoFailed(msg));
+                }
+            }
+        }
     }
 
     fn sync_drag_ghost(&self, window: &MainWindow) {
@@ -315,24 +416,87 @@ impl UiController {
     fn apply_effects(&mut self, effects: &[Effect], window: &MainWindow) {
         let mut needs_board = false;
         let mut needs_move_list = false;
+        let mut needs_game_picker = false;
+        let mut needs_window_title = false;
+        let mut status_update: Option<(&str, bool)> = None;
+        let mut game_replaced = false;
 
         for effect in effects {
             match effect {
-                Effect::SyncBoard => needs_board = true,
-                Effect::SyncMoveList => needs_move_list = true,
-                Effect::PositionChanged(_) | Effect::GameReplaced => {
+                Effect::SyncBoard => {
+                    needs_board = true;
+                    needs_window_title = true;
+                }
+                Effect::SyncMoveList => {
+                    needs_move_list = true;
+                    needs_window_title = true;
+                }
+                Effect::SyncGamePicker => {
+                    needs_game_picker = true;
+                }
+                Effect::SyncWindowTitle => {
+                    needs_window_title = true;
+                }
+                Effect::PositionChanged(_) => {
                     needs_board = true;
                     needs_move_list = true;
+                }
+                Effect::GameReplaced => {
+                    game_replaced = true;
+                    needs_board = true;
+                    needs_move_list = true;
+                    needs_game_picker = true;
+                    needs_window_title = true;
                 }
                 Effect::CopyToClipboard(text) => {
                     if let Err(err) = self.clipboard.set_text(text) {
                         eprintln!("luft: {err:#}");
+                        status_update = Some(("Failed to copy to clipboard", true));
                     }
+                }
+                Effect::OpenPgnDialog { initial_dir } => {
+                    self.file_io.submit(FileIoRequest::OpenPgnDialog {
+                        initial_dir: initial_dir.clone(),
+                    });
+                }
+                Effect::SavePgnDialog {
+                    initial_dir,
+                    suggested_name,
+                    contents,
+                    revision,
+                } => {
+                    self.file_io.submit(FileIoRequest::SavePgnDialog {
+                        initial_dir: initial_dir.clone(),
+                        suggested_name: suggested_name.clone(),
+                        contents: contents.clone(),
+                        revision: *revision,
+                    });
+                }
+                Effect::WritePgnFile {
+                    path,
+                    contents,
+                    revision,
+                } => {
+                    self.file_io.submit(FileIoRequest::WritePgnFile {
+                        path: path.clone(),
+                        contents: contents.clone(),
+                        revision: *revision,
+                    });
+                }
+                Effect::ShowStatus(msg) => {
+                    status_update = Some((msg.as_str(), false));
                 }
                 Effect::ShowError(msg) => {
                     eprintln!("luft: {msg}");
+                    status_update = Some((msg.as_str(), true));
                 }
             }
+        }
+
+        if let Some((msg, is_error)) = status_update {
+            Self::set_status_banner(window, msg, is_error);
+        } else if game_replaced {
+            Self::clear_status_banner(window);
         }
 
         if needs_board {
@@ -341,7 +505,13 @@ impl UiController {
         if needs_move_list {
             self.sync_move_list(window);
         }
-        if needs_board || needs_move_list {
+        if needs_game_picker {
+            self.sync_game_picker(window);
+        }
+        if needs_window_title {
+            self.sync_window_title(window);
+        }
+        if needs_board || needs_move_list || needs_game_picker {
             self.sync_menu(window);
         }
     }
@@ -603,6 +773,54 @@ fn wire_ui_callbacks(
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_game_picker_requested(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::OpenGamePicker);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_picker_selected(move |index| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            if let Ok(idx) = usize::try_from(index) {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::SelectGame(idx));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_picker_closed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::CloseGamePicker);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        window.on_status_banner_dismissed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                UiController::clear_status_banner(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_key_pressed_event(move |text, ctrl_mod, meta, alt, shift| {
             let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
                 return false;
@@ -612,6 +830,9 @@ fn wire_ui_callbacks(
             let Some(action) = ctrl.keymap.lookup(chord, false).cloned() else {
                 return false;
             };
+            if ctrl.state.game_picker_open() && action != Action::CancelInteraction {
+                return true;
+            }
             let Some(win) = win_weak.upgrade() else {
                 return false;
             };
@@ -635,8 +856,18 @@ fn main() -> Result<()> {
     let window = MainWindow::new().context("failed to create Slint main window")?;
     controller.borrow_mut().sync_all(&window);
 
-    // Keep temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
+    // Keep file I/O drain timer and temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
     wire_ui_callbacks(&window, Rc::clone(&controller), !cli.spike_draw);
+    let file_io_timer = Timer::default();
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        file_io_timer.start(TimerMode::Repeated, FILE_IO_POLL_INTERVAL, move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().poll_file_io(&win);
+            }
+        });
+    }
     let _spike_draw_timer = if cli.spike_draw {
         Some(spike_draw::attach(&window))
     } else {
@@ -766,8 +997,24 @@ mod tests {
         }
     }
 
+    struct RecordingFileIo {
+        requests: Rc<RefCell<Vec<FileIoRequest>>>,
+        events: Rc<RefCell<Vec<FileIoEvent>>>,
+    }
+
+    impl FileIoSink for RecordingFileIo {
+        fn submit(&mut self, request: FileIoRequest) {
+            self.requests.borrow_mut().push(request);
+        }
+
+        fn drain_events(&mut self) -> Vec<FileIoEvent> {
+            std::mem::take(&mut *self.events.borrow_mut())
+        }
+    }
+
     #[test]
     fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
+        use slint::Model;
         use slint::platform::WindowEvent;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
@@ -780,10 +1027,16 @@ mod tests {
         let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
         let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
         let copied = Rc::new(RefCell::new(Vec::new()));
-        let controller = Rc::new(RefCell::new(UiController::with_clipboard(
+        let file_requests = Rc::new(RefCell::new(Vec::new()));
+        let file_events = Rc::new(RefCell::new(Vec::new()));
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
             pieces,
             Box::new(RecordingClipboard {
                 writes: Rc::clone(&copied),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::clone(&file_requests),
+                events: Rc::clone(&file_events),
             }),
         )));
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
@@ -960,5 +1213,141 @@ mod tests {
         assert!(!window.get_menu_can_go_back());
         assert!(!window.get_menu_can_go_forward());
         assert!(!window.get_menu_can_delete_from_here());
+        assert!(!window.get_menu_has_multiple_games());
+        assert_eq!(window.get_window_title().as_str(), "Luft");
+
+        // Pressing Ctrl+O must request OpenPgnDialog EXACTLY ONCE (no double-fire with MenuBar).
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("o"),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        assert_eq!(
+            file_requests.borrow().as_slice(),
+            &[FileIoRequest::OpenPgnDialog { initial_dir: None }],
+            "Ctrl+O must submit OpenPgnDialog exactly once"
+        );
+
+        // Simulate background worker loading the 2-chapter lichess study fixture.
+        let fixture_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lichess_study.pgn");
+        let loaded_games =
+            luft::read_and_parse_pgn_file(&fixture_path).expect("study fixture must parse");
+        file_events.borrow_mut().push(FileIoEvent::Opened {
+            path: fixture_path.clone(),
+            games: loaded_games,
+        });
+        controller.borrow_mut().poll_file_io(&window);
+
+        assert!(window.get_game_picker_open());
+        assert!(window.get_menu_has_multiple_games());
+        assert_eq!(window.get_game_badge_label().as_str(), "Game 1/2");
+        assert_eq!(window.get_game_picker_items().row_count(), 2);
+        assert_eq!(
+            window.get_window_title().as_str(),
+            "Luft — lichess_study.pgn [Game 1/2]"
+        );
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Opened lichess_study.pgn (2 games)"
+        );
+        assert!(!window.get_status_banner_is_error());
+
+        // While the game picker modal is open, board shortcuts like 'f' are blocked,
+        // while Esc closes the modal cleanly.
+        let flipped_before = controller.borrow().state.board_flipped();
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("f"),
+        });
+        assert_eq!(controller.borrow().state.board_flipped(), flipped_before);
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Escape),
+        });
+        assert!(!window.get_game_picker_open());
+
+        // Reopen picker via badge callback and select Chapter 2 (index 1).
+        window.invoke_game_picker_requested();
+        assert!(window.get_game_picker_open());
+        window.invoke_game_picker_selected(1);
+        assert!(!window.get_game_picker_open());
+        assert_eq!(controller.borrow().state.active_game_index(), 1);
+        assert_eq!(window.get_game_badge_label().as_str(), "Game 2/2");
+        assert_eq!(
+            window.get_window_title().as_str(),
+            "Luft — lichess_study.pgn [Game 2/2]"
+        );
+
+        // Edit Chapter 2 -> title gains `*`, and Ctrl+S writes BOTH games once.
+        controller.borrow_mut().dispatch(&window, Action::LastMove);
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("Kc5".to_string()));
+        assert_eq!(
+            window.get_window_title().as_str(),
+            "Luft — lichess_study.pgn [Game 2/2]*"
+        );
+
+        file_requests.borrow_mut().clear();
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("s"),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        let saved_rev = match file_requests.borrow().as_slice() {
+            [
+                FileIoRequest::WritePgnFile {
+                    path,
+                    contents,
+                    revision,
+                },
+            ] => {
+                assert_eq!(path, &fixture_path);
+                let reparsed =
+                    luft_core::parse_pgn_games(contents).expect("saved multi-game must parse");
+                assert_eq!(reparsed.len(), 2);
+                *revision
+            }
+            other => panic!("Ctrl+S must submit WritePgnFile once, got {other:?}"),
+        };
+
+        // Completing the save clears `*` and shows confirmation banner; dismissing clears it.
+        file_events.borrow_mut().push(FileIoEvent::Saved {
+            path: fixture_path,
+            revision: saved_rev,
+        });
+        controller.borrow_mut().poll_file_io(&window);
+        assert_eq!(
+            window.get_window_title().as_str(),
+            "Luft — lichess_study.pgn [Game 2/2]"
+        );
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Saved lichess_study.pgn"
+        );
+        window.invoke_status_banner_dismissed();
+        assert_eq!(window.get_status_banner_text().as_str(), "");
+
+        // Worker error shows error banner.
+        file_events
+            .borrow_mut()
+            .push(FileIoEvent::Failed("disk full".to_string()));
+        controller.borrow_mut().poll_file_io(&window);
+        assert_eq!(window.get_status_banner_text().as_str(), "disk full");
+        assert!(window.get_status_banner_is_error());
+
+        // New Game clears multi-game store, badge, error banner, and title.
+        window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));
+        assert!(!window.get_menu_has_multiple_games());
+        assert_eq!(window.get_game_badge_label().as_str(), "");
+        assert_eq!(window.get_status_banner_text().as_str(), "");
+        assert_eq!(window.get_window_title().as_str(), "Luft");
     }
 }

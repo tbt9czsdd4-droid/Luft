@@ -4,12 +4,15 @@
 //! with zero dependency on Slint windows or background threads so all state transitions can be
 //! verified deterministically in headless unit tests.
 
+use std::path::{Path, PathBuf};
+
 use luft_core::{
     CastlingMode, Color, CoreError, GameNode, GameTree, NodeAnnotations, NodeId, PositionState,
     Role, Square,
 };
 
 use crate::action::Action;
+use crate::pgn_store::PgnStore;
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,27 +30,51 @@ pub enum Effect {
     SyncBoard,
     /// Game tree structure, annotations, or active node changed; refresh the move list panel.
     SyncMoveList,
+    /// Multi-game picker dialog visibility or active game list changed.
+    SyncGamePicker,
+    /// Window title / file metadata (filename, game index, dirty indicator) changed.
+    SyncWindowTitle,
     /// Active position changed to `NodeId`; downstream observers (e.g. engine search in M3+) should follow.
     PositionChanged(NodeId),
-    /// The entire game tree was replaced (e.g. `NewGame` or `LoadFen`); external per-node caches must clear.
+    /// The entire game tree was replaced (e.g. `NewGame`, `LoadFen`, `PgnFileLoaded`, or `SelectGame`);
+    /// external per-node caches must clear.
     GameReplaced,
     /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
     CopyToClipboard(String),
-    /// Non-fatal user-facing error or warning message (e.g. invalid FEN or illegal move).
+    /// Open an OS file picker dialog off the UI thread to load a PGN file.
+    OpenPgnDialog { initial_dir: Option<PathBuf> },
+    /// Open an OS Save As dialog off the UI thread and write `contents` for `revision`.
+    SavePgnDialog {
+        initial_dir: Option<PathBuf>,
+        suggested_name: String,
+        contents: String,
+        revision: u64,
+    },
+    /// Write serialized PGN `contents` directly to `path` off the UI thread for `revision`.
+    WritePgnFile {
+        path: PathBuf,
+        contents: String,
+        revision: u64,
+    },
+    /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
+    ShowStatus(String),
+    /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
     ShowError(String),
 }
 
 /// Single source of truth for Luft's UI-thread application state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppState {
-    tree: GameTree,
+    store: PgnStore,
     current: NodeId,
     board_flipped: bool,
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
     show_eval_bar: bool,
+    game_picker_open: bool,
     dirty: bool,
+    edit_revision: u64,
 }
 
 impl Default for AppState {
@@ -64,22 +91,60 @@ impl AppState {
 
     /// Create an `AppState` backed by an existing [`GameTree`], positioned at its root.
     pub fn from_tree(tree: GameTree) -> Self {
-        let current = tree.root();
+        let store = PgnStore::from_tree(tree);
+        let current = store.active_game().root();
         Self {
-            tree,
+            store,
             current,
             board_flipped: false,
             selected_square: None,
             pending_promotion: None,
             show_engine_arrows: true,
             show_eval_bar: true,
+            game_picker_open: false,
             dirty: false,
+            edit_revision: 0,
         }
     }
 
-    /// Borrow the underlying [`GameTree`].
-    pub const fn tree(&self) -> &GameTree {
-        &self.tree
+    /// Borrow the underlying in-memory multi-game [`PgnStore`].
+    pub const fn store(&self) -> &PgnStore {
+        &self.store
+    }
+
+    /// Borrow the currently active [`GameTree`].
+    pub fn tree(&self) -> &GameTree {
+        self.store.active_game()
+    }
+
+    /// Number of games currently loaded in the in-memory PGN store.
+    pub const fn game_count(&self) -> usize {
+        self.store.len()
+    }
+
+    /// 0-based index of the active game inside [`Self::store`].
+    pub const fn active_game_index(&self) -> usize {
+        self.store.active_index()
+    }
+
+    /// Currently associated PGN file path, if any.
+    pub fn current_file_path(&self) -> Option<&Path> {
+        self.store.file_path()
+    }
+
+    /// True if the multi-game picker dialog is currently open.
+    pub const fn game_picker_open(&self) -> bool {
+        self.game_picker_open
+    }
+
+    /// Monotonic edit revision incremented on every tree/store mutation.
+    pub const fn edit_revision(&self) -> u64 {
+        self.edit_revision
+    }
+
+    /// Formatted window title reflecting the current file, game index, and dirty marker.
+    pub fn window_title(&self) -> String {
+        self.store.window_title(self.dirty)
     }
 
     /// Stable `NodeId` of the currently displayed node.
@@ -90,9 +155,9 @@ impl AppState {
     /// Currently displayed [`GameNode`].
     pub fn current_node(&self) -> &GameNode {
         // INVARIANT: `self.current` is initialised to `tree.root()` and only ever updated to
-        // validated live `NodeId`s in `self.tree` (or the new `root` on game replacement).
+        // validated live `NodeId`s in the active `GameTree` (or the new `root` on game replacement).
         #[allow(clippy::expect_used)]
-        self.tree
+        self.tree()
             .node(self.current)
             .expect("AppState::current must always reference a live node in AppState::tree")
     }
@@ -147,7 +212,7 @@ impl AppState {
 
     /// Origin and destination squares of the last played move for board highlights, if not at root.
     pub fn last_move_squares(&self) -> Option<(Square, Square)> {
-        let mode = self.tree.castling_mode();
+        let mode = self.tree().castling_mode();
         self.current_node()
             .incoming()
             .map(|rec| (rec.from_square(), rec.highlight_to_square(mode)))
@@ -162,9 +227,56 @@ impl AppState {
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
         match action {
             Action::NewGame => self.replace_game(GameTree::new()),
+            Action::OpenPgn => vec![Effect::OpenPgnDialog {
+                initial_dir: self.current_file_dir(),
+            }],
+            Action::SavePgn => {
+                let contents = self.store.serialize_all();
+                let revision = self.edit_revision;
+                if let Some(path) = self.store.file_path().map(Path::to_path_buf) {
+                    vec![Effect::WritePgnFile {
+                        path,
+                        contents,
+                        revision,
+                    }]
+                } else {
+                    vec![Effect::SavePgnDialog {
+                        initial_dir: None,
+                        suggested_name: self.store.suggested_filename(),
+                        contents,
+                        revision,
+                    }]
+                }
+            }
+            Action::SavePgnAs => vec![Effect::SavePgnDialog {
+                initial_dir: self.current_file_dir(),
+                suggested_name: self.store.suggested_filename(),
+                contents: self.store.serialize_all(),
+                revision: self.edit_revision,
+            }],
+            Action::PgnFileLoaded { path, games } => self.load_pgn_games(path, games),
+            Action::PgnFileSaved { path, revision } => self.handle_pgn_saved(path, revision),
+            Action::FileIoFailed(msg) => vec![Effect::ShowError(msg)],
+            Action::OpenGamePicker => {
+                if self.store.is_multi_game() && !self.game_picker_open {
+                    self.game_picker_open = true;
+                    vec![Effect::SyncGamePicker]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::CloseGamePicker => {
+                if self.game_picker_open {
+                    self.game_picker_open = false;
+                    vec![Effect::SyncGamePicker]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::SelectGame(index) => self.select_game(index),
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
             Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
-            Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree.to_pgn())],
+            Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
 
             Action::ClickSquare(square) => self.click_square(square),
             Action::PlayMove {
@@ -179,7 +291,7 @@ impl AppState {
 
             Action::PrevMove => {
                 let target = self
-                    .tree
+                    .tree()
                     .parent(self.current)
                     .ok()
                     .flatten()
@@ -188,21 +300,24 @@ impl AppState {
             }
             Action::NextMove => {
                 let target = self
-                    .tree
+                    .tree()
                     .main_child(self.current)
                     .ok()
                     .flatten()
                     .unwrap_or(self.current);
                 self.navigate_to(target)
             }
-            Action::FirstMove => self.navigate_to(self.tree.root()),
+            Action::FirstMove => self.navigate_to(self.tree().root()),
             Action::LastMove => {
-                let target = self.tree.end_of_line(self.current).unwrap_or(self.current);
+                let target = self
+                    .tree()
+                    .end_of_line(self.current)
+                    .unwrap_or(self.current);
                 self.navigate_to(target)
             }
             Action::PrevVariation => {
                 let target = self
-                    .tree
+                    .tree()
                     .prev_variation(self.current)
                     .ok()
                     .flatten()
@@ -211,7 +326,7 @@ impl AppState {
             }
             Action::NextVariation => {
                 let target = self
-                    .tree
+                    .tree()
                     .next_variation(self.current)
                     .ok()
                     .flatten()
@@ -220,7 +335,7 @@ impl AppState {
             }
             Action::VariationBranchPoint => {
                 let target = self
-                    .tree
+                    .tree()
                     .variation_branch_point(self.current)
                     .ok()
                     .flatten()
@@ -229,30 +344,36 @@ impl AppState {
             }
             Action::ReturnToMainLine => {
                 let target = self
-                    .tree
+                    .tree()
                     .main_line_ancestor(self.current)
                     .unwrap_or(self.current);
                 self.navigate_to(target)
             }
             Action::SelectNode(id) => {
-                if self.tree.contains(id) {
+                if self.tree().contains(id) {
                     self.navigate_to(id)
                 } else {
                     vec![Effect::ShowError(CoreError::InvalidNodeId(id).to_string())]
                 }
             }
 
-            Action::PromoteVariation => match self.tree.promote_variation(self.current) {
-                Ok(true) => {
-                    self.dirty = true;
-                    vec![Effect::SyncMoveList]
+            Action::PromoteVariation => {
+                match self.store.active_game_mut().promote_variation(self.current) {
+                    Ok(true) => {
+                        self.mark_dirty();
+                        vec![Effect::SyncMoveList]
+                    }
+                    Ok(false) => Vec::new(),
+                    Err(err) => vec![Effect::ShowError(err.to_string())],
                 }
-                Ok(false) => Vec::new(),
-                Err(err) => vec![Effect::ShowError(err.to_string())],
-            },
-            Action::PromoteToMainLine => match self.tree.promote_to_main_line(self.current) {
+            }
+            Action::PromoteToMainLine => match self
+                .store
+                .active_game_mut()
+                .promote_to_main_line(self.current)
+            {
                 Ok(true) => {
-                    self.dirty = true;
+                    self.mark_dirty();
                     vec![Effect::SyncMoveList]
                 }
                 Ok(false) => Vec::new(),
@@ -261,45 +382,47 @@ impl AppState {
             Action::DeleteFromHere => self.delete_from_here(),
 
             Action::ToggleDrawing(drawing) => {
-                if let Ok(annotations) = self.tree.annotations_mut(self.current) {
+                if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
+                {
                     annotations.toggle_drawing(drawing);
-                    self.dirty = true;
+                    self.mark_dirty();
                     vec![Effect::SyncBoard]
                 } else {
                     Vec::new()
                 }
             }
             Action::ClearDrawings => {
-                if let Ok(annotations) = self.tree.annotations_mut(self.current)
+                if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                     && !annotations.drawings.is_empty()
                 {
                     annotations.clear_drawings();
-                    self.dirty = true;
+                    self.mark_dirty();
                     vec![Effect::SyncBoard]
                 } else {
                     Vec::new()
                 }
             }
             Action::SetMoveNag(nag) => {
-                if self.current == self.tree.root() {
+                if self.current == self.tree().root() {
                     return Vec::new();
                 }
-                if let Ok(annotations) = self.tree.annotations_mut(self.current) {
+                if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
+                {
                     let before = annotations.nags.clone();
                     annotations.set_move_nag(nag, true);
                     if annotations.nags != before {
-                        self.dirty = true;
+                        self.mark_dirty();
                         return vec![Effect::SyncMoveList];
                     }
                 }
                 Vec::new()
             }
             Action::SetComment(comment) => {
-                if let Ok(annotations) = self.tree.annotations_mut(self.current)
+                if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                     && annotations.comment != comment
                 {
                     annotations.set_comment(comment);
-                    self.dirty = true;
+                    self.mark_dirty();
                     return vec![Effect::SyncMoveList];
                 }
                 Vec::new()
@@ -320,6 +443,19 @@ impl AppState {
         }
     }
 
+    fn current_file_dir(&self) -> Option<PathBuf> {
+        self.store
+            .file_path()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+    }
+
     fn clear_interaction_state(&mut self) -> bool {
         let had_interaction = self.selected_square.is_some() || self.pending_promotion.is_some();
         self.selected_square = None;
@@ -328,6 +464,10 @@ impl AppState {
     }
 
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.game_picker_open {
+            self.game_picker_open = false;
+            return vec![Effect::SyncGamePicker];
+        }
         if self.clear_interaction_state() {
             vec![Effect::SyncBoard]
         } else {
@@ -336,16 +476,102 @@ impl AppState {
     }
 
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
-        self.tree = tree;
-        self.current = self.tree.root();
+        self.store = PgnStore::from_tree(tree);
+        self.current = self.store.active_game().root();
         self.selected_square = None;
         self.pending_promotion = None;
+        self.game_picker_open = false;
         self.dirty = false;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         vec![
             Effect::GameReplaced,
             Effect::PositionChanged(self.current),
             Effect::SyncBoard,
             Effect::SyncMoveList,
+        ]
+    }
+
+    fn load_pgn_games(&mut self, path: PathBuf, games: Vec<GameTree>) -> Vec<Effect> {
+        let Some(store) = PgnStore::from_games(games, Some(path.clone())) else {
+            return vec![Effect::ShowError("PGN file contains no games".to_string())];
+        };
+
+        let multi = store.is_multi_game();
+        let count = store.len();
+        self.store = store;
+        self.current = self.store.active_game().root();
+        self.selected_square = None;
+        self.pending_promotion = None;
+        self.game_picker_open = multi;
+        self.dirty = false;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PGN");
+        let status = if multi {
+            format!("Opened {filename} ({count} games)")
+        } else {
+            format!("Opened {filename}")
+        };
+
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
+            Effect::ShowStatus(status),
+        ]
+    }
+
+    fn handle_pgn_saved(&mut self, path: PathBuf, revision: u64) -> Vec<Effect> {
+        self.store.set_file_path(Some(path.clone()));
+        if self.edit_revision == revision {
+            self.dirty = false;
+        }
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PGN");
+        vec![
+            Effect::SyncWindowTitle,
+            Effect::ShowStatus(format!("Saved {filename}")),
+        ]
+    }
+
+    fn select_game(&mut self, index: usize) -> Vec<Effect> {
+        if index >= self.store.len() {
+            return vec![Effect::ShowError(format!(
+                "Game #{} does not exist in the loaded PGN",
+                index + 1
+            ))];
+        }
+        if index == self.store.active_index() {
+            return if self.game_picker_open {
+                self.game_picker_open = false;
+                vec![Effect::SyncGamePicker]
+            } else {
+                Vec::new()
+            };
+        }
+
+        self.store.select_game(index);
+        self.current = self.store.active_game().root();
+        self.selected_square = None;
+        self.pending_promotion = None;
+        self.game_picker_open = false;
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
         ]
     }
 
@@ -415,8 +641,8 @@ impl AppState {
         // in both Standard and Chess960 modes.
         if let Ok(mv) = position.resolve_ui_move(from, square, None) {
             self.selected_square = None;
-            let len_before = self.tree.len();
-            return match self.tree.add_move(self.current, mv) {
+            let len_before = self.tree().len();
+            return match self.store.active_game_mut().add_move(self.current, mv) {
                 Ok(next_id) => self.finish_move(next_id, len_before),
                 Err(err) => vec![Effect::SyncBoard, Effect::ShowError(err.to_string())],
             };
@@ -446,9 +672,10 @@ impl AppState {
             return vec![Effect::SyncBoard];
         }
 
-        let len_before = self.tree.len();
+        let len_before = self.tree().len();
         match self
-            .tree
+            .store
+            .active_game_mut()
             .add_move_from_ui(self.current, from, to, promotion)
         {
             Ok(next_id) => self.finish_move(next_id, len_before),
@@ -469,11 +696,13 @@ impl AppState {
         };
         self.selected_square = None;
 
-        let len_before = self.tree.len();
-        match self
-            .tree
-            .add_move_from_ui(self.current, pending.from, pending.to, Some(role))
-        {
+        let len_before = self.tree().len();
+        match self.store.active_game_mut().add_move_from_ui(
+            self.current,
+            pending.from,
+            pending.to,
+            Some(role),
+        ) {
             Ok(next_id) => self.finish_move(next_id, len_before),
             Err(err) => vec![Effect::SyncBoard, Effect::ShowError(err.to_string())],
         }
@@ -481,8 +710,8 @@ impl AppState {
 
     fn play_uci_move(&mut self, uci: &str) -> Vec<Effect> {
         let had_interaction = self.clear_interaction_state();
-        let len_before = self.tree.len();
-        match self.tree.add_uci_move(self.current, uci) {
+        let len_before = self.tree().len();
+        match self.store.active_game_mut().add_uci_move(self.current, uci) {
             Ok(next_id) => self.finish_move(next_id, len_before),
             Err(err) => {
                 let mut effects = Vec::new();
@@ -497,8 +726,8 @@ impl AppState {
 
     fn play_san_move(&mut self, san: &str) -> Vec<Effect> {
         let had_interaction = self.clear_interaction_state();
-        let len_before = self.tree.len();
-        match self.tree.add_san_move(self.current, san) {
+        let len_before = self.tree().len();
+        match self.store.active_game_mut().add_san_move(self.current, san) {
             Ok(next_id) => self.finish_move(next_id, len_before),
             Err(err) => {
                 let mut effects = Vec::new();
@@ -512,8 +741,8 @@ impl AppState {
     }
 
     fn finish_move(&mut self, next_id: NodeId, len_before: usize) -> Vec<Effect> {
-        if self.tree.len() > len_before {
-            self.dirty = true;
+        if self.tree().len() > len_before {
+            self.mark_dirty();
         }
         self.current = next_id;
         vec![
@@ -524,15 +753,15 @@ impl AppState {
     }
 
     fn delete_from_here(&mut self) -> Vec<Effect> {
-        if self.current == self.tree.root() {
+        if self.current == self.tree().root() {
             return self.cancel_interaction();
         }
 
-        match self.tree.delete_subtree(self.current) {
+        match self.store.active_game_mut().delete_subtree(self.current) {
             Ok(parent_id) => {
                 self.clear_interaction_state();
                 self.current = parent_id;
-                self.dirty = true;
+                self.mark_dirty();
                 vec![
                     Effect::PositionChanged(parent_id),
                     Effect::SyncBoard,
@@ -988,5 +1217,179 @@ mod tests {
         assert!(!state.is_dirty());
         // View preferences like board flip survive NewGame.
         assert!(state.board_flipped());
+    }
+
+    #[test]
+    fn multi_game_pgn_open_pick_edit_save_and_revision_tracking() {
+        use luft_core::parse_pgn_games;
+
+        let mut state = AppState::new();
+        assert_eq!(state.game_count(), 1);
+        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.current_file_path(), None);
+        assert!(!state.game_picker_open());
+
+        // OpenPgn emits OpenPgnDialog with no initial dir when no file is loaded.
+        assert_eq!(
+            state.apply(Action::OpenPgn),
+            vec![Effect::OpenPgnDialog { initial_dir: None }]
+        );
+
+        // SavePgn on an unsaved game emits SavePgnDialog with suggested filename.
+        let save_effects = state.apply(Action::SavePgn);
+        assert_eq!(
+            save_effects,
+            vec![Effect::SavePgnDialog {
+                initial_dir: None,
+                suggested_name: "game.pgn".to_string(),
+                contents: "*".to_string(),
+                revision: state.edit_revision(),
+            }]
+        );
+
+        // OpenGamePicker is a no-op for single-game stores.
+        assert!(state.apply(Action::OpenGamePicker).is_empty());
+
+        // Loading an empty game list fails safely without mutating state.
+        let empty_err = state.apply(Action::PgnFileLoaded {
+            path: PathBuf::from("/tmp/empty.pgn"),
+            games: Vec::new(),
+        });
+        assert!(matches!(empty_err.as_slice(), [Effect::ShowError(_)]));
+        assert_eq!(state.current_file_path(), None);
+
+        // Load a 2-game PGN file -> opens game picker automatically and tracks file path.
+        let pgn = "\
+[Event \"Game One\"]
+[White \"Alpha\"]
+[Black \"Beta\"]
+[Result \"1-0\"]
+
+1. e4 e5 1-0
+
+[Event \"Game Two\"]
+[White \"Gamma\"]
+[Black \"Delta\"]
+[Result \"*\"]
+
+1. d4 d5 *
+";
+        let games = parse_pgn_games(pgn).expect("valid two-game PGN");
+        let path = PathBuf::from("/tmp/matches/event.pgn");
+        let load_effects = state.apply(Action::PgnFileLoaded {
+            path: path.clone(),
+            games,
+        });
+        assert!(load_effects.contains(&Effect::GameReplaced));
+        assert!(load_effects.contains(&Effect::SyncGamePicker));
+        assert!(load_effects.contains(&Effect::SyncWindowTitle));
+        assert!(load_effects.contains(&Effect::ShowStatus(
+            "Opened event.pgn (2 games)".to_string()
+        )));
+        assert_eq!(state.game_count(), 2);
+        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.current_file_path(), Some(path.as_path()));
+        assert!(state.game_picker_open());
+        assert!(!state.is_dirty());
+
+        // Esc closes the game picker first.
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncGamePicker]
+        );
+        assert!(!state.game_picker_open());
+
+        // Reopen picker and select game 2 (index 1).
+        assert_eq!(
+            state.apply(Action::OpenGamePicker),
+            vec![Effect::SyncGamePicker]
+        );
+        assert!(state.game_picker_open());
+        let select_effects = state.apply(Action::SelectGame(1));
+        assert!(select_effects.contains(&Effect::GameReplaced));
+        assert!(select_effects.contains(&Effect::SyncGamePicker));
+        assert!(!state.game_picker_open());
+        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.tree().header("White"), Some("Gamma"));
+
+        // Out-of-bounds game selection fails gracefully.
+        assert!(matches!(
+            state.apply(Action::SelectGame(99)).as_slice(),
+            [Effect::ShowError(_)]
+        ));
+
+        // Edit game 2 (append 2. c4) -> marks dirty and bumps revision.
+        let rev_before_edit = state.edit_revision();
+        state.apply(Action::LastMove);
+        state.apply(Action::PlaySanMove("c4".to_string()));
+        assert!(state.is_dirty());
+        let rev_after_edit = state.edit_revision();
+        assert_ne!(rev_after_edit, rev_before_edit);
+
+        // SavePgn now writes directly to `/tmp/matches/event.pgn` with BOTH games preserved.
+        let direct_save = state.apply(Action::SavePgn);
+        match direct_save.as_slice() {
+            [
+                Effect::WritePgnFile {
+                    path: saved_path,
+                    contents,
+                    revision,
+                },
+            ] => {
+                assert_eq!(saved_path, &path);
+                assert_eq!(*revision, rev_after_edit);
+                let reparsed = parse_pgn_games(contents).expect("saved multi-game PGN must parse");
+                assert_eq!(reparsed.len(), 2);
+                assert_eq!(reparsed[0].header("White"), Some("Alpha"));
+                assert_eq!(reparsed[1].main_line().len(), 4); // root + d4 + d5 + c4
+            }
+            other => panic!("expected WritePgnFile effect, got {other:?}"),
+        }
+
+        // A stale PgnFileSaved completion does NOT clear dirty; the matching revision does.
+        state.apply(Action::PgnFileSaved {
+            path: path.clone(),
+            revision: rev_before_edit,
+        });
+        assert!(state.is_dirty());
+
+        let saved_effects = state.apply(Action::PgnFileSaved {
+            path: path.clone(),
+            revision: rev_after_edit,
+        });
+        assert!(!state.is_dirty());
+        assert_eq!(
+            saved_effects,
+            vec![
+                Effect::SyncWindowTitle,
+                Effect::ShowStatus("Saved event.pgn".to_string()),
+            ]
+        );
+
+        // SavePgnAs always opens a dialog starting in the current file's directory.
+        assert!(matches!(
+            state.apply(Action::SavePgnAs).as_slice(),
+            [Effect::SavePgnDialog {
+                initial_dir: Some(dir),
+                suggested_name,
+                ..
+            }] if dir == Path::new("/tmp/matches") && suggested_name == "event.pgn"
+        ));
+
+        // OpenPgn also starts in the current file's directory.
+        assert_eq!(
+            state.apply(Action::OpenPgn),
+            vec![Effect::OpenPgnDialog {
+                initial_dir: Some(PathBuf::from("/tmp/matches")),
+            }]
+        );
+
+        // NewGame resets store to a single untitled clean game.
+        state.apply(Action::NewGame);
+        assert_eq!(state.game_count(), 1);
+        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.current_file_path(), None);
+        assert!(!state.game_picker_open());
+        assert!(!state.is_dirty());
     }
 }

@@ -13,6 +13,10 @@ use crate::state::AppState;
 pub enum MenuCommand {
     // File
     NewGame,
+    OpenPgn,
+    SavePgn,
+    SavePgnAs,
+    ChooseGame,
     // Edit
     CopyFen,
     CopyPgn,
@@ -35,8 +39,12 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::NewGame,
+        Self::OpenPgn,
+        Self::SavePgn,
+        Self::SavePgnAs,
+        Self::ChooseGame,
         Self::CopyFen,
         Self::CopyPgn,
         Self::FlipBoard,
@@ -57,6 +65,10 @@ impl MenuCommand {
     pub const fn as_id(self) -> &'static str {
         match self {
             Self::NewGame => "new-game",
+            Self::OpenPgn => "open-pgn",
+            Self::SavePgn => "save-pgn",
+            Self::SavePgnAs => "save-pgn-as",
+            Self::ChooseGame => "choose-game",
             Self::CopyFen => "copy-fen",
             Self::CopyPgn => "copy-pgn",
             Self::FlipBoard => "flip-board",
@@ -78,6 +90,10 @@ impl MenuCommand {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "new-game" => Some(Self::NewGame),
+            "open-pgn" => Some(Self::OpenPgn),
+            "save-pgn" => Some(Self::SavePgn),
+            "save-pgn-as" => Some(Self::SavePgnAs),
+            "choose-game" => Some(Self::ChooseGame),
             "copy-fen" => Some(Self::CopyFen),
             "copy-pgn" => Some(Self::CopyPgn),
             "flip-board" => Some(Self::FlipBoard),
@@ -100,6 +116,10 @@ impl MenuCommand {
     pub const fn to_action(self) -> Action {
         match self {
             Self::NewGame => Action::NewGame,
+            Self::OpenPgn => Action::OpenPgn,
+            Self::SavePgn => Action::SavePgn,
+            Self::SavePgnAs => Action::SavePgnAs,
+            Self::ChooseGame => Action::OpenGamePicker,
             Self::CopyFen => Action::CopyFen,
             Self::CopyPgn => Action::CopyPgn,
             Self::FlipBoard => Action::FlipBoard,
@@ -121,6 +141,10 @@ impl MenuCommand {
     pub const fn title(self) -> &'static str {
         match self {
             Self::NewGame => "New Game",
+            Self::OpenPgn => "Open PGN...",
+            Self::SavePgn => "Save PGN",
+            Self::SavePgnAs => "Save PGN As...",
+            Self::ChooseGame => "Choose Game...",
             Self::CopyFen => "Copy FEN",
             Self::CopyPgn => "Copy PGN",
             Self::FlipBoard => "Flip Board",
@@ -149,7 +173,14 @@ impl MenuCommand {
     /// Whether this command is currently actionable given `menu_state`.
     pub const fn is_enabled(self, menu_state: &MenuState) -> bool {
         match self {
-            Self::NewGame | Self::CopyFen | Self::CopyPgn | Self::FlipBoard => true,
+            Self::NewGame
+            | Self::OpenPgn
+            | Self::SavePgn
+            | Self::SavePgnAs
+            | Self::CopyFen
+            | Self::CopyPgn
+            | Self::FlipBoard => true,
+            Self::ChooseGame => menu_state.has_multiple_games,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
             Self::NextMove | Self::LastMove => menu_state.can_go_forward,
             Self::PrevVariation => menu_state.can_prev_variation,
@@ -166,6 +197,7 @@ impl MenuCommand {
 /// Presentational menu state projected from [`AppState`] for Slint's `MenuBar`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuState {
+    pub has_multiple_games: bool,
     pub board_flipped: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -182,6 +214,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
     let is_at_root = current == tree.root();
 
     MenuState {
+        has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
@@ -215,15 +248,19 @@ mod tests {
                 "duplicate action mapped by menu: {action:?}"
             );
 
-            // Every M1.5 menu command has a corresponding default keyboard shortcut.
-            let chord = keymap
-                .chord_for(&action)
-                .unwrap_or_else(|| panic!("expected default shortcut for menu command {cmd:?}"));
-            assert_eq!(keymap.lookup(chord, false), Some(&action));
-            assert_eq!(
-                cmd.shortcut_label(&keymap, false),
-                Some(chord.display_label(false))
-            );
+            // Menu-only commands (Save As, Choose Game) have no default shortcut; all others do.
+            if matches!(cmd, MenuCommand::SavePgnAs | MenuCommand::ChooseGame) {
+                assert_eq!(cmd.shortcut_label(&keymap, false), None);
+            } else {
+                let chord = keymap.chord_for(&action).unwrap_or_else(|| {
+                    panic!("expected default shortcut for menu command {cmd:?}")
+                });
+                assert_eq!(keymap.lookup(chord, false), Some(&action));
+                assert_eq!(
+                    cmd.shortcut_label(&keymap, false),
+                    Some(chord.display_label(false))
+                );
+            }
         }
 
         assert_eq!(MenuCommand::from_id("nonexistent-command"), None);
@@ -233,10 +270,15 @@ mod tests {
     fn menu_state_tracks_navigation_variations_and_flip_across_tree() {
         let mut state = AppState::new();
 
-        // At empty root: only NewGame, CopyFen, CopyPgn, and FlipBoard are enabled.
+        // At empty root: only file/edit/flip commands are enabled; ChooseGame & nav/edit are disabled.
         let root_menu = project_menu_state(&state);
+        assert!(!root_menu.has_multiple_games);
         assert!(!root_menu.board_flipped);
         assert!(MenuCommand::NewGame.is_enabled(&root_menu));
+        assert!(MenuCommand::OpenPgn.is_enabled(&root_menu));
+        assert!(MenuCommand::SavePgn.is_enabled(&root_menu));
+        assert!(MenuCommand::SavePgnAs.is_enabled(&root_menu));
+        assert!(!MenuCommand::ChooseGame.is_enabled(&root_menu));
         assert!(MenuCommand::CopyFen.is_enabled(&root_menu));
         assert!(MenuCommand::CopyPgn.is_enabled(&root_menu));
         assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
@@ -355,6 +397,8 @@ mod tests {
             MenuCommand::FlipBoard,
             MenuCommand::CopyFen,
             MenuCommand::CopyPgn,
+            MenuCommand::OpenPgn,
+            MenuCommand::SavePgn,
             MenuCommand::FirstMove,
             MenuCommand::LastMove,
             MenuCommand::PrevMove,
