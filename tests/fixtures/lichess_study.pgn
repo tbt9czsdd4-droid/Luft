@@ -1,0 +1,34 @@
+[Event "Opening Repertoire: Sicilian Najdorf"]
+[Site "https://lichess.org/study/XyZ98765/ChApTeR1"]
+[Result "*"]
+[UTCDate "2026.12.14"]
+[UTCTime "14:15:00"]
+[Variant "Standard"]
+[ECO "B90"]
+[Opening "Sicilian Defense: Najdorf Variation"]
+[Annotator "https://lichess.org/@/coach_luft"]
+
+{ [%csl Ge4,Yd5] [%cal Ge2e4,Rc7c5] Core Sicilian structures with nested lines. }
+1. e4 { [%eval 0.18] [%clk 0:15:00] } 1... c5 2. Nf3 d6
+({ Classical move order } 2... Nc6 3. d4 cxd4 4. Nxd4 Nf6
+(4... g6 { [%cal Gg8f6,Yf8g7] Accelerated Dragon setup. } 5. c4 Bg7)
+5. Nc3 e5 $5 { Sveshnikov pushes immediately. })
+({ Kan sideline } 2... e6 3. d4 cxd4 4. Nxd4 a6 $14)
+{ Back to the Najdorf main line. }
+3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6! { [%csl Gb5] [%cal Ra7a6,Ga6b5] Prevents Bb5+ and prepares ...e5 or ...b5. }
+6. Be3 e5 $5 7. Nb3 Be6 *
+
+[Event "Opening Repertoire: Opposition Endgame"]
+[Site "https://lichess.org/study/XyZ98765/ChApTeR2"]
+[Result "*"]
+[UTCDate "2026.12.14"]
+[UTCTime "14:30:00"]
+[Variant "From Position"]
+[FEN "8/8/4k3/8/4P3/4K3/8/8 b - - 0 40"]
+[SetUp "1"]
+[Annotator "https://lichess.org/@/coach_luft"]
+
+{ [%csl Ge5,Gd4] Black tries to hold the opposition. }
+40... Ke5 { [%eval 5.20] [%cal Ge6e5,Ge3d3] } 41. Kd3 Kd6
+(41... Ke6 { Gives up ground immediately. } 42. Kd4 Kd6)
+42. Kd4 Ke6 *

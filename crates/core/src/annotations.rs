@@ -138,10 +138,26 @@ impl BoardDrawing {
     }
 }
 
+/// A PGN `[%name value]` comment command preserved on a game-tree node.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommentCommand {
+    pub name: String,
+    pub value: String,
+}
+
+impl CommentCommand {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+}
+
 /// Per-node annotations attached to a `GameNode`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeAnnotations {
-    /// Post-move prose comment (or root comment for the root node).
+    /// Post-move prose comment (or root comment for the root node), with `[%...]` commands extracted.
     pub comment: String,
     /// Optional comment appearing before this move/variation in PGN.
     pub pre_comment: String,
@@ -149,6 +165,12 @@ pub struct NodeAnnotations {
     pub nags: Vec<Nag>,
     /// User-drawn board arrows and square highlight circles (`[%cal]`/`[%csl]`).
     pub drawings: Vec<BoardDrawing>,
+    /// Preserved `[%clk ...]` clock value (e.g. `"0:09:58.7"`), if present.
+    pub clock: Option<String>,
+    /// Preserved `[%eval ...]` evaluation value (e.g. `"0.18"`, `"#3"`), if present.
+    pub eval: Option<String>,
+    /// Any other `[%key value]` comment commands (e.g. `[%emt ...]`, `[%wdl ...]`) preserved in order.
+    pub extra_commands: Vec<CommentCommand>,
 }
 
 impl NodeAnnotations {
@@ -157,6 +179,9 @@ impl NodeAnnotations {
             && self.pre_comment.is_empty()
             && self.nags.is_empty()
             && self.drawings.is_empty()
+            && self.clock.is_none()
+            && self.eval.is_none()
+            && self.extra_commands.is_empty()
     }
 
     pub fn set_comment(&mut self, comment: impl Into<String>) {
@@ -165,6 +190,18 @@ impl NodeAnnotations {
 
     pub fn set_pre_comment(&mut self, pre_comment: impl Into<String>) {
         self.pre_comment = pre_comment.into();
+    }
+
+    pub fn set_clock(&mut self, clock: Option<String>) {
+        self.clock = clock;
+    }
+
+    pub fn set_eval(&mut self, eval: Option<String>) {
+        self.eval = eval;
+    }
+
+    pub fn push_extra_command(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.extra_commands.push(CommentCommand::new(name, value));
     }
 
     /// Add a NAG if not already present.

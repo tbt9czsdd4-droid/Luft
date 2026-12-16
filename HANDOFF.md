@@ -1,25 +1,27 @@
-# Handoff: 2026-12-16, after M2.1
+# Handoff: 2026-12-16, after M2.2
 
 ## State
-- Milestone: **M2 Import and export (1/5 tasks done)**
-- Last task commit: `M2.1` Structured FEN parsing/serialization with specific diagnostics and `CopyFen` (`Ctrl+C` / `Edit -> Copy FEN`) via `arboard`
-- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 53/53 offline tests green, 1 `#[ignore]` live engine test)
+- Milestone: **M2 Import and export (2/5 tasks done)**
+- Last task commit: `M2.2` PGN parsing into `GameTree` with headers, nested variations, comments, NAGs, `[%...]` commands, and Lichess/Chess.com fixtures
+- Build and tests: green (`./scripts/check.sh` and `cargo check --features dev-mcp -p luft` pass with zero warnings; 61/61 offline tests green, 1 `#[ignore]` live engine test)
 
-## Done in M2.1
-- Added `crates/core/src/fen.rs` (`FenError`, `parse_fen`, `serialize_fen`, `serialize_fen_with_ep_mode`) and wrapped `FenError` in `CoreError::InvalidFen`. Supports 6-field and 4-field FENs, Chess960 X-FEN/Shredder-FEN, and pinpointed syntax/legality error messages (field count, rank count/width/piece chars, turn, castling syntax/duplicates, EP syntax/rank, move clocks, missing/extra kings, back-rank pawn squares, opposite/impossible check, castling rights mismatch, EP mismatch, too much material).
-- Added `Action::CopyFen`, `Effect::CopyToClipboard(String)`, `Keymap` binding (`Ctrl+C` with `ShortcutScope::NoTextInput`), and `MenuCommand::CopyFen` (`Edit -> Copy FEN`) in `crates/app`.
-- Added `arboard = { version = "3", default-features = false }` to `crates/app/Cargo.toml` behind a `ClipboardSink` trait (`SystemClipboard` lazily initialized and held inside `UiController` so Linux X11/Wayland clipboard selection persists while running; `RecordingClipboard` in headless Slint tests).
+## Done in M2.2
+- Added `pgn-reader = "0.29"` (resolved `0.29.2`) to `crates/core/Cargo.toml` and implemented `crates/core/src/pgn.rs` (`PgnError`, `parse_pgn`, `parse_pgn_games`, `parse_pgn_bytes`, `apply_comment_to_annotations`), wrapped by `CoreError::InvalidPgn`.
+- Extended `NodeAnnotations` (`crates/core/src/annotations.rs`) with `clock: Option<String>`, `eval: Option<String>`, and `extra_commands: Vec<CommentCommand>` (preserving `[%emt]`, `[%wdl]`, and any unknown/non-standard `[%...]` tokens cleanly for lossless round-tripping).
+- Added `GameTree::result(&self) -> Option<Outcome>` / `set_result` in `crates/core/src/tree.rs` to preserve movetext termination markers (`1-0`, `0-1`, `1/2-1/2`, `*`) even on headerless PGNs.
+- Handled multi-game streams, UTF-8 BOM, CRLF, ISO-8859-1 fallback, `partial_comment` chunk buffering, nested/sibling variations, pre-/post-comments, dual comments, Chess960 variant/Shredder-FEN detection, unsupported-variant rejection, and empty/non-PGN rejection.
+- Added fixtures (`tests/fixtures/lichess_game.pgn`, `tests/fixtures/lichess_study.pgn`, `tests/fixtures/chesscom_game.pgn`) and integration tests in `crates/core/tests/pgn_fixtures.rs`.
 
 ## Next
-- Task: **M2.2** Implement PGN parsing into the game tree preserving headers, nested variations, comments, NAGs, and `[%...]` commands (`[%clk]`, `[%eval]`, `[%cal]`, `[%csl]`), with fixture tests from real lichess and chess.com exports.
-- First step: Add `pgn-reader` (0.29.x, already confirmed in `ROADMAP.md`; log in `AGENTS.md` decisions log when added) to `crates/core/Cargo.toml`, inspect `crates/core/src/annotations.rs` and `crates/core/src/tree.rs` to represent preserved `[%...]` command tags (clock, eval, drawings, plus unknown tags cleanly), and add real lichess and chess.com PGN fixtures under `tests/fixtures/`.
+- Task: **M2.3** Implement PGN serialization and `CopyPgn` (`Ctrl+Shift+C`), verified by round-trip unit tests on single- and multi-game PGN fixtures without losing moves, variations, comments, NAGs, or `[%...]` tags.
+- First step: Add PGN serialization (`serialize_pgn`, `serialize_pgn_games`) in `crates/core/src/pgn.rs` (escaping header quotes/backslashes, emitting seven-tag roster / preserved headers, `[SetUp]`/`[FEN]` for custom roots, move numbers after variations/black-to-move, NAGs, `[%eval]`/`[%clk]`/`[%csl]`/`[%cal]`/`extra_commands` + prose comments, pre-comments, and result), wire `Action::CopyPgn` (`Ctrl+Shift+C` / `Edit -> Copy PGN`) in `crates/app`, and add structural round-trip tests over all three fixtures.
 
 ## Open issues and gotchas
 - Keep `--spike-draw` and `--spike-engine` compiling/working until superseded in M3/M4/M6.
 - Provisional shortcuts (`Home`, `End`, `Backspace`, etc.) will be reviewed/refined with the user in `M9.1`; also re-verify Slint `MenuItem.shortcut` interaction with `TextInput` focus when text inputs land in M5/M6.
 
 ## Waiting on the user
-- Optional quick manual check of `Ctrl+C` and `Edit -> Copy FEN` in `cargo run -p luft` (paste into another app/terminal to confirm clipboard text matches current board position). No blockers for **M2.2**.
+- None (user confirmed M2.1 clipboard copy worked; no blockers for **M2.3**).
 
 ## How to run
 - `./scripts/check.sh`

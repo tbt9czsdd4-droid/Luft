@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use shakmaty::{CastlingMode, Move, Role, Square};
+use shakmaty::{CastlingMode, Move, Outcome, Role, Square};
 
 use crate::annotations::NodeAnnotations;
 use crate::chess::{MoveRecord, PositionState};
@@ -85,6 +85,7 @@ pub struct GameTree {
     root_fen: Option<String>,
     castling_mode: CastlingMode,
     headers: Vec<(String, String)>,
+    result: Option<Outcome>,
     nodes: Vec<Option<GameNode>>,
     live_count: usize,
 }
@@ -132,6 +133,7 @@ impl GameTree {
             root_fen,
             castling_mode,
             headers: Vec::new(),
+            result: None,
             nodes: vec![Some(root_node)],
             live_count: 1,
         }
@@ -182,6 +184,16 @@ impl GameTree {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// PGN game termination marker (`1-0`, `0-1`, `1/2-1/2`, or `*`), if recorded.
+    pub const fn result(&self) -> Option<Outcome> {
+        self.result
+    }
+
+    /// Set the PGN game termination marker.
+    pub fn set_result(&mut self, result: Option<Outcome>) {
+        self.result = result;
     }
 
     /// Returns true if `id` refers to a live node in this tree.
