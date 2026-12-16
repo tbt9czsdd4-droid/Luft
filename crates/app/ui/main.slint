@@ -6,6 +6,11 @@ export struct BoardSquare {
     piece: image,
 }
 
+export struct BoardArrow {
+    commands: string,
+    fill: color,
+}
+
 export component MainWindow inherits Window {
     title: "Luft";
     preferred-width: 720px;
@@ -15,13 +20,29 @@ export component MainWindow inherits Window {
     background: #1f2226;
 
     in property <[BoardSquare]> squares;
+    in property <[BoardArrow]> user-drawings;
+    in property <[BoardArrow]> engine-arrows;
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
 
+    // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
+    in property <bool> spike-draw-enabled: false;
+    in property <string> spike-status: "";
+
+    callback board-right-down(float, float);
+    callback board-right-up(float, float);
+    callback board-right-cancel();
+    callback board-left-down(float, float);
+    callback board-pointer-move(float, float);
+
     property <length> board-padding: 16px;
+    property <length> hud-height: root.spike-draw-enabled ? 28px : 0px;
     property <length> available-size: Math.max(
         0px,
-        Math.min(root.width - 2 * board-padding, root.height - 2 * board-padding)
+        Math.min(
+            root.width - 2 * board-padding,
+            root.height - hud-height - 2 * board-padding
+        )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     property <length> board-size: square-size * 8;
@@ -30,9 +51,10 @@ export component MainWindow inherits Window {
         width: board-size;
         height: board-size;
         x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
+        y: (root.height - hud-height - self.height) / 2;
         clip: true;
 
+        // Layer 1 & 2: Squares and pieces.
         for sq in root.squares : Rectangle {
             x: sq.col * square-size;
             y: sq.row * square-size;
@@ -46,6 +68,81 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 image-fit: contain;
             }
+        }
+
+        // Layer 3: User drawings (beneath engine arrows).
+        for drawing in root.user-drawings : Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 800;
+            viewbox-height: 800;
+            commands: drawing.commands;
+            fill: drawing.fill;
+        }
+
+        // Layer 4: Engine arrows.
+        for arrow in root.engine-arrows : Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 800;
+            viewbox-height: 800;
+            commands: arrow.commands;
+            fill: arrow.fill;
+        }
+
+        // Temporary M0.3 input capture overlay.
+        if root.spike-draw-enabled : board-input := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+
+            pointer-event(event) => {
+                if (board-size > 0px) {
+                    if (event.kind == PointerEventKind.down) {
+                        if (event.button == PointerEventButton.right) {
+                            root.board-right-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                        } else if (event.button == PointerEventButton.left) {
+                            root.board-left-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                        }
+                    } else if (event.kind == PointerEventKind.up) {
+                        if (event.button == PointerEventButton.right) {
+                            root.board-right-up(self.mouse-x / board-size, self.mouse-y / board-size);
+                        }
+                    } else if (event.kind == PointerEventKind.cancel) {
+                        root.board-right-cancel();
+                    } else if (event.kind == PointerEventKind.move) {
+                        root.board-pointer-move(self.mouse-x / board-size, self.mouse-y / board-size);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.spike-draw-enabled : spike-hud := Rectangle {
+        x: 0px;
+        y: root.height - hud-height;
+        width: root.width;
+        height: hud-height;
+        background: #15171a;
+
+        Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            vertical-alignment: center;
+            color: #d4d8df;
+            font-size: 12px;
+            overflow: elide;
+            text: root.spike-status;
         }
     }
 }

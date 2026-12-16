@@ -1,30 +1,30 @@
-# Handoff: 2026-12-16, after M0.2
+# Handoff: 2026-12-16, after M0.3
 
 ## State
-- Milestone: M0 Bootstrap and spikes (2/4 tasks done)
-- Last commit: `M0.2` minimal Slint window with static 8x8 board, bundled `cburnett` SVGs, and `dev-mcp` debug feature
-- Build and tests: green (`./scripts/check.sh` passes; 5/5 tests green; `dev-mcp` verified via headless MCP screenshot)
+- Milestone: M0 Bootstrap and spikes (3/4 tasks done)
+- Last commit: `M0.3` input & drawing spike (`--spike-draw`) with right-drag capture and 20 `Path` arrows at 10 Hz
+- Build and tests: green (`./scripts/check.sh` passes; 9/9 tests green; `dev-mcp` clippy + headless MCP interaction test green)
 
 ## Done this session
-- Bundled the `cburnett` SVG chess piece set (12 pieces + GPL-2.0-or-later `LICENSE`) under `assets/pieces/cburnett/`.
-- Added `slint` 1.19.1, `slint-build` 1.19.1, and `anyhow` 1 to `crates/app` with debug-only feature `dev-mcp = ["slint/mcp"]` (guarded against release builds via `compile_error!`).
-- Built presentational `crates/app/ui/main.slint` (`BoardSquare` model + centered, integer-snapped 8x8 square board) and `crates/app/src/main.rs` loading starting-position SVGs via `Image::load_from_path`.
-- Isolated `slint::include_modules!()` in `mod ui` with scoped `clippy::unwrap_used`/`expect_used` allow so handwritten code stays strictly linted.
-- Verified visually via Slint's embedded MCP server (`SLINT_BACKEND=headless SLINT_MCP_PORT=18765`, `take_screenshot`): crisp vector SVG rendering, zero seams, correct starting square colours and piece placement.
+- Added temporary spike module `crates/app/src/spike_draw.rs` isolated behind `--spike-draw` (default `cargo run -p luft` remains a clean static board shell).
+- Extended `crates/app/ui/main.slint` with presentational `BoardArrow` (`Path` in `800×800` viewbox) layers (`user-drawings` beneath `engine-arrows`), right-button `TouchArea` (`pointer-event`), and spike HUD strip gated on `spike-draw-enabled`.
+- Updated `crates/app/build.rs` to enable `with_debug_info(true)` automatically under `#[cfg(feature = "dev-mcp")]` so Slint MCP element lookup and pointer injection work out of the box.
+- Verified via headless `dev-mcp`: 10 Hz timer cadence stayed at `100.1 ms` with `66–159 µs` per-tick generation (max `191 µs` debug); right-button drag, right-click circle, and left-click clear all rendered and updated cleanly without double move events.
+- Recorded M0.3 spike findings in `AGENTS.md`.
 
 ## Next
-- Task: M0.3 Input & drawing spike: capture right-button drag on the board and redraw ~20 Slint `Path` arrows at 10 Hz via a `Timer`; verify smoothness and log findings in `AGENTS.md`.
-- First step: Keep spike controls/overlay isolated behind a temporary CLI flag (e.g. `--spike-draw`) per roadmap spike hygiene so M1 starts from a clean app shell; add right-button `PointerEvent` capture and a 10 Hz `Timer` updating ~20 `Path` arrows in `crates/app`.
+- Task: M0.4 Engine I/O spike: spawn Stockfish and Lc0 from `crates/engine` on a worker thread, complete `uci`/`isready` handshake (including `--show-hidden` check for Lc0), stream throttled `info` lines into a Slint label, confirm clean shutdown, and log findings in `AGENTS.md`.
+- First step: Confirm Stockfish and Lc0 binary paths (and Lc0 weights file path) on this Linux machine, then isolate the engine spike behind a temporary CLI flag (e.g. `--spike-engine <path> [args...]`) while keeping default unit tests deterministic and offline.
 
 ## Open issues and gotchas
-- `lc0` is installed on this Linux machine but not yet on `PATH` (will locate it during `M0.4`).
-- Multi-game PGN save semantics, Chess.com `User-Agent` contact string (M8), and drawing modifier colours (M6) are deferred to their respective milestones.
-- `slint::include_modules!()` generates `.unwrap()` calls internally; keep it wrapped in `mod ui` with `#[allow(clippy::unwrap_used, clippy::expect_used)]`.
+- `lc0` is installed on this Linux machine but was noted as not yet on `PATH`; locate/confirm its path and weights file before running live Lc0 verification in M0.4 (and keep real-engine tests `#[ignore]`).
+- Remember M0.4 is the final task of M0: after completing it, run the M0 `Done when:` gate checks and pause for user review before starting M1.
 
 ## Waiting on the user
-- None for M0.3. (Will confirm `lc0` path/weights when starting M0.4.)
+- Before running the live Lc0 verification in M0.4, confirm (or locate) the `lc0` binary path and weights file if not discoverable on disk.
 
 ## How to run
 - `./scripts/check.sh`
-- `cargo run -p luft`
-- `SLINT_BACKEND=headless SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=18765 cargo run -p luft --features dev-mcp`
+- `cargo run -p luft` (clean board shell)
+- `cargo run -p luft -- --spike-draw` (M0.3 input & 10 Hz arrow spike)
+- `SLINT_BACKEND=headless SLINT_MCP_PORT=18766 cargo run -p luft --features dev-mcp -- --spike-draw`
