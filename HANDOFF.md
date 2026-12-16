@@ -25,7 +25,7 @@ theme = "wood4"
 Run `cargo run -p luft`: wood board, fantasy pieces, coordinates readable. Try a few other ids from `assets/pieces/` and `assets/boards/`; a bad id shows a red banner and falls back.
 
 ## Next: M5.2
-Preferences window (`Ctrl+,`) with tabs; implement General and Analysis tabs (score POV, eval bar placement, arrow labels/thresholds, default node limit) with live TOML persistence via `patch_config_file`. Ask the user about new config keys (persisted schema) before writing them.
+Preferences window (`Ctrl+,`) with tabs; implement General and Analysis tabs (score POV, eval bar placement, arrow labels/thresholds, default node limit) with live TOML persistence via `patch_config_file`. Ask the user about new config keys (persisted schema) before writing them. Every setting must be written to `config.toml` by the app (users never hand-edit it); the user's `[board]` entry (`fantasy`/`wood4`) was added by hand only until M5.3.
 
 ## Open issues and gotchas
 - Featured board list is a code constant; revisit visually in M5.3 (live preview). Switching sets at runtime (M5.3) needs `UiController.pieces` replaced and the board re-synced.
