@@ -1,39 +1,35 @@
-# Handoff: 2026-12-16, M3 milestone review (config-save fix)
+# Handoff: 2026-12-16, after M4.1
 
 ## State
-- Milestone: **M3 Engine core complete (7/7)**; milestone review in progress, M4 not started.
-- Last commit: `M3: Patch config in place on engine switch` (review fix, no ROADMAP task).
-- Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 143 offline tests, 3 `#[ignore]` live tests). `cargo test -p luft --lib live_stockfish -- --ignored` passed against `/usr/bin/stockfish`.
+- Milestone: **M4 Arrows, eval bar, line preview (1/4)**. M3 approved by the user (Stockfish + Lc0 manual run, no stutter).
+- Last commits: `M3: Patch config in place on engine switch` (review fix, `toml_edit`), `M4.1` engine arrow model.
+- Build and tests: green (`./scripts/check.sh`, `cargo check --features dev-mcp -p luft`; 150 offline tests, 3 `#[ignore]` live tests).
 
-## Done in the M3 review
-- Bug found by the user: Engine -> profile switch called `ConfigStore::save()`, rewriting the whole file from the startup copy, which lost profiles added while Luft ran and stripped comments.
-- User decision: patch only the changed setting with `toml_edit` (0.25, already in the lockfile via Slint).
-- `config.rs`: `ConfigStore::set_active_engine` -> `patch_config_file` (re-read, `DocumentMut` edit, atomic write; existing value keeps its trailing comment). Missing file -> full write; broken since load -> M3.1 `.bak` + full write; valid at load but now unparseable -> error, file untouched. `save()` (full write) remains for tests/M5.
-- Three new tests in `config::tests` (`engine_switch_*`).
-- Config is read only at startup: edits need a Luft restart.
+## Done in M4.1
+- `crates/app/src/arrows.rs` (headless, not yet wired to the UI), following Nibbler `81_arrows.js`:
+  - `engine_arrows(&NodeAnalysis, &PositionState, &ArrowOptions) -> Vec<EngineArrow>` in draw order (longest Manhattan first, ties fewer `N` first).
+  - Filters: best line always kept; alpha-beta hides loss >= 0.10; MCTS needs `N/total >= 1%`; illegal or duplicate first moves skipped.
+  - `ArrowClass` by side-to-move `E` loss vs best: `Best`, `Good` (< 0.02), `Bad` (< 0.04), `Terrible`, `NextMove`.
+  - `has_head`: best-ranked arrow per target square. Castling: king -> king destination (rook square if the 960 king stays).
+  - Played move (`ArrowOptions::next_move`, off when `None`): already an arrow -> only `is_next_move`; filtered or not in lines -> `NextMove` class (rank `None` if not a line).
+  - `arrow_shapes(&EngineArrow, flipped) -> ArrowShapes { shaft, head }`: `Path` commands in an 800 viewbox (shaft 10 wide, head radius 15).
+- Seven unit tests in `arrows::tests`.
 
-## Milestone gate (M3 Done when)
-- Stockfish: live pipeline test green.
-- Lc0 and UI stutter: **pending the user's manual run** (user has Lc0 at `~/chess/lc0/build/release/lc0`, net in `~/chess/nets/`).
-
-## Manual check (user)
-- `LUFT_CONFIG=/tmp/claude-1000/s/573689537926/scratchpad/luft-m3.toml cargo run -p luft` (profiles `sf` and `lc0`; scratchpad may be cleared, so recreate it with both `[[engines]]` blocks if missing).
-- `Space`, click/arrow through a game: three ranked Stockfish lines follow every move, no stale lines, no stutter. Engine -> Lc0: lines by visit share; View -> Lc0 Statistics adds `N P Q D M U S V` rows without restarting the search. After quitting, `pgrep -a lc0` shows only the user's unrelated chessray `lc0`.
-- Engine switch must keep the file's comments and other edits.
-
-## Next
-- After the user approves M3: **M4.1** engine arrow ranking, filtering, and geometry.
-- First step: build arrows from `NodeAnalysis::ranked_lines()` (alpha-beta by `multipv`, MCTS by `N` with `N > 1%`) and colour by `E` loss vs the best line.
+## Next: M4.2 (render arrows, labels, `A`, click-to-play)
+- Ask the user first (UX conventions per `AGENTS.md`):
+  - Arrow colours. Proposal, Nibbler's palette: best `#66aaaa`, good `#66aa66`, bad `#cccc66`, terrible `#cc6666`, played move `#cc9966`.
+  - Default head label: score (Nibbler default), N%, policy, or rank.
+  - Whether the played-move arrow is on by default (Nibbler: off).
+- Wire: on analysis change or navigation, build arrows for the current node (`next_move` = the current node's first child move) and push them to `engine-arrows` (`BoardArrow { commands, fill }` in `main.slint`). Draw all shafts, then all heads with labels on top. The layer goes above user drawings.
+- Click on a head square plays that arrow's `mv`. `ToggleArrows` (`A`).
 
 ## Open issues and gotchas
 - Keep `--spike-draw` and `--spike-engine` (and `spike.rs`) working until superseded in M4/M6.
 - Panel stats rows elide on narrow panels; revisit with M5 layout/Preferences.
-- M5 Preferences should persist through `patch_config_file`, not `save()`.
+- M5 Preferences should persist through `patch_config_file`, not `save()`; arrow thresholds live in `ArrowOptions` until then.
 - Provisional shortcuts reviewed in `M9.1`.
-- `AGENTS.md` is at ~1,199 words: condense the Decisions log before adding entries.
-
-## Waiting on the user
-- M3 milestone review: Lc0 + stutter check above, then approval to start M4.
+- One unexplained `./scripts/check.sh` failure while closing M4.1 (output discarded); 29 reruns were green. If it recurs, capture which test fails (suspect timing-based engine process tests).
+- `AGENTS.md` is at ~1,192 words: condense the Decisions log before adding entries.
 
 ## How to run
 - `./scripts/check.sh`

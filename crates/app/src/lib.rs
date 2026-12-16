@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod analysis;
+pub mod arrows;
 pub mod board;
 pub mod config;
 pub mod engine_session;
@@ -20,6 +21,10 @@ pub use action::Action;
 pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, format_count, format_lc0_stats,
     format_progress, format_san_line, format_score, project_analysis_rows,
+};
+pub use arrows::{
+    ARROW_HEAD_RADIUS, ARROW_SHAFT_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowOptions,
+    ArrowShapes, EngineArrow, arrow_shapes, engine_arrows,
 };
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,

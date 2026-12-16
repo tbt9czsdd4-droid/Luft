@@ -63,14 +63,15 @@ After completing a milestone's final task:
 
 ## Decisions log
 
-- 2026-12-16: **Bootstrap (`M0.1–M0.2`):** GPL-3.0-or-later (`shakmaty` 0.30.3, `pgn-reader` 0.29.2, `slint`/`slint-build` 1.19.1, `anyhow` 1); no async runtime (`std::thread` + channels + blocking `ureq`); required eval graph (`M7.4`) and debug-only Slint MCP (`dev-mcp`, `compile_error!` in release). Packages `luft-core`, `luft-engine`, `luft` (edition 2024); `unwrap_used`/`expect_used` enforced outside tests; bundled `cburnett` SVGs (`assets/pieces/cburnett/`, GPL-2.0-or-later); `slint::include_modules!()` isolated in `mod ui`.
-- 2026-12-16: **M0.3/M0.4 spikes:** `TouchArea::pointer-event` captures right-drag (omit `moved =>`); 20 `Path` arrows at 10 Hz cost <0.2 ms/tick. Engine crate adds `thiserror` (2), `log` (0.4); Lc0 needs `--show-hidden` for `LogLiveStats`.
-- 2026-12-16: **M1.1–M1.5:** `crates/core` adds `shakmaty`, `thiserror` (tombstone arena, monotonic `NodeId(u32)`). Headless `crates/app/src/lib.rs`: `AppState::apply` -> `Effect`s; `Keymap` `primary` = `Ctrl`/`Cmd`; `MenuBar` routes `menu-action(string)` to `UiController::dispatch`.
-- 2026-12-16: **M2 Import/export:** `pgn-reader` (UTF-8/Latin-1, `[%...]` tags), `arboard` (3, `wayland-data-control`), `rfd` (0.16.1, `xdg-portal`); multi-game `PgnStore`, atomic save, off-thread `FileIoWorker`.
+- 2026-12-16: **Bootstrap (`M0.1–M0.2`):** GPL-3.0-or-later (`shakmaty`, `pgn-reader`, `slint`, `anyhow`); no async runtime (`std::thread` + channels + blocking `ureq`); required eval graph (`M7.4`) and debug-only Slint MCP (`dev-mcp`, `compile_error!` in release). Edition 2024; `unwrap_used`/`expect_used` enforced outside tests; bundled `cburnett` SVGs (GPL-2.0-or-later).
+- 2026-12-16: **M0.3/M0.4 spikes:** `TouchArea::pointer-event` captures right-drag (omit `moved =>`); 20 `Path` arrows at 10 Hz cost <0.2 ms/tick. Lc0 needs `--show-hidden` for `LogLiveStats`.
+- 2026-12-16: **M1.1–M1.5:** Tombstone arena, monotonic `NodeId(u32)`. `Keymap` `primary` = `Ctrl`/`Cmd`; `MenuBar` routes `menu-action(string)` to `UiController::dispatch`.
+- 2026-12-16: **M2 Import/export:** `pgn-reader` (UTF-8/Latin-1, `[%...]` tags), `arboard` (`wayland-data-control`), `rfd` (`xdg-portal`); off-thread `FileIoWorker`.
 - 2026-12-16: **M3.1 TOML config:** `serde`, `toml`, `toml_edit` (0.25, user choice), `directories`: `version = 1`, `LUFT_CONFIG` override, native `uci_options`; broken at load -> defaults + banner, `.bak` on save. Runtime saves patch only the changed key (`patch_config_file`); a file broken after load is left untouched.
 - 2026-12-16: **M3.2 Eval:** side-to-move `UciEval` -> White-POV `Eval`; `Score::Mate { winner, moves }` keeps `mate 0`. `E`: mate -> WDL -> Q -> logistic (lichess `k`).
 - 2026-12-16: **M3.3 Parsers:** lenient `parse_line` keeps side-to-move scores; verbose stats (incl. `node`) are root side-to-move POV; WDL from WL/D.
-- 2026-12-16: **M3.4 Process:** generation-tagged readers; `--show-hidden` for Lc0 (relaunch if detected late); unadvertised options skipped; bounded auto-restart.
-- 2026-12-16: **M3.6 Engine wiring:** user chose White-POV scores and engine launch on first `Space`. `EngineSession` (`EngineLink` for tests), `AnalysisCache` (alpha-beta: per `multipv` slot, reset per search; MCTS: per move, kept).
+- 2026-12-16: **M3.4 Process:** generation-tagged readers; `--show-hidden` for Lc0; unadvertised options skipped; bounded auto-restart.
+- 2026-12-16: **M3.6 Engine wiring:** user chose White-POV scores and engine launch on first `Space`. `AnalysisCache`: alpha-beta per `multipv` slot, reset per search; MCTS per move, kept.
 - 2026-12-16: **M3.5 Search:** pure `SearchMachine` (Nibbler semantics: fresh `SearchId` per search, one `stop` per change). Defaults sent only if advertised; runtime options re-sent on every `Ready`.
-- 2026-12-16: **M3.7 Panel:** user chose alpha-beta default `MultiPV=3` (overridable) and a session-only View -> Lc0 Statistics toggle. Panel rows: `project_analysis_rows` (max 12, PV 12 moves); Lc0 Q/V shown White POV.
+- 2026-12-16: **M3.7 Panel:** user chose alpha-beta default `MultiPV=3` (overridable) and a session-only View -> Lc0 Statistics toggle. Panel: max 12 rows, Lc0 Q/V White POV.
+- 2026-12-16: **M4.1 Arrows:** `arrows.rs` follows Nibbler `81_arrows.js` (alpha-beta hides loss >= 0.10, MCTS needs N >= 1%, best always kept, circle heads). User chose king -> destination castling and a `NextMove`-coloured played-move arrow when it is not already an engine arrow.
