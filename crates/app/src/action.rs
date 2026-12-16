@@ -8,7 +8,7 @@ use luft_core::{BoardDrawing, CastlingMode, Nag, NodeId, Role, Square};
 /// A single command handled by [`crate::state::AppState::apply`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    // --- Game lifecycle ---
+    // --- Game lifecycle & clipboard ---
     /// Start a new empty game from the standard starting position (`Ctrl+N`).
     NewGame,
     /// Start a new game from a custom FEN (Standard or Chess960).
@@ -16,6 +16,8 @@ pub enum Action {
         fen: String,
         castling_mode: CastlingMode,
     },
+    /// Copy the current position's FEN to the system clipboard (`Ctrl+C` when no text field is focused).
+    CopyFen,
 
     // --- Board move input ---
     /// Left-click on a board square (drives click-click piece selection, castling, and moves).

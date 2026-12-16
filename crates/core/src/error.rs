@@ -3,6 +3,7 @@
 use shakmaty::{Role, Square};
 use thiserror::Error;
 
+use crate::fen::FenError;
 use crate::tree::NodeId;
 
 /// Errors returned by chess rule validation, FEN parsing, and game-tree operations.
@@ -28,7 +29,7 @@ pub enum CoreError {
     IllegalSanMove(String),
 
     #[error("invalid FEN: {0}")]
-    InvalidFen(String),
+    InvalidFen(#[from] FenError),
 }
 
 fn format_promotion(promotion: Option<Role>) -> String {

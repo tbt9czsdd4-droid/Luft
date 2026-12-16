@@ -31,6 +31,8 @@ pub enum Effect {
     PositionChanged(NodeId),
     /// The entire game tree was replaced (e.g. `NewGame` or `LoadFen`); external per-node caches must clear.
     GameReplaced,
+    /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
+    CopyToClipboard(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN or illegal move).
     ShowError(String),
 }
@@ -161,6 +163,7 @@ impl AppState {
         match action {
             Action::NewGame => self.replace_game(GameTree::new()),
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
+            Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
 
             Action::ClickSquare(square) => self.click_square(square),
             Action::PlayMove {
@@ -938,13 +941,24 @@ mod tests {
                 .is_empty()
         );
 
-        // Invalid FEN leaves existing game untouched and emits ShowError.
+        // Invalid FEN leaves existing game untouched and emits a clear, specific ShowError.
         let before_id = state.current_node_id();
         let err = state.apply(Action::LoadFen {
             fen: "not a valid fen".to_string(),
             castling_mode: CastlingMode::Standard,
         });
-        assert!(matches!(err.as_slice(), [Effect::ShowError(_)]));
+        assert!(matches!(
+            err.as_slice(),
+            [Effect::ShowError(msg)] if msg.contains("invalid FEN:") && msg.contains("8 ranks")
+        ));
+        assert_eq!(state.current_node_id(), before_id);
+
+        // CopyFen emits CopyToClipboard with the current position's FEN without mutating state.
+        let expected_fen = state.current_position().to_fen();
+        assert_eq!(
+            state.apply(Action::CopyFen),
+            vec![Effect::CopyToClipboard(expected_fen)]
+        );
         assert_eq!(state.current_node_id(), before_id);
 
         // NewGame resets tree, cursor, dirty flag, and emits GameReplaced.

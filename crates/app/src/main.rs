@@ -176,17 +176,55 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
         .collect()
 }
 
-/// UI-thread controller owning `AppState`, drag state, `Keymap`, and cached move-list lookup.
+/// Clipboard write sink abstracted for deterministic headless testing.
+trait ClipboardSink {
+    fn set_text(&mut self, text: &str) -> Result<()>;
+}
+
+/// Lazily initialized system clipboard kept alive for the window lifetime so Linux X11/Wayland
+/// selection ownership persists after copying.
+struct SystemClipboard {
+    inner: Option<arboard::Clipboard>,
+}
+
+impl SystemClipboard {
+    const fn new() -> Self {
+        Self { inner: None }
+    }
+}
+
+impl ClipboardSink for SystemClipboard {
+    fn set_text(&mut self, text: &str) -> Result<()> {
+        if self.inner.is_none() {
+            let clipboard =
+                arboard::Clipboard::new().context("failed to initialize system clipboard")?;
+            self.inner = Some(clipboard);
+        }
+        if let Some(clipboard) = self.inner.as_mut() {
+            clipboard
+                .set_text(text.to_owned())
+                .context("failed to write text to system clipboard")?;
+        }
+        Ok(())
+    }
+}
+
+/// UI-thread controller owning `AppState`, drag state, `Keymap`, clipboard handle, and cached move-list lookup.
 struct UiController {
     state: AppState,
     pointer: BoardPointerController,
     keymap: Keymap,
     pieces: PieceAtlas,
     move_list: MoveListView,
+    clipboard: Box<dyn ClipboardSink>,
 }
 
 impl UiController {
     fn new(pieces: PieceAtlas) -> Self {
+        Self::with_clipboard(pieces, Box::new(SystemClipboard::new()))
+    }
+
+    fn with_clipboard(pieces: PieceAtlas, clipboard: Box<dyn ClipboardSink>) -> Self {
         let state = AppState::new();
         let move_list = project_move_list(&state);
         Self {
@@ -195,6 +233,7 @@ impl UiController {
             keymap: Keymap::default(),
             pieces,
             move_list,
+            clipboard,
         }
     }
 
@@ -284,6 +323,11 @@ impl UiController {
                 Effect::PositionChanged(_) | Effect::GameReplaced => {
                     needs_board = true;
                     needs_move_list = true;
+                }
+                Effect::CopyToClipboard(text) => {
+                    if let Err(err) = self.clipboard.set_text(text) {
+                        eprintln!("luft: {err:#}");
+                    }
                 }
                 Effect::ShowError(msg) => {
                     eprintln!("luft: {msg}");
@@ -689,7 +733,8 @@ mod tests {
         );
         assert_eq!(slint_text_to_key("F", false), Some(Key::char('f')));
         assert_eq!(slint_text_to_key("r", true), Some(Key::char('r')));
-        // ASCII control codes emitted for Ctrl+R (\x12), Ctrl+L (\x0c), Ctrl+N (\x0e) on some X11 setups.
+        // ASCII control codes emitted for Ctrl+C (\x03), Ctrl+R (\x12), Ctrl+L (\x0c), Ctrl+N (\x0e) on some X11 setups.
+        assert_eq!(slint_text_to_key("\u{0003}", true), Some(Key::char('c')));
         assert_eq!(slint_text_to_key("\u{0012}", true), Some(Key::char('r')));
         assert_eq!(slint_text_to_key("\u{000c}", true), Some(Key::char('l')));
         assert_eq!(slint_text_to_key("\u{000e}", true), Some(Key::char('n')));
@@ -710,6 +755,17 @@ mod tests {
         }
     }
 
+    struct RecordingClipboard {
+        writes: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl ClipboardSink for RecordingClipboard {
+        fn set_text(&mut self, text: &str) -> Result<()> {
+            self.writes.borrow_mut().push(text.to_string());
+            Ok(())
+        }
+    }
+
     #[test]
     fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         use slint::platform::WindowEvent;
@@ -723,10 +779,32 @@ mod tests {
 
         let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
         let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
-        let controller = Rc::new(RefCell::new(UiController::new(pieces)));
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        let controller = Rc::new(RefCell::new(UiController::with_clipboard(
+            pieces,
+            Box::new(RecordingClipboard {
+                writes: Rc::clone(&copied),
+            }),
+        )));
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
         controller.borrow_mut().sync_all(&window);
         wire_ui_callbacks(&window, Rc::clone(&controller), true);
+
+        // Pressing Ctrl+C at root must copy the starting FEN EXACTLY ONCE (no double-fire with MenuBar shortcut).
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from(SlintKey::Control),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("c"),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyReleased {
+            text: SharedString::from(SlintKey::Control),
+        });
+        assert_eq!(
+            copied.borrow().as_slice(),
+            ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"],
+            "Ctrl+C must copy the current FEN exactly once"
+        );
 
         // Initial menu state at root.
         assert!(!window.get_menu_board_flipped());
@@ -825,6 +903,19 @@ mod tests {
         assert!(!window.get_menu_is_in_variation());
         assert!(!window.get_menu_can_prev_variation());
         assert!(window.get_menu_can_next_variation());
+
+        // Copy FEN via Edit -> Copy FEN menu callback after 1. e4 e6.
+        let expected_e6_fen = controller.borrow().state.current_position().to_fen();
+        window.invoke_menu_action(SharedString::from(MenuCommand::CopyFen.as_id()));
+        assert_eq!(copied.borrow().len(), 2);
+        assert_eq!(
+            copied.borrow().last().map(String::as_str),
+            Some(expected_e6_fen.as_str())
+        );
+        assert_eq!(
+            expected_e6_fen,
+            "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        );
 
         // New Game via MenuBar callback resets tree and menu enabled states.
         window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));

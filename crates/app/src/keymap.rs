@@ -255,6 +255,11 @@ impl Keymap {
                 action: NewGame,
                 scope: Global,
             },
+            KeyBinding {
+                chord: KeyChord::primary(Key::char('c')),
+                action: CopyFen,
+                scope: NoTextInput,
+            },
             // Board & view toggles
             KeyBinding {
                 chord: KeyChord::unmodified(Key::char('f')),
@@ -401,6 +406,7 @@ mod tests {
             (KeyChord::primary(Key::char('l')), Action::PromoteToMainLine),
             (KeyChord::primary(Key::Backspace), Action::DeleteFromHere),
             (KeyChord::primary(Key::char('n')), Action::NewGame),
+            (KeyChord::primary(Key::char('c')), Action::CopyFen),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
             (KeyChord::unmodified(Key::char('c')), Action::ClearDrawings),
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
@@ -456,6 +462,7 @@ mod tests {
             KeyChord::unmodified(Key::End),
             KeyChord::unmodified(Key::Backspace),
             KeyChord::primary(Key::Backspace),
+            KeyChord::primary(Key::char('c')),
         ] {
             assert_eq!(
                 keymap.lookup(chord, true),

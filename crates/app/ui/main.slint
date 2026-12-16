@@ -201,6 +201,19 @@ export component MainWindow inherits Window {
         }
 
         Menu {
+            title: "Edit";
+
+            MenuItem {
+                title: "Copy FEN";
+                shortcut: @keys(Control + C);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("copy-fen");
+                }
+            }
+        }
+
+        Menu {
             title: "View";
 
             MenuItem {

@@ -1,6 +1,5 @@
 //! Chess960-ready position state and move model backed by `shakmaty`.
 
-use shakmaty::fen::Fen;
 use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
 use shakmaty::{
@@ -9,6 +8,7 @@ use shakmaty::{
 };
 
 use crate::error::CoreError;
+use crate::fen::{parse_fen, serialize_fen, serialize_fen_with_ep_mode};
 
 /// Canonical Chess960-ready record of a played move.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,17 +90,14 @@ impl PositionState {
 
     /// Construct a position from a FEN / X-FEN / Shredder-FEN string.
     pub fn from_fen(fen: &str, castling_mode: CastlingMode) -> Result<Self, CoreError> {
-        let parsed: Fen = fen
-            .trim()
-            .parse()
-            .map_err(|err| CoreError::InvalidFen(format!("{err}")))?;
-        let chess: Chess = parsed
-            .into_position(castling_mode)
-            .map_err(|err| CoreError::InvalidFen(format!("{err}")))?;
-        Ok(Self {
+        parse_fen(fen, castling_mode).map_err(CoreError::from)
+    }
+
+    pub(crate) const fn from_chess(chess: Chess, castling_mode: CastlingMode) -> Self {
+        Self {
             chess,
             castling_mode,
-        })
+        }
     }
 
     /// Access the underlying `shakmaty::Chess` position.
@@ -163,7 +160,12 @@ impl PositionState {
 
     /// Serialize this position as a FEN string (using X-FEN/Shredder-FEN when in Chess960 mode).
     pub fn to_fen(&self) -> String {
-        Fen::from_position(&self.chess, EnPassantMode::Legal).to_string()
+        serialize_fen(self)
+    }
+
+    /// Serialize this position as a FEN string with an explicit [`EnPassantMode`].
+    pub fn to_fen_with_ep_mode(&self, ep_mode: EnPassantMode) -> String {
+        serialize_fen_with_ep_mode(self, ep_mode)
     }
 
     /// All legal moves from this position.
