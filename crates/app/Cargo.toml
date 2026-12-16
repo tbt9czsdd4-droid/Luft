@@ -6,8 +6,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow = "1"
 luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
+slint = "1.19"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[features]
+dev-mcp = ["slint/mcp"]
 
 [lints]
 workspace = true

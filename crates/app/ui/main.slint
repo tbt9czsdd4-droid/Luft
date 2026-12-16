@@ -1,0 +1,51 @@
+export struct BoardSquare {
+    col: int,
+    row: int,
+    is-light: bool,
+    has-piece: bool,
+    piece: image,
+}
+
+export component MainWindow inherits Window {
+    title: "Luft";
+    preferred-width: 720px;
+    preferred-height: 720px;
+    min-width: 360px;
+    min-height: 360px;
+    background: #1f2226;
+
+    in property <[BoardSquare]> squares;
+    in property <color> light-square-color: #f0d9b5;
+    in property <color> dark-square-color: #b58863;
+
+    property <length> board-padding: 16px;
+    property <length> available-size: Math.max(
+        0px,
+        Math.min(root.width - 2 * board-padding, root.height - 2 * board-padding)
+    );
+    property <length> square-size: Math.floor(available-size / 8px) * 1px;
+    property <length> board-size: square-size * 8;
+
+    board := Rectangle {
+        width: board-size;
+        height: board-size;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        clip: true;
+
+        for sq in root.squares : Rectangle {
+            x: sq.col * square-size;
+            y: sq.row * square-size;
+            width: square-size;
+            height: square-size;
+            background: sq.is-light ? root.light-square-color : root.dark-square-color;
+
+            if sq.has-piece : Image {
+                source: sq.piece;
+                width: parent.width;
+                height: parent.height;
+                image-fit: contain;
+            }
+        }
+    }
+}
