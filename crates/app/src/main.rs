@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use luft::{
-    Action, AnalysisCache, AppState, BoardPointerController, ConfigStore, DrainReport, Effect,
-    EngineProfile, EngineSession, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
-    MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate, format_progress,
-    piece_asset_code, project_analysis_rows, project_menu_state, project_move_list,
-    project_promotion_choices, project_squares, promotion_role_from_index,
+    Action, AnalysisCache, AppState, ArrowLabel, ArrowOptions, BoardPointerController, ConfigStore,
+    DrainReport, Effect, EngineProfile, EngineSession, FileIoEvent, FileIoRequest, FileIoWorker,
+    Key, KeyChord, Keymap, MenuCommand, Modifiers, MoveListView, MoveRowKind, PointerMoveUpdate,
+    arrow_layer, format_progress, piece_asset_code, project_analysis_rows, project_menu_state,
+    project_move_list, project_promotion_choices, project_squares, promotion_role_from_index,
 };
+use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -30,8 +31,8 @@ mod ui {
 }
 
 use ui::{
-    AnalysisRow, BoardSquare, EngineMenuItem, GamePickerItem, MainWindow, MoveListRow, MoveToken,
-    PromotionChoice,
+    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, GamePickerItem,
+    MainWindow, MenuChoice, MoveListRow, MoveToken, PromotionChoice,
 };
 
 const DEFAULT_PIECE_SET: &str = "cburnett";
@@ -274,6 +275,8 @@ struct UiController {
     /// Launched lazily on the first `Space`.
     engine: Option<EngineSession>,
     analysis: AnalysisCache,
+    /// Move (UCI) of each engine arrowhead square as last drawn, for one-click play.
+    head_moves: Vec<(Square, String)>,
 }
 
 impl UiController {
@@ -306,6 +309,7 @@ impl UiController {
             engine_factory: Box::new(EngineSession::spawn),
             engine: None,
             analysis: AnalysisCache::new(),
+            head_moves: Vec::new(),
         }
     }
 
@@ -382,6 +386,18 @@ impl UiController {
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
         window.set_menu_show_engine_stats(menu.show_engine_stats);
+        window.set_menu_show_engine_arrows(menu.show_engine_arrows);
+        window.set_menu_show_next_move_arrow(menu.show_next_move_arrow);
+        // Rebuilt every time so a clicked radio item never keeps a stale check mark.
+        let choices: Vec<MenuChoice> = ArrowLabel::ALL
+            .into_iter()
+            .map(|label| MenuChoice {
+                id: SharedString::from(MenuCommand::ArrowLabel(label).as_id()),
+                title: SharedString::from(label.title()),
+                active: label == menu.arrow_label,
+            })
+            .collect();
+        window.set_arrow_label_choices(ModelRc::new(VecModel::from(choices)));
     }
 
     fn sync_engine_menu(&self, window: &MainWindow) {
@@ -436,6 +452,48 @@ impl UiController {
         window.set_analysis_rows(ModelRc::new(VecModel::from(rows)));
     }
 
+    /// Engine arrows (shafts, heads, labels) of the current node's analysis.
+    fn sync_engine_arrows(&mut self, window: &MainWindow) {
+        let layer = self
+            .analysis
+            .get(self.state.current_node_id())
+            .filter(|_| self.state.show_engine_arrows())
+            .map(|analysis| {
+                let options = ArrowOptions {
+                    next_move: self.state.next_move_for_arrows(),
+                    ..ArrowOptions::default()
+                };
+                arrow_layer(
+                    analysis,
+                    self.state.current_position(),
+                    &options,
+                    self.state.arrow_label(),
+                    self.state.board_flipped(),
+                )
+            })
+            .unwrap_or_default();
+        let paths: Vec<BoardArrow> = layer
+            .paths
+            .into_iter()
+            .map(|(commands, class)| BoardArrow {
+                commands: SharedString::from(commands),
+                fill: slint::Color::from_argb_encoded(0xff00_0000 | class.rgb()),
+            })
+            .collect();
+        let labels: Vec<ArrowHeadLabel> = layer
+            .labels
+            .into_iter()
+            .map(|label| ArrowHeadLabel {
+                x: label.x,
+                y: label.y,
+                text: SharedString::from(label.text),
+            })
+            .collect();
+        window.set_engine_arrows(ModelRc::new(VecModel::from(paths)));
+        window.set_engine_arrow_labels(ModelRc::new(VecModel::from(labels)));
+        self.head_moves = layer.head_moves;
+    }
+
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
     fn sync_engine(&mut self, window: &MainWindow) {
         if self.state.analysis_enabled() && self.engine.is_none() {
@@ -451,6 +509,7 @@ impl UiController {
             self.handle_engine_report(&report, window);
         }
         self.sync_analysis_view(window);
+        self.sync_engine_arrows(window);
     }
 
     fn start_engine(&mut self, window: &MainWindow) {
@@ -519,6 +578,9 @@ impl UiController {
         if report.analysis_changed || report.status_changed || self.engine.is_none() {
             self.sync_analysis_view(window);
         }
+        if report.analysis_changed || self.engine.is_none() {
+            self.sync_engine_arrows(window);
+        }
     }
 
     fn switch_engine(&mut self, id: &str, window: &MainWindow) {
@@ -581,10 +643,11 @@ impl UiController {
         }
     }
 
-    fn sync_board(&self, window: &MainWindow) {
+    fn sync_board(&mut self, window: &MainWindow) {
         let squares = build_board_squares(&self.state, &self.pointer, &self.pieces);
         window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
         self.sync_drag_ghost(window);
+        self.sync_engine_arrows(window);
 
         if let Some(pending) = self.state.pending_promotion() {
             let choices: Vec<PromotionChoice> =
@@ -860,9 +923,10 @@ fn wire_ui_callbacks(
                 let UiController {
                     ref mut state,
                     ref mut pointer,
+                    ref head_moves,
                     ..
                 } = *ctrl;
-                let effects = pointer.on_left_down(nx, ny, state);
+                let effects = pointer.on_left_down(nx, ny, state, head_moves);
                 ctrl.apply_effects(&effects, &win);
             });
         }
@@ -1468,11 +1532,73 @@ mod tests {
             "display options never touch the engine"
         );
 
-        // Navigating stops the search once; stale output is dropped; then the new node is searched.
-        controller
-            .borrow_mut()
-            .dispatch(&window, Action::PlayUciMove("e2e4".to_owned()));
+        // Arrows: two shafts, then two heads, each head labelled with the White-POV score.
+        let arrow_fills = || -> Vec<u32> {
+            use slint::Model;
+            window
+                .get_engine_arrows()
+                .iter()
+                .map(|a| a.fill.as_argb_encoded() & 0x00ff_ffff)
+                .collect()
+        };
+        let labels = || -> Vec<String> {
+            use slint::Model;
+            window
+                .get_engine_arrow_labels()
+                .iter()
+                .map(|l| l.text.to_string())
+                .collect()
+        };
+        assert_eq!(
+            arrow_fills(),
+            [0x66aaaa, 0x66aa66, 0x66aaaa, 0x66aa66],
+            "best e4 and good d4"
+        );
+        assert_eq!(labels(), ["+0.3", "+0.2"]);
+        // `A` hides arrows and labels; the View menu shows them again.
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: SharedString::from("a"),
+        });
+        assert!(!window.get_menu_show_engine_arrows());
+        assert!(arrow_fills().is_empty() && labels().is_empty());
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineArrows.as_id()));
+        assert!(window.get_menu_show_engine_arrows());
+        assert_eq!(arrow_fills().len(), 4);
+        // Label choice from the View menu; the radio items follow it.
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::ArrowLabel(ArrowLabel::Rank).as_id(),
+        ));
+        assert_eq!(labels(), ["1", "2"]);
+        {
+            use slint::Model;
+            let active: Vec<_> = window
+                .get_arrow_label_choices()
+                .iter()
+                .filter(|c| c.active)
+                .map(|c| c.title.to_string())
+                .collect();
+            assert_eq!(active, ["Rank"]);
+        }
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::ArrowLabel(ArrowLabel::Score).as_id(),
+        ));
+
+        // Clicking the e4 arrowhead plays 1. e4. Navigating stops the search once; stale output
+        // is dropped; then the new node is searched.
+        let e4 = (4.5 / 8.0, 4.5 / 8.0);
+        window.invoke_board_left_down(e4.0, e4.1);
+        window.invoke_board_left_up(e4.0, e4.1);
+        assert_eq!(
+            controller
+                .borrow()
+                .state
+                .current_node()
+                .incoming()
+                .map(|m| m.san.clone()),
+            Some("e4".to_owned())
+        );
         assert_eq!(link.take(), ["stop"]);
+        assert!(arrow_fills().is_empty(), "no analysis for the new node yet");
         assert!(rows().is_empty());
         send(line("info depth 13 score cp 99 pv d2d4"));
         send(line("bestmove e2e4"));

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use crate::arrows::ArrowLabel;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
 /// A single command handled by [`crate::state::AppState::apply`].
@@ -110,6 +111,10 @@ pub enum Action {
     FlipBoard,
     /// Show or hide engine analysis arrows (`A`).
     ToggleArrows,
+    /// Choose what engine arrowheads show (View menu, session only).
+    SetArrowLabel(ArrowLabel),
+    /// Show or hide the arrow of the move played next in the game (View menu, session only).
+    ToggleNextMoveArrow,
     /// Show or hide the evaluation bar (`B`).
     ToggleEvalBar,
 

@@ -65,7 +65,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 ## M4: Arrows, eval bar, line preview
 
 - [x] **M4.1** Implement engine arrow ranking, filtering, and geometry in `crates/core`/`crates/app`: alpha-beta (`multipv`) vs MCTS (visit count `N`, filter `N > 1%`), Nibbler `E`-loss colour buckets (best, good < 0.02, bad < 0.04, terrible), longest-arrow-underneath ordering, optional actual-next-move arrow, and unit tests.
-- [ ] **M4.2** Render engine arrows on the Slint board (`Path` layer) with optional arrowhead labels (score, N%, policy, or rank), `ToggleArrows` (`A`), and click-on-target-square to play the arrow's move.
+- [x] **M4.2** Render engine arrows on the Slint board (`Path` layer) with optional arrowhead labels (score, N%, policy, or rank), `ToggleArrows` (`A`), and click-on-target-square to play the arrow's move.
 - [ ] **M4.3** Build evaluation bar driven by `E` with mate display, board-flip orientation, configurable placement (left, right, or hidden), and `ToggleEvalBar` (`B`).
 - [ ] **M4.4** Add hover-to-preview for analysis lines on the board (without changing or restarting the active engine search) and shortcuts to play top moves (`Enter`, `F2`, `F3`, `F4`).
 

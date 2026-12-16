@@ -253,7 +253,16 @@ impl BoardPointerController {
     }
 
     /// Handle left mouse button press at normalized board coordinates `(nx, ny)`.
-    pub fn on_left_down(&mut self, nx: f32, ny: f32, state: &mut AppState) -> Vec<Effect> {
+    ///
+    /// `head_moves` maps engine arrowhead squares to their moves (UCI): with nothing selected,
+    /// pressing a head square that holds no side-to-move piece plays that move.
+    pub fn on_left_down(
+        &mut self,
+        nx: f32,
+        ny: f32,
+        state: &mut AppState,
+        head_moves: &[(Square, String)],
+    ) -> Vec<Effect> {
         self.press = None;
         let flipped = state.board_flipped();
         let Some(square) = normalized_to_square(nx, ny, flipped) else {
@@ -263,6 +272,16 @@ impl BoardPointerController {
         // Clicking the board while a promotion picker is open dismisses it.
         if state.pending_promotion().is_some() {
             return state.apply(Action::ClickSquare(square));
+        }
+
+        if state.selected_square().is_none()
+            && state
+                .current_position()
+                .piece_at(square)
+                .is_none_or(|piece| piece.color != state.current_position().turn())
+            && let Some((_, uci)) = head_moves.iter().find(|(head, _)| *head == square)
+        {
+            return state.apply(Action::PlayUciMove(uci.clone()));
         }
 
         // If a square is already selected and this square is a legal move (including castling
@@ -538,6 +557,41 @@ mod tests {
     }
 
     #[test]
+    fn pressing_an_arrowhead_square_plays_its_move_unless_a_piece_is_selected() {
+        let heads = [
+            (Square::E4, "e2e4".to_owned()),
+            (Square::F3, "g1f3".to_owned()),
+        ];
+        let mut state = AppState::new();
+        let mut pointer = BoardPointerController::new();
+        let (f3x, f3y) = square_center_norm(Square::F3, false);
+
+        // A selected piece keeps click-click semantics: f3 is no target of b1, so it deselects.
+        let (b1x, b1y) = square_center_norm(Square::B1, false);
+        pointer.on_left_down(b1x, b1y, &mut state, &heads);
+        pointer.on_left_up(b1x, b1y, &mut state);
+        assert_eq!(state.selected_square(), Some(Square::B1));
+        pointer.on_left_down(f3x, f3y, &mut state, &heads);
+        assert_eq!(state.selected_square(), None);
+        assert_eq!(state.current_node_id(), state.tree().root());
+
+        // Nothing selected: the head plays its arrow's move.
+        let effects = pointer.on_left_down(f3x, f3y, &mut state, &heads);
+        assert!(matches!(effects.first(), Some(Effect::PositionChanged(_))));
+        assert_eq!(
+            state.current_node().incoming().map(|m| m.san.as_str()),
+            Some("Nf3")
+        );
+        // The press is consumed: releasing does nothing more.
+        assert!(pointer.on_left_up(f3x, f3y, &mut state).is_empty());
+
+        // A side-to-move piece on a head square is selected, not played over.
+        let (g8x, g8y) = square_center_norm(Square::G8, false);
+        pointer.on_left_down(g8x, g8y, &mut state, &[(Square::G8, "e2e4".to_owned())]);
+        assert_eq!(state.selected_square(), Some(Square::G8));
+    }
+
+    #[test]
     fn pointer_controller_supports_click_click_drag_drop_and_re_click_deselect() {
         let mut state = AppState::new();
         let mut pointer = BoardPointerController::new();
@@ -545,7 +599,7 @@ mod tests {
         // Click e2 down + up without moving -> e2 stays selected.
         let (e2x, e2y) = square_center_norm(Square::E2, false);
         assert_eq!(
-            pointer.on_left_down(e2x, e2y, &mut state),
+            pointer.on_left_down(e2x, e2y, &mut state, &[]),
             vec![Effect::SyncBoard]
         );
         assert_eq!(state.selected_square(), Some(Square::E2));
@@ -553,7 +607,7 @@ mod tests {
         assert_eq!(state.selected_square(), Some(Square::E2));
 
         // Second click on e2 down + up without dragging -> deselects e2.
-        assert!(pointer.on_left_down(e2x, e2y, &mut state).is_empty());
+        assert!(pointer.on_left_down(e2x, e2y, &mut state, &[]).is_empty());
         assert_eq!(
             pointer.on_left_up(e2x, e2y, &mut state),
             vec![Effect::SyncBoard]
@@ -561,7 +615,7 @@ mod tests {
         assert_eq!(state.selected_square(), None);
 
         // Drag e2 -> e4: crossing threshold activates ghost and hides e2 piece.
-        pointer.on_left_down(e2x, e2y, &mut state);
+        pointer.on_left_down(e2x, e2y, &mut state, &[]);
         let (e4x, e4y) = square_center_norm(Square::E4, false);
         assert_eq!(
             pointer.on_pointer_move(e4x, e4y, false),
@@ -597,7 +651,7 @@ mod tests {
 
         // Drag Black pawn e7 to an illegal square e4 -> snaps back and clears selection without error.
         let (e7x, e7y) = square_center_norm(Square::E7, false);
-        pointer.on_left_down(e7x, e7y, &mut state);
+        pointer.on_left_down(e7x, e7y, &mut state, &[]);
         pointer.on_pointer_move(e4x, e4y, false);
         let effects = pointer.on_left_up(e4x, e4y, &mut state);
         assert_eq!(effects, vec![Effect::SyncBoard]);
@@ -619,7 +673,7 @@ mod tests {
 
         let (a7x, a7y) = square_center_norm(Square::A7, true);
         let (a8x, a8y) = square_center_norm(Square::A8, true);
-        pointer.on_left_down(a7x, a7y, &mut state);
+        pointer.on_left_down(a7x, a7y, &mut state, &[]);
         pointer.on_pointer_move(a8x, a8y, true);
         let effects = pointer.on_left_up(a8x, a8y, &mut state);
         assert_eq!(effects, vec![Effect::SyncBoard]);

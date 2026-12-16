@@ -5,6 +5,7 @@
 //! shortcuts and board/move-list interactions.
 
 use crate::action::Action;
+use crate::arrows::ArrowLabel;
 use crate::keymap::Keymap;
 use crate::state::AppState;
 
@@ -23,6 +24,9 @@ pub enum MenuCommand {
     SmartPaste,
     // View
     FlipBoard,
+    ShowEngineArrows,
+    ShowNextMoveArrow,
+    ArrowLabel(ArrowLabel),
     ShowEngineStats,
     // Engine
     ToggleAnalysis,
@@ -43,7 +47,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 30] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -53,6 +57,14 @@ impl MenuCommand {
         Self::CopyPgn,
         Self::SmartPaste,
         Self::FlipBoard,
+        Self::ShowEngineArrows,
+        Self::ShowNextMoveArrow,
+        Self::ArrowLabel(ArrowLabel::Score),
+        Self::ArrowLabel(ArrowLabel::Winrate),
+        Self::ArrowLabel(ArrowLabel::Visits),
+        Self::ArrowLabel(ArrowLabel::Policy),
+        Self::ArrowLabel(ArrowLabel::Rank),
+        Self::ArrowLabel(ArrowLabel::None),
         Self::ShowEngineStats,
         Self::ToggleAnalysis,
         Self::FirstMove,
@@ -80,6 +92,16 @@ impl MenuCommand {
             Self::CopyPgn => "copy-pgn",
             Self::SmartPaste => "smart-paste",
             Self::FlipBoard => "flip-board",
+            Self::ShowEngineArrows => "show-engine-arrows",
+            Self::ShowNextMoveArrow => "show-next-move-arrow",
+            Self::ArrowLabel(label) => match label {
+                ArrowLabel::Score => "arrow-label-score",
+                ArrowLabel::Winrate => "arrow-label-winrate",
+                ArrowLabel::Visits => "arrow-label-visits",
+                ArrowLabel::Policy => "arrow-label-policy",
+                ArrowLabel::Rank => "arrow-label-rank",
+                ArrowLabel::None => "arrow-label-none",
+            },
             Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
             Self::FirstMove => "first-move",
@@ -108,6 +130,14 @@ impl MenuCommand {
             "copy-pgn" => Some(Self::CopyPgn),
             "smart-paste" => Some(Self::SmartPaste),
             "flip-board" => Some(Self::FlipBoard),
+            "show-engine-arrows" => Some(Self::ShowEngineArrows),
+            "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
+            "arrow-label-score" => Some(Self::ArrowLabel(ArrowLabel::Score)),
+            "arrow-label-winrate" => Some(Self::ArrowLabel(ArrowLabel::Winrate)),
+            "arrow-label-visits" => Some(Self::ArrowLabel(ArrowLabel::Visits)),
+            "arrow-label-policy" => Some(Self::ArrowLabel(ArrowLabel::Policy)),
+            "arrow-label-rank" => Some(Self::ArrowLabel(ArrowLabel::Rank)),
+            "arrow-label-none" => Some(Self::ArrowLabel(ArrowLabel::None)),
             "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
             "first-move" => Some(Self::FirstMove),
@@ -137,6 +167,9 @@ impl MenuCommand {
             Self::CopyPgn => Action::CopyPgn,
             Self::SmartPaste => Action::SmartPaste,
             Self::FlipBoard => Action::FlipBoard,
+            Self::ShowEngineArrows => Action::ToggleArrows,
+            Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
+            Self::ArrowLabel(label) => Action::SetArrowLabel(label),
             Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::FirstMove => Action::FirstMove,
@@ -165,6 +198,9 @@ impl MenuCommand {
             Self::CopyPgn => "Copy PGN",
             Self::SmartPaste => "Smart Paste",
             Self::FlipBoard => "Flip Board",
+            Self::ShowEngineArrows => "Engine Arrows",
+            Self::ShowNextMoveArrow => "Played-Move Arrow",
+            Self::ArrowLabel(label) => label.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
             Self::FirstMove => "First Move",
@@ -200,6 +236,9 @@ impl MenuCommand {
             | Self::CopyPgn
             | Self::SmartPaste
             | Self::FlipBoard
+            | Self::ShowEngineArrows
+            | Self::ShowNextMoveArrow
+            | Self::ArrowLabel(_)
             | Self::ShowEngineStats
             | Self::ToggleAnalysis => true,
             Self::ChooseGame => menu_state.has_multiple_games,
@@ -222,6 +261,9 @@ pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
     pub analysis_enabled: bool,
+    pub show_engine_arrows: bool,
+    pub show_next_move_arrow: bool,
+    pub arrow_label: ArrowLabel,
     pub show_engine_stats: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -241,6 +283,9 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
         analysis_enabled: state.analysis_enabled(),
+        show_engine_arrows: state.show_engine_arrows(),
+        show_next_move_arrow: state.show_next_move_arrow(),
+        arrow_label: state.arrow_label(),
         show_engine_stats: state.show_engine_stats(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
@@ -277,7 +322,11 @@ mod tests {
             // Menu-only commands have no default shortcut; all others do.
             if matches!(
                 cmd,
-                MenuCommand::SavePgnAs | MenuCommand::ChooseGame | MenuCommand::ShowEngineStats
+                MenuCommand::SavePgnAs
+                    | MenuCommand::ChooseGame
+                    | MenuCommand::ShowEngineStats
+                    | MenuCommand::ShowNextMoveArrow
+                    | MenuCommand::ArrowLabel(_)
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
             } else {

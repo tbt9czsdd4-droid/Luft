@@ -21,6 +21,13 @@ export struct BoardArrow {
     fill: color,
 }
 
+export struct ArrowHeadLabel {
+    // Head centre in board fractions (0..1).
+    x: float,
+    y: float,
+    text: string,
+}
+
 export struct PromotionChoice {
     col: int,
     row: int,
@@ -73,6 +80,13 @@ export struct EngineMenuItem {
     active: bool,
 }
 
+// One radio-style menu choice; `id` is the `menu-action` command id.
+export struct MenuChoice {
+    id: string,
+    title: string,
+    active: bool,
+}
+
 component NavButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -116,7 +130,9 @@ export component MainWindow inherits Window {
     // Board state projected from Rust `AppState`.
     in property <[BoardSquare]> squares;
     in property <[BoardArrow]> user-drawings;
+    // Engine arrows in paint order (all shafts, then all heads) and their head labels.
     in property <[BoardArrow]> engine-arrows;
+    in property <[ArrowHeadLabel]> engine-arrow-labels;
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
 
@@ -152,6 +168,9 @@ export component MainWindow inherits Window {
     in property <[EngineMenuItem]> engine-profiles;
 
     in-out property <bool> menu-show-engine-stats: false;
+    in-out property <bool> menu-show-engine-arrows: true;
+    in-out property <bool> menu-show-next-move-arrow: false;
+    in property <[MenuChoice]> arrow-label-choices;
 
     // Analysis panel: engine status (name · state · progress) and ranked lines of the current node.
     in property <bool> engine-visible: false;
@@ -339,6 +358,48 @@ export component MainWindow inherits Window {
                     root.menu-action("flip-board");
                 }
             }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Engine Arrows";
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked <=> root.menu-show-engine-arrows;
+                shortcut: @keys(A);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-engine-arrows");
+                }
+            }
+
+            MenuItem {
+                title: "Played-Move Arrow";
+                enabled: !root.game-picker-open;
+                checkable: true;
+                checked <=> root.menu-show-next-move-arrow;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-next-move-arrow");
+                }
+            }
+
+            Menu {
+                title: "Arrow Labels";
+
+                for choice in root.arrow-label-choices : MenuItem {
+                    title: choice.title;
+                    enabled: !root.game-picker-open;
+                    checkable: true;
+                    checked: choice.active;
+                    activated => {
+                        key-handler.focus();
+                        root.menu-action(choice.id);
+                    }
+                }
+            }
+
+            MenuSeparator {}
 
             MenuItem {
                 title: "Lc0 Statistics";
@@ -642,6 +703,19 @@ export component MainWindow inherits Window {
                 viewbox-height: 800;
                 commands: arrow.commands;
                 fill: arrow.fill;
+            }
+
+            for label in root.engine-arrow-labels : Text {
+                width: square-size * 0.5;
+                height: square-size * 0.3;
+                x: label.x * board-size - self.width / 2;
+                y: label.y * board-size - self.height / 2;
+                text: label.text;
+                font-size: Math.max(7px, square-size * 0.13);
+                font-weight: 700;
+                color: #000000;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
 
             // Board pointer capture overlay (omit `moved =>` so right-button drag events flow cleanly).

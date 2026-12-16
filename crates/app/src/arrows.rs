@@ -10,6 +10,9 @@
 //!   longest (Manhattan) first so long arrows sit underneath, ties with fewer visits first.
 //! - Castling arrows run king -> king destination; knight arrows are straight.
 //!
+//! [`arrow_layer`] turns the arrows into paint-ordered paths (all shafts, then all heads), head
+//! labels ([`ArrowLabel`]), and the one-click moves of the head squares.
+//!
 //! Luft's played-move arrow (optional) differs from Nibbler: when the move actually played next
 //! is not one of the kept engine arrows it is still drawn, in its own [`ArrowClass::NextMove`]
 //! colour; when it is, the engine arrow is only marked [`EngineArrow::is_next_move`].
@@ -17,7 +20,9 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use luft_core::{EngineKind, Move, PositionState, Square, standard_castle_king_dest};
+use luft_core::{
+    Color, EngineKind, Eval, Move, PositionState, Score, Square, standard_castle_king_dest,
+};
 
 use crate::analysis::{AnalysisLine, NodeAnalysis};
 use crate::board::square_to_grid;
@@ -43,6 +48,63 @@ pub enum ArrowClass {
     Terrible,
     /// The move played next in the game, shown although it is not one of the engine arrows.
     NextMove,
+}
+
+impl ArrowClass {
+    /// Fill colour as `0xRRGGBB` (Nibbler's palette).
+    #[must_use]
+    pub const fn rgb(self) -> u32 {
+        match self {
+            Self::Best => 0x66_aa_aa,
+            Self::Good => 0x66_aa_66,
+            Self::Bad => 0xcc_cc_66,
+            Self::Terrible => 0xcc_66_66,
+            Self::NextMove => 0xcc_99_66,
+        }
+    }
+}
+
+/// What the arrowhead label shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ArrowLabel {
+    /// White-POV engine score, compact (`+0.3`, `-12`, `#5`, `#-3`).
+    #[default]
+    Score,
+    /// White-POV expected score in whole percent (`54`); `100`/`0` only for mates.
+    Winrate,
+    /// Share of the node's visits in whole percent (MCTS; alpha-beta falls back to the score).
+    Visits,
+    /// Lc0 policy in whole percent (falls back to the score without verbose stats).
+    Policy,
+    /// 1-based rank of the line (= analysis panel row).
+    Rank,
+    /// Plain heads.
+    None,
+}
+
+impl ArrowLabel {
+    /// Every label type in menu order.
+    pub const ALL: [Self; 6] = [
+        Self::Score,
+        Self::Winrate,
+        Self::Visits,
+        Self::Policy,
+        Self::Rank,
+        Self::None,
+    ];
+
+    /// Menu title.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Score => "Score",
+            Self::Winrate => "Winrate (White)",
+            Self::Visits => "Visits % (Lc0)",
+            Self::Policy => "Policy (Lc0)",
+            Self::Rank => "Rank",
+            Self::None => "None",
+        }
+    }
 }
 
 /// Filter thresholds and the optional played-move arrow.
@@ -263,6 +325,132 @@ pub fn arrow_shapes(arrow: &EngineArrow, flipped: bool) -> ArrowShapes {
         )
     });
     ArrowShapes { shaft, head }
+}
+
+/// A label drawn centred on an arrowhead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadLabel {
+    /// Head centre in board fractions (`0..1`, left to right, top to bottom).
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+}
+
+/// Everything the engine-arrow layer of the board needs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArrowLayer {
+    /// `Path` commands and their class in paint order: every shaft, then every head.
+    pub paths: Vec<(String, ArrowClass)>,
+    /// Head labels (painted above the paths).
+    pub labels: Vec<HeadLabel>,
+    /// Move (UCI) played by a click on each head square.
+    pub head_moves: Vec<(Square, String)>,
+}
+
+/// Arrows of `analysis` for the board: geometry for the orientation, head labels, and
+/// one-click moves.
+#[must_use]
+pub fn arrow_layer(
+    analysis: &NodeAnalysis,
+    position: &PositionState,
+    options: &ArrowOptions,
+    label: ArrowLabel,
+    flipped: bool,
+) -> ArrowLayer {
+    let arrows = engine_arrows(analysis, position, options);
+    let lines = analysis.ranked_lines();
+    let total = analysis.total_visits().filter(|&n| n > 0);
+    let mut layer = ArrowLayer::default();
+    let mut heads = Vec::new();
+    for arrow in &arrows {
+        let shapes = arrow_shapes(arrow, flipped);
+        if !shapes.shaft.is_empty() {
+            layer.paths.push((shapes.shaft, arrow.class));
+        }
+        if let Some(head) = shapes.head {
+            heads.push((head, arrow.class));
+            let line = arrow.rank.and_then(|rank| lines.get(rank).copied());
+            let text = label_text(arrow, line, total, label);
+            if !text.is_empty() {
+                let (x, y) = square_centre(arrow.to, flipped);
+                layer.labels.push(HeadLabel {
+                    x: x / ARROW_VIEWBOX_SIZE,
+                    y: y / ARROW_VIEWBOX_SIZE,
+                    text,
+                });
+            }
+            layer.head_moves.push((arrow.to, arrow.uci.clone()));
+        }
+    }
+    layer.paths.extend(heads);
+    layer
+}
+
+/// Head label of `arrow` (`line` = its analysis line, `total` = the node's visits).
+fn label_text(
+    arrow: &EngineArrow,
+    line: Option<&AnalysisLine>,
+    total: Option<u64>,
+    label: ArrowLabel,
+) -> String {
+    let Some(line) = line else {
+        return String::new();
+    };
+    let score = || line.best_eval().map(compact_score).unwrap_or_default();
+    match label {
+        ArrowLabel::None => String::new(),
+        ArrowLabel::Score => score(),
+        ArrowLabel::Winrate => line.best_eval().map(winrate).unwrap_or_default(),
+        #[allow(clippy::cast_precision_loss)] // display only
+        ArrowLabel::Visits => match (line.visits(), total) {
+            (Some(n), Some(total)) => format!("{:.0}", 100.0 * n as f64 / total as f64),
+            _ => score(),
+        },
+        ArrowLabel::Policy => line
+            .stats
+            .as_ref()
+            .and_then(|s| s.p_percent)
+            .map_or_else(score, |p| format!("{p:.0}")),
+        ArrowLabel::Rank => arrow.rank.map(|r| (r + 1).to_string()).unwrap_or_default(),
+    }
+}
+
+/// White-POV score short enough for a head: tenths of a pawn below 10, whole pawns above.
+fn compact_score(eval: Eval) -> String {
+    match eval.score {
+        Some(Score::Cp(cp)) => {
+            let tenths = (f64::from(cp) / 10.0).round();
+            if tenths == 0.0 {
+                "0.0".to_owned()
+            } else if tenths.abs() < 100.0 {
+                format!("{:+.1}", tenths / 10.0)
+            } else {
+                format!("{:+.0}", f64::from(cp) / 100.0)
+            }
+        }
+        Some(Score::Mate { winner, moves }) => match winner {
+            Color::White => format!("#{moves}"),
+            Color::Black => format!("#-{moves}"),
+        },
+        None => winrate(eval),
+    }
+}
+
+/// White-POV expected score in whole percent; `100` and `0` are kept for mates.
+fn winrate(eval: Eval) -> String {
+    let Some(e) = eval.expected_score() else {
+        return String::new();
+    };
+    let mate = |side| matches!(eval.score, Some(Score::Mate { winner, .. }) if winner == side);
+    let percent = (e * 100.0).round();
+    let percent = if percent >= 100.0 && !mate(Color::White) {
+        99.0
+    } else if percent <= 0.0 && !mate(Color::Black) {
+        1.0
+    } else {
+        percent
+    };
+    format!("{percent:.0}")
 }
 
 fn square_centre(square: Square, flipped: bool) -> (f32, f32) {
@@ -596,5 +784,99 @@ mod tests {
 
         e4.has_head = false;
         assert_eq!(arrow_shapes(&e4, false).head, None);
+    }
+
+    #[test]
+    fn layer_paints_shafts_then_heads_with_labels_and_head_moves() {
+        let mut lines = vec![
+            line("g1f3", 1, Some(31), Some(600)),
+            line("e2e4", 2, Some(-4), Some(300)),
+            line("d2d4", 3, None, Some(100)),
+        ];
+        if let Some(stats) = lines[0].stats.as_mut() {
+            stats.p_percent = Some(41.6);
+        }
+        let mut node = analysis(EngineKind::Mcts, lines);
+        node.root_visits = Some(1000);
+        let root = PositionState::initial();
+        let layer = |label| arrow_layer(&node, &root, &ArrowOptions::default(), label, false);
+
+        let score = layer(ArrowLabel::Score);
+        // Three shafts (drawn longest first), then three heads.
+        assert_eq!(score.paths.len(), 6);
+        assert!(score.paths[..3].iter().all(|(c, _)| !c.contains(" A ")));
+        assert!(score.paths[3..].iter().all(|(c, _)| c.contains(" A ")));
+        assert_eq!(
+            score.head_moves,
+            // Draw order: equal lengths put fewer visits (d4) first.
+            [
+                (Square::F3, "g1f3".to_owned()),
+                (Square::D4, "d2d4".to_owned()),
+                (Square::E4, "e2e4".to_owned()),
+            ]
+        );
+        let texts = |layer: &ArrowLayer| {
+            layer
+                .labels
+                .iter()
+                .map(|l| l.text.clone())
+                .collect::<Vec<_>>()
+        };
+        // d4 has no score at all: no label.
+        assert_eq!(texts(&score), ["+0.3", "0.0"]);
+        // f3 head centre in board fractions.
+        assert_eq!((score.labels[0].x, score.labels[0].y), (0.6875, 0.6875));
+
+        assert_eq!(texts(&layer(ArrowLabel::Visits)), ["60", "10", "30"]);
+        assert_eq!(texts(&layer(ArrowLabel::Rank)), ["1", "3", "2"]);
+        // Without verbose policy the score stands in.
+        assert_eq!(texts(&layer(ArrowLabel::Policy)), ["42", "0.0"]);
+        assert_eq!(texts(&layer(ArrowLabel::Winrate)), ["53", "50"]);
+        assert!(layer(ArrowLabel::None).labels.is_empty());
+
+        // Alpha-beta has no visits: the visit label falls back to the score.
+        let ab = analysis(EngineKind::AlphaBeta, vec![line("e2e4", 1, Some(25), None)]);
+        let ab_layer = arrow_layer(
+            &ab,
+            &root,
+            &ArrowOptions::default(),
+            ArrowLabel::Visits,
+            false,
+        );
+        assert_eq!(texts(&ab_layer), ["+0.3"]);
+    }
+
+    #[test]
+    fn head_scores_are_compact_and_winrates_keep_certainty_for_mates() {
+        let cp = |cp| Eval {
+            score: Some(Score::Cp(cp)),
+            ..Eval::default()
+        };
+        let mate = |winner, moves| Eval {
+            score: Some(Score::Mate { winner, moves }),
+            ..Eval::default()
+        };
+        let shown: Vec<_> = [cp(0), cp(-4), cp(34), cp(35), cp(-149), cp(994), cp(1260)]
+            .into_iter()
+            .map(compact_score)
+            .collect();
+        assert_eq!(shown, ["0.0", "0.0", "+0.3", "+0.4", "-1.5", "+9.9", "+13"]);
+        assert_eq!(compact_score(mate(Color::White, 5)), "#5");
+        assert_eq!(compact_score(mate(Color::Black, 2)), "#-2");
+
+        assert_eq!(winrate(cp(5000)), "99");
+        assert_eq!(winrate(cp(-5000)), "1");
+        assert_eq!(winrate(mate(Color::White, 3)), "100");
+        assert_eq!(winrate(mate(Color::Black, 3)), "0");
+        assert_eq!(winrate(Eval::default()), "");
+    }
+
+    #[test]
+    fn arrow_colours_follow_nibblers_palette() {
+        assert_eq!(ArrowClass::Best.rgb(), 0x66aaaa);
+        assert_eq!(ArrowClass::Good.rgb(), 0x66aa66);
+        assert_eq!(ArrowClass::Bad.rgb(), 0xcccc66);
+        assert_eq!(ArrowClass::Terrible.rgb(), 0xcc6666);
+        assert_eq!(ArrowClass::NextMove.rgb(), 0xcc9966);
     }
 }

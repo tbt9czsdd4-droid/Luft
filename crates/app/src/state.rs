@@ -7,11 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use luft_core::{
-    CastlingMode, Color, CoreError, GameNode, GameTree, NodeAnnotations, NodeId, PositionState,
-    Role, Square,
+    CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId,
+    PositionState, Role, Square,
 };
 
 use crate::action::Action;
+use crate::arrows::ArrowLabel;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 
@@ -80,6 +81,8 @@ pub struct AppState {
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
+    arrow_label: ArrowLabel,
+    show_next_move_arrow: bool,
     show_eval_bar: bool,
     analysis_enabled: bool,
     show_engine_stats: bool,
@@ -111,6 +114,8 @@ impl AppState {
             selected_square: None,
             pending_promotion: None,
             show_engine_arrows: true,
+            arrow_label: ArrowLabel::default(),
+            show_next_move_arrow: false,
             show_eval_bar: true,
             analysis_enabled: false,
             show_engine_stats: false,
@@ -203,6 +208,29 @@ impl AppState {
     /// Whether engine analysis arrows are enabled.
     pub const fn show_engine_arrows(&self) -> bool {
         self.show_engine_arrows
+    }
+
+    /// What engine arrowheads show.
+    pub const fn arrow_label(&self) -> ArrowLabel {
+        self.arrow_label
+    }
+
+    /// Whether the arrow of the move played next in the game is shown.
+    pub const fn show_next_move_arrow(&self) -> bool {
+        self.show_next_move_arrow
+    }
+
+    /// The move played next from the current node (its main continuation), if the
+    /// played-move arrow is enabled.
+    pub fn next_move_for_arrows(&self) -> Option<Move> {
+        if !self.show_next_move_arrow {
+            return None;
+        }
+        let child = self.tree().main_child(self.current).ok().flatten()?;
+        self.tree()
+            .node(child)
+            .and_then(GameNode::incoming)
+            .map(|record| record.mv)
     }
 
     /// Whether the evaluation bar is enabled.
@@ -459,6 +487,15 @@ impl AppState {
             }
             Action::ToggleArrows => {
                 self.show_engine_arrows = !self.show_engine_arrows;
+                vec![Effect::SyncBoard]
+            }
+            Action::SetArrowLabel(label) => {
+                // Always re-sync: the menu radio items must reflect the choice even if unchanged.
+                self.arrow_label = label;
+                vec![Effect::SyncBoard]
+            }
+            Action::ToggleNextMoveArrow => {
+                self.show_next_move_arrow = !self.show_next_move_arrow;
                 vec![Effect::SyncBoard]
             }
             Action::ToggleEvalBar => {
@@ -1200,6 +1237,34 @@ mod tests {
         dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::Home));
         assert!(dispatch_key(&mut state, &keymap, KeyChord::primary(Key::Backspace)).is_empty());
         assert_eq!(state.current_node_id(), root);
+    }
+
+    #[test]
+    fn arrow_label_and_played_move_arrow_options() {
+        let mut state = AppState::new();
+        assert_eq!(state.arrow_label(), ArrowLabel::Score);
+        assert!(!state.show_next_move_arrow());
+        assert_eq!(
+            state.apply(Action::SetArrowLabel(ArrowLabel::Rank)),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(state.arrow_label(), ArrowLabel::Rank);
+
+        // 1. e4 (1. d4): the played move is the main continuation, only when enabled.
+        let root = state.current_node_id();
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        state.apply(Action::SelectNode(root));
+        state.apply(Action::PlaySanMove("d4".to_string()));
+        state.apply(Action::SelectNode(root));
+        assert_eq!(state.next_move_for_arrows(), None);
+        assert_eq!(
+            state.apply(Action::ToggleNextMoveArrow),
+            vec![Effect::SyncBoard]
+        );
+        let e4 = state.current_position().parse_uci("e2e4").expect("legal");
+        assert_eq!(state.next_move_for_arrows(), Some(e4));
+        state.apply(Action::LastMove);
+        assert_eq!(state.next_move_for_arrows(), None);
     }
 
     #[test]
