@@ -2,15 +2,16 @@
 //!
 //! This crate intentionally has no UI or threading dependencies.
 
-/// Placeholder version identifier for workspace bootstrap verification.
+pub mod annotations;
+pub mod chess;
+pub mod error;
+pub mod tree;
+
+pub use annotations::{BoardDrawing, DrawingColor, Nag, NodeAnnotations};
+pub use chess::{MoveRecord, PositionState, standard_castle_king_dest};
+pub use error::CoreError;
+pub use shakmaty::{CastlingMode, Color, File, Move, Outcome, Piece, Rank, Role, Square};
+pub use tree::{GameNode, GameTree, NodeId};
+
+/// Crate name identifier used for workspace linkage checks.
 pub const CRATE_NAME: &str = "luft-core";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn smoke() {
-        assert_eq!(CRATE_NAME, "luft-core");
-    }
-}

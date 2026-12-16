@@ -1,31 +1,29 @@
-# Handoff: 2026-12-16, after M0.4 (M0 complete)
+# Handoff: 2026-12-16, after M1.1
 
 ## State
-- Milestone: M0 Bootstrap and spikes (4/4 tasks done — **at M0 milestone gate**)
-- Last commit: `M0.4` worker-thread UCI engine I/O spike (`--spike-engine`) verified against Stockfish 19 and Lc0 v0.33.0-rc0 (RTX 5080)
-- Build and tests: green (`./scripts/check.sh` passes; 16/16 offline tests green, 1 `#[ignore]` live engine test passes; `dev-mcp` clippy + headless MCP checks green)
+- Milestone: M1 Board, game tree, navigation (1/5 tasks done)
+- Last commit: `M1.1` Chess960-ready position state, stable `NodeId` arena `GameTree`, variation edits/navigation, and annotation slots in `crates/core`
+- Build and tests: green (`./scripts/check.sh` passes; 27/27 offline tests green, 1 `#[ignore]` live engine test)
 
 ## Done this session
-- Added temporary worker-thread UCI engine spike in `crates/engine/src/spike.rs` (using `thiserror` and `log`): spawns engine with args, drains stdout/stderr on dedicated reader threads into one `mpsc` channel, completes `uci`/`isready` handshake + optional `setoption`, streams `info` lines, and shuts down cleanly via `stop` + `quit` (2 s timeout before `kill`, zero orphan processes).
-- Added deterministic offline unit tests in `crates/engine/src/spike.rs` (option parsing, missing binary, mock UCI engine handshake/streaming/clean quit, hung-engine kill fallback) plus an opt-in `#[ignore]` live test covering Stockfish and Lc0 (`--show-hidden` check).
-- Wired temporary `--spike-engine <path> [--engine-option name=value]... [-- <engine-args...>]` CLI and 150 ms batched Slint `Timer` drain in `crates/app/src/spike_engine.rs` and `crates/app/ui/main.slint`, keeping default `cargo run -p luft` a clean static board shell.
-- Verified live headless Slint `dev-mcp` runs against `/usr/bin/stockfish` and `/home/patrick/chess/lc0/build/release/lc0` (`--show-hidden` + `/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`), confirming `LogLiveStats` requires `--show-hidden` (94 vs 68 options), throttled UI updates under 22–44 `info` lines/tick, and clean exit with zero orphans.
-- Recorded M0.4 findings in `AGENTS.md` and ticked M0.4 in `ROADMAP.md`.
+- Added `shakmaty` (0.30.3) and `thiserror` (2) to `crates/core/Cargo.toml` and logged the addition in `AGENTS.md`.
+- Implemented `crates/core/src/error.rs` (`CoreError`), `crates/core/src/chess.rs` (`PositionState`, `MoveRecord`, Chess960-aware UI/UCI/SAN move resolution, castling disambiguation, check/checkmate/stalemate/promotion queries), and `crates/core/src/annotations.rs` (`Nag`, `DrawingColor`, `BoardDrawing`, `NodeAnnotations` with comment, pre-comment, move-assessment NAG replacement, and drawing toggle/recolour).
+- Implemented `crates/core/src/tree.rs`: tombstone arena `GameTree` with monotonic stable `NodeId(u32)` (never shifted or reused), cached per-node `PositionState`, PGN headers, move deduplication, variation creation, `promote_variation` (`Ctrl+Up`), `promote_to_main_line` (`Ctrl+L`, supporting deep sub-variations), `delete_subtree` (`Ctrl+Backspace`), all navigation helpers (`parent`, `main_child`, `end_of_line`, `prev_variation`, `next_variation`, `variation_branch_point`, `main_line_ancestor`), and full-history `uci_position_command`.
+- Added 12 thorough unit tests across `chess`, `annotations`, and `tree` covering standard + Chess960 castling, en passant, promotion, checkmate/stalemate, stable `NodeId` invariants across edits/deletions, deep variation promotion, navigation, and annotation slots.
+- Ticked `M1.1` in `ROADMAP.md` and recorded M1.1 decisions in `AGENTS.md`.
 
 ## Next
-- **Milestone gate:** Wait for user review of M0 before starting M1.
-- Next task after approval: **M1.1** Implement position state and game tree in `crates/core` (Chess960-ready move model with `shakmaty`, stable `NodeId` arena, adding moves, creating/promoting/deleting variations, node comments, NAGs, drawing slots, and thorough unit tests).
+- Task: **M1.2** Define the unified `Action` enum, `AppState::apply` returning `Effect`s, and default navigation/board keymap in `crates/app`, with headless unit tests covering tree edits and navigation without a window.
+- First step: Design `crates/app/src/action.rs`, `crates/app/src/state.rs` (`AppState`, `Effect`), and `crates/app/src/keymap.rs` mapping `ROADMAP.md` default navigation/board/variation shortcuts to `Action`s, keeping all state transitions headless and unit-tested without opening a Slint window.
 
 ## Open issues and gotchas
-- Local engine test paths on this machine: Stockfish at `/usr/bin/stockfish`; Lc0 at `/home/patrick/chess/lc0/build/release/lc0`; weights at `/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`.
-- Temporary M0 spike modules (`crates/app/src/spike_draw.rs`, `crates/app/src/spike_engine.rs`, `crates/engine/src/spike.rs`) remain isolated behind CLI flags and can be retired as M1/M3/M4 land real implementations.
+- Keep the temporary M0 spike modules (`spike_draw.rs`, `spike_engine.rs`, `crates/engine/src/spike.rs`) untouched behind their CLI flags until M1.3/M3/M4 supersede them.
+- `crates/core` re-exports `shakmaty` primitives (`Square`, `Role`, `Color`, `Piece`, `Move`, `CastlingMode`, etc.), so `crates/app` can consume them directly via `luft_core` without adding a direct `shakmaty` dependency unless needed.
 
 ## Waiting on the user
-- M0 milestone gate review and go-ahead to begin M1 (`M1.1`).
+- None.
 
 ## How to run
 - `./scripts/check.sh`
-- `cargo run -p luft` (clean board shell)
-- `cargo run -p luft -- --spike-engine /usr/bin/stockfish --engine-option UCI_ShowWDL=true`
-- `cargo run -p luft -- --spike-engine /home/patrick/chess/lc0/build/release/lc0 --engine-option VerboseMoveStats=true --engine-option LogLiveStats=true --engine-option UCI_ShowWDL=true --engine-option ScoreType=WDL_mu -- --show-hidden --weights=/home/patrick/chess/nets/BT4-1024x15x32h-swa-6147500-policytune-332.pb.gz`
-- `cargo test -p luft-engine -- --ignored --nocapture`
+- `cargo test -p luft-core`
+- `cargo run -p luft`
