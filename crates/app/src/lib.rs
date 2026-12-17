@@ -12,6 +12,7 @@ pub mod config;
 pub mod drawings;
 pub mod engine_session;
 pub mod eval_bar;
+pub mod eval_graph;
 pub mod file_io;
 pub mod keymap;
 pub mod menu;
@@ -62,6 +63,10 @@ pub use engine_session::{
     EngineProbeWorker, EngineSession, MAX_EVENTS_PER_DRAIN,
 };
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
+pub use eval_graph::{
+    EVAL_GRAPH_VIEWBOX_HEIGHT, EVAL_GRAPH_VIEWBOX_WIDTH, EvalGraphMarker, EvalGraphMarkerKind,
+    EvalGraphPoint, EvalGraphReadout, EvalGraphTick, EvalGraphView, project_eval_graph,
+};
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, read_and_parse_pgn_file,
     write_pgn_file,

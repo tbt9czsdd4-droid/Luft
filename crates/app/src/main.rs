@@ -15,11 +15,11 @@ use luft::{
     AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates, BoardPointerController,
     BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, Effect,
     EngineKindOverride, EngineProbeEvent, EngineProbeKey, EngineProbeWorker, EngineProfile,
-    EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker,
-    GameAnalysisForm, Key, KeyChord, Keymap, LineHover, MAX_EVENTS_PER_DRAIN, MOVETIME_PRESETS,
-    MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS,
-    PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
-    UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
+    EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent, FileIoRequest,
+    FileIoWorker, GameAnalysisForm, Key, KeyChord, Keymap, LineHover, MAX_EVENTS_PER_DRAIN,
+    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
+    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
+    ScorePov, UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
     effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
     format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
     format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
@@ -27,10 +27,11 @@ use luft::{
     nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
     outside_coordinate_labels, parse_cli_args, parse_engine_node_limit, parse_loss_input,
     parse_node_limit, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
-    piece_set_display_name, project_analysis_rows, project_menu_state, project_move_context_menu,
-    project_move_list, project_promotion_choices, project_shortcuts_overview, project_squares,
-    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
+    piece_set_display_name, project_analysis_rows, project_eval_graph, project_menu_state,
+    project_move_context_menu, project_move_list, project_promotion_choices,
+    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
+    promotion_role_from_index, resolve_board_theme, resolve_piece_set, sides_from_index,
+    sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
 use luft_engine::{
@@ -47,9 +48,10 @@ mod ui {
 
 use ui::{
     AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardSquare, BoardThemeOption,
-    BoardThemeRow, EngineMenuItem, EngineProfileItem, EvalBar, GamePickerItem, MainWindow,
-    MenuChoice, MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow,
-    PreviewSquare, PromotionChoice, PvMove, ShortcutItem, UciOptionRow,
+    BoardThemeRow, EngineMenuItem, EngineProfileItem, EvalBar, EvalGraph, EvalGraphMarkerItem,
+    EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice, MoveListRow, MoveToken,
+    PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare, PromotionChoice, PvMove,
+    ShortcutItem, UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -511,6 +513,10 @@ struct UiController {
     active_theme_texture: Option<Image>,
     asset_catalog: Option<AssetCatalog>,
     move_list: MoveListView,
+    /// Cached main-line evaluation graph projection for hit-testing clicks/hovers.
+    eval_graph: EvalGraphView,
+    /// Currently hovered main-line point index on the evaluation graph, if any.
+    eval_graph_hover: Option<usize>,
     /// Last node whose comment was synced to the comment editor (to reset scroll on node switches).
     last_comment_node: Option<NodeId>,
     clipboard: Box<dyn ClipboardSink>,
@@ -582,6 +588,8 @@ impl UiController {
             active_theme_texture: None,
             asset_catalog: None,
             move_list,
+            eval_graph: EvalGraphView::default(),
+            eval_graph_hover: None,
             last_comment_node: None,
             clipboard,
             file_io,
@@ -955,6 +963,89 @@ impl UiController {
         });
     }
 
+    /// Recomputes and pushes the main-line evaluation graph (`E` across the main line).
+    fn sync_eval_graph(&mut self, window: &MainWindow) {
+        let view = project_eval_graph(
+            self.state.tree(),
+            self.state.current_node_id(),
+            &self.analysis,
+        );
+        if !view.visible
+            || self
+                .eval_graph_hover
+                .is_some_and(|idx| idx >= view.points.len())
+        {
+            self.eval_graph_hover = None;
+        }
+        let markers: Vec<EvalGraphMarkerItem> = view
+            .markers
+            .iter()
+            .map(|m| EvalGraphMarkerItem {
+                x: m.x,
+                y: m.y,
+                kind: m.kind.code(),
+            })
+            .collect();
+        let ticks: Vec<EvalGraphTickItem> = view
+            .ticks
+            .iter()
+            .map(|t| EvalGraphTickItem {
+                x: t.x,
+                label: SharedString::from(t.label.as_str()),
+            })
+            .collect();
+        self.eval_graph = view;
+        window.set_eval_graph_markers(ModelRc::new(VecModel::from(markers)));
+        window.set_eval_graph_ticks(ModelRc::new(VecModel::from(ticks)));
+        self.push_eval_graph_struct(window);
+    }
+
+    /// Pushes scalar/path/readout fields of `self.eval_graph` (also used for O(1) hover updates).
+    fn push_eval_graph_struct(&self, window: &MainWindow) {
+        let readout = self.eval_graph.readout(self.eval_graph_hover);
+        let hover_point = self
+            .eval_graph_hover
+            .and_then(|idx| self.eval_graph.points.get(idx));
+        window.set_eval_graph(EvalGraph {
+            visible: self.eval_graph.visible,
+            white_area_commands: SharedString::from(self.eval_graph.white_area_commands.as_str()),
+            black_area_commands: SharedString::from(self.eval_graph.black_area_commands.as_str()),
+            line_commands: SharedString::from(self.eval_graph.line_commands.as_str()),
+            cursor_x: self.eval_graph.cursor_x,
+            cursor_has_y: self.eval_graph.cursor_y.is_some(),
+            cursor_y: self.eval_graph.cursor_y.unwrap_or(0.5),
+            cursor_on_main_line: self.eval_graph.cursor_on_main_line,
+            hover_active: hover_point.is_some(),
+            hover_x: hover_point.map_or(0.0, |p| p.x),
+            hover_has_y: hover_point.and_then(|p| p.y).is_some(),
+            hover_y: hover_point.and_then(|p| p.y).unwrap_or(0.5),
+            header_left: SharedString::from(readout.left),
+            header_right: SharedString::from(readout.right),
+        });
+    }
+
+    fn handle_eval_graph_click(&mut self, x_norm: f32, window: &MainWindow) {
+        if let Some(node_id) = self.eval_graph.node_at_x(x_norm)
+            && self.state.current_node_id() != node_id
+        {
+            self.dispatch(window, Action::SelectNode(node_id));
+        }
+    }
+
+    fn handle_eval_graph_hover(&mut self, x_norm: f32, window: &MainWindow) {
+        let idx = self.eval_graph.index_for_x(x_norm);
+        if self.eval_graph_hover != idx {
+            self.eval_graph_hover = idx;
+            self.push_eval_graph_struct(window);
+        }
+    }
+
+    fn handle_eval_graph_unhover(&mut self, window: &MainWindow) {
+        if self.eval_graph_hover.take().is_some() {
+            self.push_eval_graph_struct(window);
+        }
+    }
+
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
     fn sync_engine(&mut self, window: &MainWindow) {
         if self.active_batch.is_some() {
@@ -970,6 +1061,7 @@ impl UiController {
             self.sync_analysis_view(window);
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
+            self.sync_eval_graph(window);
             return;
         }
         if self.state.analysis_enabled() && self.engine.is_none() {
@@ -987,6 +1079,7 @@ impl UiController {
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
+        self.sync_eval_graph(window);
     }
 
     fn start_engine(&mut self, window: &MainWindow) {
@@ -1094,6 +1187,7 @@ impl UiController {
             if report.analysis_changed || self.engine.is_none() {
                 self.sync_engine_arrows(window);
                 self.sync_eval_bar(window);
+                self.sync_eval_graph(window);
             }
         }
 
@@ -1476,6 +1570,7 @@ impl UiController {
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
+        self.sync_eval_graph(window);
     }
 
     fn cancel_game_analysis(&mut self, window: &MainWindow) {
@@ -1641,6 +1736,7 @@ impl UiController {
             self.sync_analysis_view(window);
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
+            self.sync_eval_graph(window);
         }
         if self.state.game_analysis_open() {
             self.sync_game_analysis_dialog(window, false);
@@ -2430,6 +2526,7 @@ impl UiController {
                                     self.sync_analysis_view(window);
                                     self.sync_engine_arrows(window);
                                     self.sync_eval_bar(window);
+                                    self.sync_eval_graph(window);
                                 }
                                 None => {
                                     // Removing an override restarts the engine so it reverts to its
@@ -2685,6 +2782,7 @@ impl UiController {
         window.invoke_ensure_move_visible(scroll_y, scroll_h);
 
         self.move_list = view;
+        self.sync_eval_graph(window);
     }
 
     fn prepare_move_context_menu(&self, raw_id: i32, window: &MainWindow) {
@@ -2836,6 +2934,7 @@ impl UiController {
                     self.last_analysis_engine_name = None;
                     self.line_hover = None;
                     self.preview = None;
+                    self.eval_graph_hover = None;
                     self.last_comment_node = None;
                     game_replaced = true;
                     needs_engine = true;
@@ -3189,6 +3288,40 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             let mut ctrl = controller.borrow_mut();
             if let Some(node_id) = ctrl.move_list.resolve_raw_id(raw_id) {
                 ctrl.dispatch(&win, Action::SelectNode(node_id));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_eval_graph_clicked(move |x_norm| {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .handle_eval_graph_click(x_norm, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_eval_graph_hovered(move |x_norm| {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .handle_eval_graph_hover(x_norm, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_eval_graph_unhovered(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().handle_eval_graph_unhover(&win);
             }
         });
     }
@@ -7975,6 +8108,8 @@ mod tests {
         assert!(controller.borrow().analysis.get(f3_id).is_some());
         assert!(controller.borrow().analysis.get(e5_id).is_some());
         assert!(controller.borrow().analysis.get(g4_id).is_some());
+        assert!(window.get_eval_graph().visible);
+        assert!(!window.get_eval_graph().line_commands.is_empty());
 
         // Verify g4 kept the user comment alongside the auto-generated note, NAG, and variation.
         {
@@ -8028,6 +8163,161 @@ mod tests {
             window.get_status_banner_text().as_str(),
             "Game analysis cancelled."
         );
+
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn headless_eval_graph_updates_live_hovers_and_clicks_to_navigate() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m74_graph_{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&config_path);
+        let cfg_store = ConfigStore::in_memory(config_path.clone());
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            cfg_store,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Hidden on a fresh empty game.
+        assert!(!window.get_eval_graph().visible);
+
+        // Smart-pasting an annotated PGN with `[%eval]` tags and a blunder NAG displays the graph
+        // immediately, even without any engine running.
+        let pgn = "\
+[Event \"Graph Test\"]
+[Site \"?\"]
+[Date \"2026.12.17\"]
+[Round \"?\"]
+[White \"A\"]
+[Black \"B\"]
+[Result \"0-1\"]
+
+1. f3 { [%eval -0.50] } 1... e5 { [%eval 0.10] } 2. g4?? { [%eval #-1] [%luft eval=#-1;nag=4] } 2... Qh4# 0-1
+";
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ApplySmartPaste(pgn.to_owned()));
+
+        let main_line = controller.borrow().state.tree().main_line();
+        assert_eq!(main_line.len(), 5);
+        let (root_id, f3_id, e5_id, g4_id, qh4_id) = (
+            main_line[0],
+            main_line[1],
+            main_line[2],
+            main_line[3],
+            main_line[4],
+        );
+
+        let graph = window.get_eval_graph();
+        assert!(graph.visible);
+        assert!(!graph.line_commands.is_empty());
+        assert!(!graph.white_area_commands.is_empty());
+        assert!(!graph.black_area_commands.is_empty());
+        assert!(graph.cursor_on_main_line);
+        assert_eq!(window.get_eval_graph_ticks().row_count(), 2);
+        // Blunder marker on `2. g4??` (kind = 3).
+        let markers = window.get_eval_graph_markers();
+        assert!(
+            (0..markers.row_count()).any(|i| {
+                markers
+                    .row_data(i)
+                    .is_some_and(|m| m.kind == 3 && (m.x - 0.75).abs() < 1e-4)
+            }),
+            "expected blunder marker at x=0.75"
+        );
+
+        // Hovering updates the header readout and hover indicator without navigating away.
+        assert_eq!(controller.borrow().state.current_node_id(), root_id);
+        window.invoke_eval_graph_hovered(0.5); // 1... e5
+        let hovered = window.get_eval_graph();
+        assert!(hovered.hover_active);
+        assert_eq!(hovered.header_left.as_str(), "1... e5");
+        assert!(hovered.header_right.as_str().starts_with("+0.1"));
+        assert_eq!(controller.borrow().state.current_node_id(), root_id);
+
+        // Unhovering restores the active cursor readout.
+        window.invoke_eval_graph_unhovered();
+        let unhovered = window.get_eval_graph();
+        assert!(!unhovered.hover_active);
+        assert_eq!(unhovered.header_left.as_str(), "Eval · Start");
+
+        // Clicking on the graph jumps directly to the nearest main-line move and moves the cursor.
+        window.invoke_eval_graph_clicked(0.75); // 2. g4??
+        assert_eq!(controller.borrow().state.current_node_id(), g4_id);
+        let at_g4 = window.get_eval_graph();
+        assert!((at_g4.cursor_x - 0.75).abs() < 1e-4);
+        assert!(at_g4.cursor_has_y);
+        assert!(at_g4.cursor_on_main_line);
+        assert_eq!(at_g4.header_left.as_str(), "Eval · 2. g4");
+        assert!(at_g4.header_right.as_str().contains("#-1"));
+
+        // Clicking the right edge jumps to terminal checkmate `2... Qh4#` (E = 0.0).
+        window.invoke_eval_graph_clicked(1.0);
+        assert_eq!(controller.borrow().state.current_node_id(), qh4_id);
+        assert_eq!(
+            window.get_eval_graph().header_left.as_str(),
+            "Eval · 2... Qh4#"
+        );
+
+        // Enter a side variation off `f3`: cursor tracks main-line ancestor (`f3`) as off-main-line,
+        // and clicking the graph returns cleanly to the clicked main-line move (`e5`).
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(f3_id));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("d5".to_owned()));
+        let in_var = window.get_eval_graph();
+        assert!(!in_var.cursor_on_main_line);
+        assert!((in_var.cursor_x - 0.25).abs() < 1e-4);
+        assert_eq!(in_var.header_left.as_str(), "Main line · 1. f3");
+
+        window.invoke_eval_graph_clicked(0.5);
+        assert_eq!(controller.borrow().state.current_node_id(), e5_id);
+        assert!(window.get_eval_graph().cursor_on_main_line);
+
+        // Removing auto-annotations strips `2. g4??`'s generated `[%eval]` and blunder marker while
+        // keeping the user/manual `[%eval]` tags on `1. f3` and `1... e5` visible.
+        window.invoke_menu_action(SharedString::from("remove-auto-annotations"));
+        assert!(window.get_eval_graph().visible);
+        let markers_after = window.get_eval_graph_markers();
+        assert!(
+            !(0..markers_after.row_count())
+                .any(|i| markers_after.row_data(i).is_some_and(|m| m.kind == 3)),
+            "auto-tagged blunder marker should be removed"
+        );
+
+        // Starting a New Game clears the graph and hides it again.
+        window.invoke_menu_action(SharedString::from("new-game"));
+        assert!(!window.get_eval_graph().visible);
 
         let _ = std::fs::remove_file(&config_path);
     }

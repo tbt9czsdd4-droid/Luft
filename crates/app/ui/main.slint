@@ -51,6 +51,38 @@ export struct EvalBar {
     text-at-bottom: bool,
 }
 
+// Highlight dot on the main-line evaluation graph.
+export struct EvalGraphMarkerItem {
+    x: float,
+    y: float,
+    // 0 = isolated point, 1 = inaccuracy (?!), 2 = mistake (?), 3 = blunder (??)
+    kind: int,
+}
+
+// Move-number axis tick label under the evaluation graph.
+export struct EvalGraphTickItem {
+    x: float,
+    label: string,
+}
+
+// Move-number vs evaluation (`E`) graph projected from Rust `project_eval_graph`.
+export struct EvalGraph {
+    visible: bool,
+    white-area-commands: string,
+    black-area-commands: string,
+    line-commands: string,
+    cursor-x: float,
+    cursor-has-y: bool,
+    cursor-y: float,
+    cursor-on-main-line: bool,
+    hover-active: bool,
+    hover-x: float,
+    hover-has-y: bool,
+    hover-y: float,
+    header-left: string,
+    header-right: string,
+}
+
 export struct PromotionChoice {
     col: int,
     row: int,
@@ -378,6 +410,11 @@ export component MainWindow inherits Window {
     in property <int> current-move-nag: 0;
     out property <bool> comment-focused: comment-input.has-focus;
 
+    // Evaluation graph under the move list showing `E` across the main line.
+    in property <EvalGraph> eval-graph;
+    in property <[EvalGraphMarkerItem]> eval-graph-markers;
+    in property <[EvalGraphTickItem]> eval-graph-ticks;
+
     // Move-list right-click ContextMenu state (populated synchronously before `show()`).
     in property <int> context-menu-node-id: -1;
     in property <bool> context-menu-can-promote: false;
@@ -509,6 +546,9 @@ export component MainWindow inherits Window {
     callback move-nag-toggled(int);
     callback move-context-menu-prepare(int);
     callback move-context-action(int, string);
+    callback eval-graph-clicked(float);
+    callback eval-graph-hovered(float);
+    callback eval-graph-unhovered();
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
@@ -2194,6 +2234,247 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Clickable move-number vs evaluation (`E`) graph across the main line.
+                if root.eval-graph.visible : eval-graph-panel := Rectangle {
+                    height: 92px;
+                    background: #1b2028;
+
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 5px;
+                        padding-bottom: 4px;
+                        spacing: 3px;
+
+                        // Compact readout header: active or hovered move on left, White-POV score + E% on right.
+                        HorizontalLayout {
+                            height: 14px;
+                            spacing: 6px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.eval-graph.header-left;
+                                color: root.eval-graph.hover-active ? #e2e8f0 : #94a3b8;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if root.eval-graph.header-right != "" : Text {
+                                text: root.eval-graph.header-right;
+                                color: root.eval-graph.hover-active ? #ffffff : #cbd5e1;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
+                        eval-plot := Rectangle {
+                            height: 52px;
+                            border-radius: 4px;
+                            background: #232833;
+                            border-width: 1px;
+                            border-color: #323946;
+                            clip: true;
+
+                            property <length> pad-x: 6px;
+                            property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
+                            property <bool> dragging: false;
+
+                            // Subtle 75% and 25% expected-score guide lines.
+                            Rectangle {
+                                x: 0px;
+                                y: parent.height * 0.275;
+                                width: parent.width;
+                                height: 1px;
+                                background: #2d3442;
+                            }
+
+                            Rectangle {
+                                x: 0px;
+                                y: parent.height * 0.725;
+                                width: parent.width;
+                                height: 1px;
+                                background: #2d3442;
+                            }
+
+                            // 50% (equal) midline.
+                            Rectangle {
+                                x: 0px;
+                                y: Math.round(parent.height / 2px) * 1px;
+                                width: parent.width;
+                                height: 1px;
+                                background: #4b5563aa;
+                            }
+
+                            // White advantage fill (E > 0.5).
+                            if root.eval-graph.white-area-commands != "" : Path {
+                                x: eval-plot.pad-x;
+                                y: 0px;
+                                width: eval-plot.plot-w;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 200;
+                                commands: root.eval-graph.white-area-commands;
+                                fill: #e2e8f052;
+                            }
+
+                            // Black advantage fill (E < 0.5).
+                            if root.eval-graph.black-area-commands != "" : Path {
+                                x: eval-plot.pad-x;
+                                y: 0px;
+                                width: eval-plot.plot-w;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 200;
+                                commands: root.eval-graph.black-area-commands;
+                                fill: #0c0f16b0;
+                            }
+
+                            // Main evaluation curve stroke.
+                            if root.eval-graph.line-commands != "" : Path {
+                                x: eval-plot.pad-x;
+                                y: 0px;
+                                width: eval-plot.plot-w;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 200;
+                                commands: root.eval-graph.line-commands;
+                                stroke: #cbd5e1;
+                                stroke-width: 1.5px;
+                                fill: transparent;
+                            }
+
+                            // Error-NAG and isolated-point markers.
+                            for marker in root.eval-graph-markers : Rectangle {
+                                width: marker.kind == 0 ? 4px : 5px;
+                                height: self.width;
+                                border-radius: self.width / 2;
+                                x: eval-plot.pad-x + marker.x * eval-plot.plot-w - self.width / 2;
+                                y: marker.y * parent.height - self.height / 2;
+                                background: marker.kind == 3 ? #ef4444
+                                    : (marker.kind == 2 ? #f97316
+                                    : (marker.kind == 1 ? #f59e0b : #cbd5e1));
+                            }
+
+                            // Hover vertical guide line & dot.
+                            if root.eval-graph.hover-active : Rectangle {
+                                x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 0.5px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: #94a3b888;
+                            }
+
+                            if root.eval-graph.hover-active && root.eval-graph.hover-has-y : Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 3px;
+                                y: root.eval-graph.hover-y * parent.height - 3px;
+                                background: #f8fafc;
+                                border-width: 1px;
+                                border-color: #1e293b;
+                            }
+
+                            // Active position vertical cursor & dot.
+                            Rectangle {
+                                x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 0.75px;
+                                y: 0px;
+                                width: 1.5px;
+                                height: parent.height;
+                                background: root.eval-graph.cursor-on-main-line ? #3b82f6 : #64748baa;
+                            }
+
+                            if root.eval-graph.cursor-has-y : Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 3.5px;
+                                y: root.eval-graph.cursor-y * parent.height - 3.5px;
+                                background: #3b82f6;
+                                border-width: 1.5px;
+                                border-color: #ffffff;
+                            }
+
+                            eval-graph-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                        eval-plot.dragging = true;
+                                        key-handler.focus();
+                                        root.eval-graph-clicked(
+                                            Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w))
+                                        );
+                                    } else if (event.kind == PointerEventKind.move) {
+                                        if (eval-plot.dragging) {
+                                            root.eval-graph-clicked(
+                                                Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w))
+                                            );
+                                        }
+                                        root.eval-graph-hovered(
+                                            Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w))
+                                        );
+                                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                        eval-plot.dragging = false;
+                                        if (!self.has-hover) {
+                                            root.eval-graph-unhovered();
+                                        }
+                                    }
+                                }
+
+                                changed has-hover => {
+                                    if (!self.has-hover && !eval-plot.dragging) {
+                                        root.eval-graph-unhovered();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Move-number axis ticks under the plot.
+                        Rectangle {
+                            height: 12px;
+
+                            property <length> pad-x: 6px;
+                            property <length> axis-w: Math.max(1px, self.width - 2 * pad-x);
+
+                            for tick in root.eval-graph-ticks : Text {
+                                text: tick.label;
+                                color: #7c8798;
+                                font-size: 9px;
+                                y: 0px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                x: Math.max(
+                                    0px,
+                                    Math.min(
+                                        parent.width - self.preferred-width,
+                                        parent.pad-x + tick.x * parent.axis-w - self.preferred-width / 2
+                                    )
+                                );
                             }
                         }
                     }
