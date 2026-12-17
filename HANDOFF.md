@@ -1,11 +1,11 @@
 # Handoff: 2026-12-17, after M9.1
 
 ## State
-- Milestone: **M9 Polish and release** (1/4 complete: **M9.1** done; next: **M9.2**).
+- Milestone: **M9 Polish and release** (1/4 complete: **M9.1** done and visually verified by user; next: **M9.2**).
 - Build and tests: green (`./scripts/check.sh`, 253 offline tests passing, 4 `#[ignore]` live tests; `dev-mcp` feature compiles cleanly).
 
 ## User Blockers
-- None (user should visually verify the M9.1 Preferences → Shortcuts editor and `?` cheat-sheet overlay; no blocking decisions before M9.2).
+- None.
 
 ## Done in M9.1
 - **Default shortcuts & catalog (`crates/app/src/keymap.rs`):** Replaced `Home`/`End` with `Shift+Left`/`Shift+Right` for first/last move, added `?` (`ToggleShortcutHelp`) and `Alt+0` (`SetMoveNag(None)`), kept `Esc` fixed, extended `Key` with `PageUp`/`PageDown`/`Delete`/`Tab`, and normalized `Shift` off non-alphabetic chars so `?` works across keyboard layouts.
