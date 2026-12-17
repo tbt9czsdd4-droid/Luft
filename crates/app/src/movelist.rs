@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use luft_core::{Color, GameNode, GameTree, NodeId};
+use luft_core::{Color, GameNode, GameTree, Nag, NodeId};
 
 use crate::state::AppState;
 
@@ -23,6 +23,7 @@ pub struct MoveTokenView {
     pub raw_id: i32,
     pub text: String,
     pub is_active: bool,
+    pub has_comment: bool,
 }
 
 /// One visual row in the move list panel: either a 2-column main-line move pair
@@ -34,9 +35,11 @@ pub enum MoveRowKind {
         white_text: String,
         white_node: Option<NodeId>,
         white_active: bool,
+        white_has_comment: bool,
         black_text: String,
         black_node: Option<NodeId>,
         black_active: bool,
+        black_has_comment: bool,
     },
     VariationLine {
         indent_level: u8,
@@ -63,6 +66,8 @@ pub struct MoveListView {
     pub is_at_root: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub current_comment: String,
+    pub current_move_nag: Option<Nag>,
     id_lookup: HashMap<i32, NodeId>,
 }
 
@@ -127,6 +132,13 @@ pub fn project_move_list(state: &AppState) -> MoveListView {
     let (status_title, status_subtitle) = build_status_header(state);
     let can_go_back = tree.parent(current).ok().flatten().is_some();
     let can_go_forward = tree.main_child(current).ok().flatten().is_some();
+    let current_annotations = state.current_annotations();
+    let current_comment = current_annotations.comment.clone();
+    let current_move_nag = if current == root {
+        None
+    } else {
+        current_annotations.move_nag()
+    };
 
     MoveListView {
         rows,
@@ -137,6 +149,8 @@ pub fn project_move_list(state: &AppState) -> MoveListView {
         is_at_root: current == root,
         can_go_back,
         can_go_forward,
+        current_comment,
+        current_move_nag,
         id_lookup,
     }
 }
@@ -202,6 +216,10 @@ fn move_display_parts(tree: &GameTree, node: &GameNode) -> Option<(u32, Color, S
     Some((parent_pos.fullmoves(), parent_pos.turn(), text))
 }
 
+fn node_has_comment(node: &GameNode) -> bool {
+    !node.annotations().comment.trim().is_empty()
+}
+
 fn register_node_id(id_lookup: &mut HashMap<i32, NodeId>, id: NodeId) -> i32 {
     if let Ok(raw) = i32::try_from(id.raw()) {
         id_lookup.insert(raw, id);
@@ -233,6 +251,8 @@ fn build_main_line(
         };
         register_node_id(id_lookup, main_id);
 
+        let main_has_comment = node_has_comment(main_node);
+
         match mover_color {
             Color::White => {
                 // If White's move has sibling variations, end the row with "..." and render those
@@ -243,9 +263,11 @@ fn build_main_line(
                         white_text: main_text,
                         white_node: Some(main_id),
                         white_active: main_id == current,
+                        white_has_comment: main_has_comment,
                         black_text: "...".to_string(),
                         black_node: None,
                         black_active: false,
+                        black_has_comment: false,
                     });
                     for var_id in variations {
                         build_variation(tree, var_id, 1, current, rows, id_lookup);
@@ -269,9 +291,11 @@ fn build_main_line(
                         white_text: main_text,
                         white_node: Some(main_id),
                         white_active: main_id == current,
+                        white_has_comment: main_has_comment,
                         black_text,
                         black_node: Some(black_id),
                         black_active: black_id == current,
+                        black_has_comment: node_has_comment(black_node),
                     });
 
                     for var_id in black_variations {
@@ -284,9 +308,11 @@ fn build_main_line(
                         white_text: main_text,
                         white_node: Some(main_id),
                         white_active: main_id == current,
+                        white_has_comment: main_has_comment,
                         black_text: String::new(),
                         black_node: None,
                         black_active: false,
+                        black_has_comment: false,
                     });
                     parent_id = main_id;
                 }
@@ -298,9 +324,11 @@ fn build_main_line(
                     white_text: "...".to_string(),
                     white_node: None,
                     white_active: false,
+                    white_has_comment: false,
                     black_text: main_text,
                     black_node: Some(main_id),
                     black_active: main_id == current,
+                    black_has_comment: main_has_comment,
                 });
                 for var_id in variations {
                     build_variation(tree, var_id, 1, current, rows, id_lookup);
@@ -343,6 +371,7 @@ fn build_variation(
                 raw_id,
                 text: token_text,
                 is_active: node_id == current,
+                has_comment: node_has_comment(node),
             });
         }
         already_emitted_curr = false;
@@ -365,6 +394,7 @@ fn build_variation(
                     raw_id: next_raw,
                     text: next_text,
                     is_active: next_main == current,
+                    has_comment: node_has_comment(next_node),
                 });
                 flush_wrapped_variation_tokens(indent_level, &mut pending_tokens, rows);
 
@@ -772,5 +802,52 @@ mod tests {
         assert_eq!(ids.len(), state.tree().len() - 1);
         assert_eq!(unique.len(), ids.len());
         assert!(unique.contains(&bb5));
+    }
+
+    #[test]
+    fn move_list_projects_comment_indicators_current_comment_and_move_nag() {
+        let mut state = AppState::new();
+        state.apply(Action::SetComment("Opening note".to_string()));
+        let root_view = project_move_list(&state);
+        assert_eq!(root_view.current_comment, "Opening note");
+        assert_eq!(root_view.current_move_nag, None);
+
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        let e4 = state.current_node_id();
+        state.apply(Action::SetComment("Best by test".to_string()));
+        state.apply(Action::SetMoveNag(Some(Nag::GOOD)));
+        state.apply(Action::PlaySanMove("e5".to_string()));
+        state.apply(Action::SetComment("   ".to_string())); // whitespace only
+
+        state.apply(Action::SelectNode(e4));
+        state.apply(Action::PlaySanMove("c5".to_string()));
+        state.apply(Action::SetComment("Sicilian".to_string()));
+        state.apply(Action::SetMoveNag(Some(Nag::INTERESTING)));
+
+        let var_view = project_move_list(&state);
+        assert_eq!(var_view.current_comment, "Sicilian");
+        assert_eq!(var_view.current_move_nag, Some(Nag::INTERESTING));
+
+        match &var_view.rows[0].kind {
+            MoveRowKind::MainPair {
+                white_text,
+                white_has_comment,
+                black_has_comment,
+                ..
+            } => {
+                assert_eq!(white_text, "e4!");
+                assert!(*white_has_comment);
+                assert!(!*black_has_comment);
+            }
+            other => panic!("expected MainPair for row 0, got {other:?}"),
+        }
+
+        match &var_view.rows[1].kind {
+            MoveRowKind::VariationLine { tokens, .. } => {
+                assert_eq!(tokens[0].text, "1... c5!?");
+                assert!(tokens[0].has_comment);
+            }
+            other => panic!("expected VariationLine for row 1, got {other:?}"),
+        }
     }
 }

@@ -4,6 +4,8 @@
 //! command identifier resolved here into the same [`Action`] enum used by keyboard
 //! shortcuts and board/move-list interactions.
 
+use luft_core::{GameTree, Nag, NodeId};
+
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
 use crate::eval_bar::EvalBarSide;
@@ -313,6 +315,118 @@ impl MenuCommand {
     }
 }
 
+/// Commands exposed in the move-list right-click `ContextMenu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveContextCommand {
+    PromoteVariation,
+    PromoteToMainLine,
+    DeleteFromHere,
+    EditComment,
+    SetMoveNag(Option<Nag>),
+}
+
+impl MoveContextCommand {
+    /// Every move-list context-menu command in menu order.
+    pub const ALL: [Self; 11] = [
+        Self::PromoteVariation,
+        Self::PromoteToMainLine,
+        Self::EditComment,
+        Self::SetMoveNag(Some(Nag::GOOD)),
+        Self::SetMoveNag(Some(Nag::MISTAKE)),
+        Self::SetMoveNag(Some(Nag::BRILLIANT)),
+        Self::SetMoveNag(Some(Nag::BLUNDER)),
+        Self::SetMoveNag(Some(Nag::INTERESTING)),
+        Self::SetMoveNag(Some(Nag::DUBIOUS)),
+        Self::SetMoveNag(None),
+        Self::DeleteFromHere,
+    ];
+
+    /// Stable string identifier passed from Slint `ContextMenuArea` `MenuItem.activated` callbacks.
+    pub const fn as_id(self) -> &'static str {
+        match self {
+            Self::PromoteVariation => "promote-variation",
+            Self::PromoteToMainLine => "promote-to-main-line",
+            Self::DeleteFromHere => "delete-from-here",
+            Self::EditComment => "edit-comment",
+            Self::SetMoveNag(Some(Nag::GOOD)) => "nag-1",
+            Self::SetMoveNag(Some(Nag::MISTAKE)) => "nag-2",
+            Self::SetMoveNag(Some(Nag::BRILLIANT)) => "nag-3",
+            Self::SetMoveNag(Some(Nag::BLUNDER)) => "nag-4",
+            Self::SetMoveNag(Some(Nag::INTERESTING)) => "nag-5",
+            Self::SetMoveNag(Some(Nag::DUBIOUS)) => "nag-6",
+            Self::SetMoveNag(_) => "nag-clear",
+        }
+    }
+
+    /// Resolve a Slint context-menu command identifier back into a [`MoveContextCommand`].
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "promote-variation" => Some(Self::PromoteVariation),
+            "promote-to-main-line" => Some(Self::PromoteToMainLine),
+            "delete-from-here" => Some(Self::DeleteFromHere),
+            "edit-comment" => Some(Self::EditComment),
+            "nag-1" => Some(Self::SetMoveNag(Some(Nag::GOOD))),
+            "nag-2" => Some(Self::SetMoveNag(Some(Nag::MISTAKE))),
+            "nag-3" => Some(Self::SetMoveNag(Some(Nag::BRILLIANT))),
+            "nag-4" => Some(Self::SetMoveNag(Some(Nag::BLUNDER))),
+            "nag-5" => Some(Self::SetMoveNag(Some(Nag::INTERESTING))),
+            "nag-6" => Some(Self::SetMoveNag(Some(Nag::DUBIOUS))),
+            "nag-clear" => Some(Self::SetMoveNag(None)),
+            _ => None,
+        }
+    }
+
+    /// Map this command to an [`Action`] after selecting the target node, or `None` for
+    /// UI-only focus commands (`EditComment`).
+    pub const fn to_action(self) -> Option<Action> {
+        match self {
+            Self::PromoteVariation => Some(Action::PromoteVariation),
+            Self::PromoteToMainLine => Some(Action::PromoteToMainLine),
+            Self::DeleteFromHere => Some(Action::DeleteFromHere),
+            Self::EditComment => None,
+            Self::SetMoveNag(nag) => Some(Action::SetMoveNag(nag)),
+        }
+    }
+
+    /// Whether this command is enabled for `state`.
+    pub const fn is_enabled(self, state: &MoveContextMenuState) -> bool {
+        match self {
+            Self::PromoteVariation | Self::PromoteToMainLine => state.can_promote,
+            Self::DeleteFromHere => state.can_delete,
+            Self::EditComment => true,
+            Self::SetMoveNag(Some(_)) => state.can_set_nag,
+            Self::SetMoveNag(None) => state.can_set_nag && state.move_nag.is_some(),
+        }
+    }
+}
+
+/// Presentational state projected for the move-list right-click `ContextMenu` targeting one node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveContextMenuState {
+    pub node_id: NodeId,
+    pub can_promote: bool,
+    pub can_delete: bool,
+    pub can_set_nag: bool,
+    pub move_nag: Option<Nag>,
+}
+
+/// Project context-menu enabled and checked states for `target` inside `tree`.
+pub fn project_move_context_menu(tree: &GameTree, target: NodeId) -> Option<MoveContextMenuState> {
+    let node = tree.node(target)?;
+    let is_root = target == tree.root();
+    Some(MoveContextMenuState {
+        node_id: target,
+        can_promote: !is_root && tree.variation_entry(target).ok().flatten().is_some(),
+        can_delete: !is_root,
+        can_set_nag: !is_root,
+        move_nag: if is_root {
+            None
+        } else {
+            node.annotations().move_nag()
+        },
+    })
+}
+
 /// Presentational menu state projected from [`AppState`] for Slint's `MenuBar`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuState {
@@ -568,5 +682,64 @@ mod tests {
             assert_eq!(menu_effects, key_effects, "diverged on {cmd:?}");
             assert_eq!(via_menu, via_keys, "state diverged after {cmd:?}");
         }
+    }
+
+    #[test]
+    fn move_context_commands_round_trip_and_project_target_node_state() {
+        let mut seen_ids = HashSet::new();
+        for cmd in MoveContextCommand::ALL {
+            let id = cmd.as_id();
+            assert!(seen_ids.insert(id), "duplicate context command id: {id}");
+            assert_eq!(MoveContextCommand::from_id(id), Some(cmd));
+        }
+        assert_eq!(MoveContextCommand::from_id("unknown-context-cmd"), None);
+        assert_eq!(MoveContextCommand::EditComment.to_action(), None);
+        assert_eq!(
+            MoveContextCommand::SetMoveNag(Some(Nag::DUBIOUS)).to_action(),
+            Some(Action::SetMoveNag(Some(Nag::DUBIOUS)))
+        );
+
+        let mut state = AppState::new();
+        let root = state.tree().root();
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        let e4 = state.current_node_id();
+        state.apply(Action::SetMoveNag(Some(Nag::GOOD)));
+        state.apply(Action::PlaySanMove("e5".to_string()));
+        state.apply(Action::SelectNode(e4));
+        state.apply(Action::PlaySanMove("c5".to_string()));
+        let c5 = state.current_node_id();
+        state.apply(Action::PlaySanMove("Nf3".to_string()));
+        let nf3 = state.current_node_id();
+
+        let root_ctx = project_move_context_menu(state.tree(), root).expect("root ctx");
+        assert!(!root_ctx.can_promote);
+        assert!(!root_ctx.can_delete);
+        assert!(!root_ctx.can_set_nag);
+        assert_eq!(root_ctx.move_nag, None);
+        assert!(MoveContextCommand::EditComment.is_enabled(&root_ctx));
+        assert!(!MoveContextCommand::DeleteFromHere.is_enabled(&root_ctx));
+        assert!(!MoveContextCommand::SetMoveNag(Some(Nag::GOOD)).is_enabled(&root_ctx));
+
+        let main_ctx = project_move_context_menu(state.tree(), e4).expect("main-line ctx");
+        assert!(!main_ctx.can_promote);
+        assert!(main_ctx.can_delete);
+        assert!(main_ctx.can_set_nag);
+        assert_eq!(main_ctx.move_nag, Some(Nag::GOOD));
+        assert!(!MoveContextCommand::PromoteVariation.is_enabled(&main_ctx));
+        assert!(!MoveContextCommand::PromoteToMainLine.is_enabled(&main_ctx));
+        assert!(MoveContextCommand::DeleteFromHere.is_enabled(&main_ctx));
+        assert!(MoveContextCommand::SetMoveNag(None).is_enabled(&main_ctx));
+
+        let var_ctx = project_move_context_menu(state.tree(), nf3).expect("variation ctx");
+        assert!(var_ctx.can_promote);
+        assert!(var_ctx.can_delete);
+        assert!(var_ctx.can_set_nag);
+        assert_eq!(var_ctx.move_nag, None);
+        assert!(MoveContextCommand::PromoteVariation.is_enabled(&var_ctx));
+        assert!(MoveContextCommand::PromoteToMainLine.is_enabled(&var_ctx));
+        assert!(!MoveContextCommand::SetMoveNag(None).is_enabled(&var_ctx));
+        assert!(MoveContextCommand::SetMoveNag(Some(Nag::BLUNDER)).is_enabled(&var_ctx));
+
+        let _ = c5;
     }
 }

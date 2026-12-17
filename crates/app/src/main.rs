@@ -16,19 +16,21 @@ use luft::{
     DEFAULT_PIECE_SET, DrainReport, Effect, EngineKindOverride, EngineProbeEvent, EngineProbeKey,
     EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent,
     FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers,
-    MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate,
-    PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer, effective_identity_for_profile,
-    eval_bar_view, find_board_themes, find_piece_sets, format_cli_args, format_engine_node_limit,
-    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
-    hover_is_valid, hovered_preview, infer_engine_name_from_path, nibbler_default_for_option,
-    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
-    parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
+    MoveContextCommand, MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget, PieceSet,
+    PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer,
+    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
+    format_cli_args, format_engine_node_limit, format_loss, format_node_limit_input,
+    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
+    infer_engine_name_from_path, nibbler_default_for_option, normalize_uci_option_override,
+    option_invalidates_analysis_cache, outside_coordinate_labels, parse_cli_args,
+    parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
     parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
-    project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
-    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
-    promotion_role_from_index, resolve_board_theme, resolve_piece_set, step_hash_mb_bounded,
+    project_analysis_rows, project_menu_state, project_move_context_menu, project_move_list,
+    project_promotion_choices, project_shortcuts_overview, project_squares,
+    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, step_hash_mb_bounded,
 };
-use luft_core::{EngineKind, Square};
+use luft_core::{EngineKind, Nag, NodeId, Square};
 use luft_engine::{EngineIdentity, SearchLimit, SearchRequest, UciOptionKind};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -307,9 +309,11 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
                 white_text,
                 white_node,
                 white_active,
+                white_has_comment,
                 black_text,
                 black_node,
                 black_active,
+                black_has_comment,
             } => {
                 let zebra = main_pair_idx % 2 == 1;
                 main_pair_idx += 1;
@@ -324,11 +328,13 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
                         .and_then(|id| i32::try_from(id.raw()).ok())
                         .unwrap_or(-1),
                     white_active: *white_active,
+                    white_has_comment: *white_has_comment,
                     black_text: SharedString::from(black_text.as_str()),
                     black_node_id: black_node
                         .and_then(|id| i32::try_from(id.raw()).ok())
                         .unwrap_or(-1),
                     black_active: *black_active,
+                    black_has_comment: *black_has_comment,
                     indent_level: 0,
                     tokens: ModelRc::default(),
                 }
@@ -343,6 +349,7 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
                         node_id: tok.raw_id,
                         text: SharedString::from(tok.text.as_str()),
                         is_active: tok.is_active,
+                        has_comment: tok.has_comment,
                     })
                     .collect();
                 MoveListRow {
@@ -354,9 +361,11 @@ fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
                     white_text: SharedString::new(),
                     white_node_id: -1,
                     white_active: false,
+                    white_has_comment: false,
                     black_text: SharedString::new(),
                     black_node_id: -1,
                     black_active: false,
+                    black_has_comment: false,
                     indent_level: i32::from(*indent_level),
                     tokens: ModelRc::from(Rc::new(VecModel::from(slint_tokens))),
                 }
@@ -468,6 +477,8 @@ struct UiController {
     active_theme_texture: Option<Image>,
     asset_catalog: Option<AssetCatalog>,
     move_list: MoveListView,
+    /// Last node whose comment was synced to the comment editor (to reset scroll on node switches).
+    last_comment_node: Option<NodeId>,
     clipboard: Box<dyn ClipboardSink>,
     file_io: Box<dyn FileIoSink>,
     engine_factory: EngineFactory,
@@ -531,6 +542,7 @@ impl UiController {
             active_theme_texture: None,
             asset_catalog: None,
             move_list,
+            last_comment_node: None,
             clipboard,
             file_io,
             engine_factory: Box::new(EngineSession::spawn),
@@ -2007,17 +2019,73 @@ impl UiController {
         let view = project_move_list(&self.state);
         let rows = build_move_list_rows(&view);
         let (scroll_y, scroll_h) = view.active_scroll_target();
+        let current_node = self.state.current_node_id();
+        let root_raw_id = i32::try_from(self.state.tree().root().raw()).unwrap_or(0);
 
         window.set_move_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
         window.set_move_list_content_height(view.total_height_px);
         window.set_move_status_title(SharedString::from(view.status_title.as_str()));
         window.set_move_status_subtitle(SharedString::from(view.status_subtitle.as_str()));
         window.set_move_is_at_root(view.is_at_root);
+        window.set_move_root_node_id(root_raw_id);
         window.set_move_can_go_back(view.can_go_back);
         window.set_move_can_go_forward(view.can_go_forward);
+        window.set_current_move_nag(view.current_move_nag.map_or(0, |nag| i32::from(nag.0)));
+
+        let switched_node = self.last_comment_node != Some(current_node);
+        if switched_node || window.get_comment_text().as_str() != view.current_comment.as_str() {
+            if window.get_comment_text().as_str() != view.current_comment.as_str() {
+                window.set_comment_text(SharedString::from(view.current_comment.as_str()));
+            }
+            if switched_node {
+                window.invoke_reset_comment_scroll();
+            }
+        }
+        self.last_comment_node = Some(current_node);
+
         window.invoke_ensure_move_visible(scroll_y, scroll_h);
 
         self.move_list = view;
+    }
+
+    fn prepare_move_context_menu(&self, raw_id: i32, window: &MainWindow) {
+        if let Some(node_id) = self.move_list.resolve_raw_id(raw_id)
+            && let Some(ctx) = project_move_context_menu(self.state.tree(), node_id)
+        {
+            window.set_context_menu_node_id(raw_id);
+            window.set_context_menu_can_promote(ctx.can_promote);
+            window.set_context_menu_can_delete(ctx.can_delete);
+            window.set_context_menu_can_set_nag(ctx.can_set_nag);
+            window.set_context_menu_nag(ctx.move_nag.map_or(0, |nag| i32::from(nag.0)));
+        } else {
+            window.set_context_menu_node_id(-1);
+            window.set_context_menu_can_promote(false);
+            window.set_context_menu_can_delete(false);
+            window.set_context_menu_can_set_nag(false);
+            window.set_context_menu_nag(0);
+        }
+    }
+
+    fn handle_move_context_action(&mut self, raw_id: i32, command_id: &str, window: &MainWindow) {
+        let Some(node_id) = self.move_list.resolve_raw_id(raw_id) else {
+            return;
+        };
+        let Some(cmd) = MoveContextCommand::from_id(command_id) else {
+            return;
+        };
+        if self.state.current_node_id() != node_id {
+            self.dispatch(window, Action::SelectNode(node_id));
+        }
+        match cmd {
+            MoveContextCommand::EditComment => {
+                window.invoke_focus_comment_editor();
+            }
+            other => {
+                if let Some(action) = other.to_action() {
+                    self.dispatch(window, action);
+                }
+            }
+        }
     }
 
     fn apply_effects(&mut self, effects: &[Effect], window: &MainWindow) {
@@ -2111,6 +2179,7 @@ impl UiController {
                 Effect::GameReplaced => {
                     self.line_hover = None;
                     self.preview = None;
+                    self.last_comment_node = None;
                     game_replaced = true;
                     needs_engine = true;
                     needs_board = true;
@@ -2633,25 +2702,83 @@ fn wire_ui_callbacks(
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
-        window.on_key_pressed_event(move |text, ctrl_mod, meta, alt, shift| {
-            let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
-                return false;
-            };
-            let chord = KeyChord::new(Modifiers::from_host_raw(ctrl_mod, meta, alt, shift), key);
-            let mut ctrl = controller.borrow_mut();
-            let Some(action) = ctrl.keymap.lookup(chord, false).cloned() else {
-                return false;
-            };
-            if ctrl.state.game_picker_open() && action != Action::CancelInteraction {
-                return true;
-            }
+        window.on_comment_edited(move |text| {
             let Some(win) = win_weak.upgrade() else {
-                return false;
+                return;
             };
-
-            ctrl.dispatch(&win, action);
-            true
+            controller
+                .borrow_mut()
+                .dispatch(&win, Action::SetComment(text.into()));
         });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_move_nag_toggled(move |code| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            if let Ok(raw) = u8::try_from(code) {
+                let nag = Nag(raw);
+                if nag.is_move_assessment() {
+                    controller
+                        .borrow_mut()
+                        .dispatch(&win, Action::SetMoveNag(Some(nag)));
+                }
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_move_context_menu_prepare(move |raw_id| {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow().prepare_move_context_menu(raw_id, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_move_context_action(move |raw_id, command_id| {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().handle_move_context_action(
+                    raw_id,
+                    command_id.as_str(),
+                    &win,
+                );
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_key_pressed_event(
+            move |text, ctrl_mod, meta, alt, shift, text_input_focused| {
+                let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
+                    return false;
+                };
+                let chord =
+                    KeyChord::new(Modifiers::from_host_raw(ctrl_mod, meta, alt, shift), key);
+                let mut ctrl = controller.borrow_mut();
+                let Some(action) = ctrl.keymap.lookup(chord, text_input_focused).cloned() else {
+                    return false;
+                };
+                if ctrl.state.game_picker_open() && action != Action::CancelInteraction {
+                    return true;
+                }
+                let Some(win) = win_weak.upgrade() else {
+                    return false;
+                };
+
+                ctrl.dispatch(&win, action);
+                true
+            },
+        );
     }
 }
 
@@ -6310,11 +6437,372 @@ mod tests {
             false,
             false,
             false,
+            false,
             false
         ));
         assert!(drawing_argbs().is_empty());
         assert!(!window.get_menu_has_drawings());
 
         let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() {
+        use slint::platform::WindowEvent;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::cell::Cell;
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m63_annotations_{}.toml", std::process::id()));
+        let pgn_path =
+            std::env::temp_dir().join(format!("luft_m63_roundtrip_{}.pgn", std::process::id()));
+        let _ = std::fs::remove_file(&config_path);
+        let _ = std::fs::remove_file(&pgn_path);
+
+        let clipboard_writes = Rc::new(RefCell::new(Vec::new()));
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::in_memory(config_path.clone()),
+            Box::new(RecordingClipboard {
+                writes: Rc::clone(&clipboard_writes),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        controller.borrow_mut().sync_all(&window);
+
+        // Load a PGN with prose, clock/eval tags, drawings, and a nested variation.
+        let seed_pgn = "\
+[Event \"M6.3 Test\"]\n\
+[Site \"?\"]\n\
+[Date \"2026.12.17\"]\n\
+[Round \"?\"]\n\
+[White \"A\"]\n\
+[Black \"B\"]\n\
+[Result \"*\"]\n\n\
+{ Root note [%csl Gd4] } 1. e4 { Initial e4 note [%eval 0.25] [%clk 0:09:58.7] [%cal Ge2e4] } 1... e5 (1... c5 2. Nf3 (2. Nc3 Nc6) 2... d6) 2. Nf3 *";
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ApplySmartPaste(seed_pgn.to_owned()));
+
+        assert!(window.get_move_is_at_root());
+        assert_eq!(window.get_comment_text().as_str(), "Root note");
+        assert_eq!(window.get_current_move_nag(), 0);
+
+        // Alt+1 on root does nothing.
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("1"),
+            false,
+            false,
+            true,
+            false,
+            false,
+        ));
+        assert_eq!(window.get_current_move_nag(), 0);
+
+        // Edit root comment; root drawing `[%csl Gd4]` stays intact.
+        window.invoke_comment_edited(SharedString::from("Updated root note"));
+        assert_eq!(
+            controller.borrow().state.current_annotations().comment,
+            "Updated root note"
+        );
+        assert_eq!(
+            controller
+                .borrow()
+                .state
+                .current_annotations()
+                .drawings
+                .len(),
+            1
+        );
+
+        // Step to 1. e4: comment editor loads prose; move row shows comment indicator.
+        window.invoke_nav_next();
+        assert_eq!(window.get_comment_text().as_str(), "Initial e4 note");
+        let e4_row = window.get_move_rows().row_data(0).expect("row 0");
+        let e4_raw = e4_row.white_node_id;
+        assert!(e4_row.white_has_comment);
+        assert!(!e4_row.black_has_comment);
+
+        // Edit 1. e4 comment prose and confirm [%eval], [%clk], and [%cal] survive untouched.
+        window.invoke_comment_edited(SharedString::from("Best by test."));
+        {
+            let ctrl = controller.borrow();
+            let ann = ctrl.state.current_annotations();
+            assert_eq!(ann.comment, "Best by test.");
+            assert_eq!(ann.eval.as_deref(), Some("0.25"));
+            assert_eq!(ann.clock.as_deref(), Some("0:09:58.7"));
+            assert_eq!(ann.drawings.len(), 1);
+        }
+
+        // NAG shortcuts Alt+1..Alt+6 set, replace, and toggle move-assessment NAGs.
+        for (digit, expected_nag, expected_sym) in [
+            ("1", 1, "!"),
+            ("2", 2, "?"),
+            ("3", 3, "!!"),
+            ("4", 4, "??"),
+            ("5", 5, "!?"),
+            ("6", 6, "?!"),
+        ] {
+            assert!(window.invoke_key_pressed_event(
+                SharedString::from(digit),
+                false,
+                false,
+                true,
+                false,
+                false,
+            ));
+            assert_eq!(window.get_current_move_nag(), expected_nag);
+            assert_eq!(
+                window.get_move_status_title().as_str(),
+                format!("1. e4{expected_sym}")
+            );
+            assert_eq!(
+                window
+                    .get_move_rows()
+                    .row_data(0)
+                    .expect("row 0")
+                    .white_text
+                    .as_str(),
+                format!("e4{expected_sym}")
+            );
+        }
+        // Pressing Alt+6 again toggles `?!` off.
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("6"),
+            false,
+            false,
+            true,
+            false,
+            false,
+        ));
+        assert_eq!(window.get_current_move_nag(), 0);
+        assert_eq!(window.get_move_status_title().as_str(), "1. e4");
+
+        // Quick NAG chip toggle sets `!`.
+        window.invoke_move_nag_toggled(1);
+        assert_eq!(window.get_current_move_nag(), 1);
+        assert_eq!(window.get_move_status_title().as_str(), "1. e4!");
+
+        // Focus comment editor: NoTextInput shortcuts are suppressed, Global shortcuts still work.
+        window.invoke_focus_comment_editor();
+        assert!(window.get_comment_focused());
+        assert!(!window.invoke_key_pressed_event(
+            SharedString::from("f"),
+            false,
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert!(!window.get_menu_board_flipped());
+        assert!(!window.invoke_key_pressed_event(
+            SharedString::from("c"),
+            false,
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert!(window.get_menu_has_drawings());
+        assert!(!window.invoke_key_pressed_event(
+            SharedString::from(SlintKey::LeftArrow),
+            false,
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert_eq!(window.get_move_status_title().as_str(), "1. e4!");
+        // Alt+5 (Global) still works while typing in the comment editor.
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("5"),
+            false,
+            false,
+            true,
+            false,
+            true,
+        ));
+        assert_eq!(window.get_current_move_nag(), 5);
+
+        // Dispatch real Slint key events while `comment-input` is focused: typing `f`, `c`,
+        // `a`, `b`, `Space`, `LeftArrow`, and `Backspace` must stay inside the comment editor
+        // rather than firing single-key or navigation shortcuts, and `Esc` returns focus.
+        for key_text in [
+            SharedString::from(" "),
+            SharedString::from("f"),
+            SharedString::from("c"),
+            SharedString::from("a"),
+            SharedString::from("b"),
+            SharedString::from(SlintKey::LeftArrow),
+            SharedString::from(SlintKey::Backspace),
+        ] {
+            window.window().dispatch_event(WindowEvent::KeyPressed {
+                text: key_text.clone(),
+            });
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key_text });
+        }
+        assert!(!window.get_menu_board_flipped());
+        assert!(window.get_menu_has_drawings());
+        assert!(window.get_menu_show_engine_arrows());
+        assert!(window.get_menu_show_eval_bar());
+        assert!(!window.get_menu_analysis_enabled());
+        assert_eq!(window.get_move_status_title().as_str(), "1. e4!?");
+        assert!(
+            window.get_comment_text().as_str().contains("fcb"),
+            "expected typed characters (minus backspaced 'a') in comment editor, got {:?}",
+            window.get_comment_text()
+        );
+        // Restore clean comment text before round-trip checks.
+        window.invoke_comment_edited(SharedString::from("Best by test."));
+
+        let esc = SharedString::from(SlintKey::Escape);
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: esc });
+        assert!(!window.get_comment_focused());
+
+        // Move-list ContextMenu: prepare on main-line move vs variation move.
+        window.invoke_move_context_menu_prepare(e4_raw);
+        assert_eq!(window.get_context_menu_node_id(), e4_raw);
+        assert!(!window.get_context_menu_can_promote());
+        assert!(window.get_context_menu_can_delete());
+        assert!(window.get_context_menu_can_set_nag());
+        assert_eq!(window.get_context_menu_nag(), 5);
+
+        // Locate 1... c5 and nested 2. Nc3 variation tokens.
+        let find_token_id = |needle: &str| -> i32 {
+            let rows = window.get_move_rows();
+            for i in 0..rows.row_count() {
+                let row = rows.row_data(i).expect("row");
+                if row.is_variation {
+                    for j in 0..row.tokens.row_count() {
+                        let tok = row.tokens.row_data(j).expect("tok");
+                        if tok.text.as_str().contains(needle) {
+                            return tok.node_id;
+                        }
+                    }
+                }
+            }
+            panic!("could not find variation token `{needle}`");
+        };
+
+        let c5_raw = find_token_id("c5");
+        let nc3_raw = find_token_id("Nc3");
+
+        window.invoke_move_context_menu_prepare(c5_raw);
+        assert!(window.get_context_menu_can_promote());
+        assert!(window.get_context_menu_can_delete());
+        assert!(window.get_context_menu_can_set_nag());
+        assert_eq!(window.get_context_menu_nag(), 0);
+
+        // ContextMenu -> Set NAG (`!!`), then Edit Comment, then Clear NAG.
+        window.invoke_move_context_action(c5_raw, SharedString::from("nag-3"));
+        assert_eq!(window.get_move_status_title().as_str(), "1... c5!!");
+        assert_eq!(window.get_current_move_nag(), 3);
+
+        window.invoke_move_context_action(c5_raw, SharedString::from("edit-comment"));
+        assert!(window.get_comment_focused());
+        window.invoke_comment_edited(SharedString::from("Sharp Sicilian"));
+
+        window.invoke_move_context_menu_prepare(c5_raw);
+        assert_eq!(window.get_context_menu_nag(), 3);
+        window.invoke_move_context_action(c5_raw, SharedString::from("nag-clear"));
+        assert_eq!(window.get_current_move_nag(), 0);
+        // Re-apply `!` on c5 so it survives the round-trip check.
+        window.invoke_move_context_action(c5_raw, SharedString::from("nag-1"));
+        assert_eq!(window.get_current_move_nag(), 1);
+
+        // ContextMenu -> Promote to Main Line on nested `2. Nc3`, then Delete From Here on `2... Nc6`.
+        let nc6_raw = find_token_id("Nc6");
+        window.invoke_move_context_action(nc3_raw, SharedString::from("promote-to-main-line"));
+        assert!(
+            controller
+                .borrow()
+                .state
+                .tree()
+                .is_on_main_line(controller.borrow().state.current_node_id())
+                .expect("valid node")
+        );
+        window.invoke_move_context_action(nc6_raw, SharedString::from("delete-from-here"));
+        // After deleting 2... Nc6, cursor moves back to 2. Nc3.
+        assert_eq!(window.get_move_status_title().as_str(), "2. Nc3");
+
+        // ContextMenu -> Promote Variation on 1... e5 (now a variation after promoting c5/Nc3).
+        let e5_raw = find_token_id("e5");
+        window.invoke_move_context_action(e5_raw, SharedString::from("promote-variation"));
+        assert!(
+            controller
+                .borrow()
+                .state
+                .tree()
+                .is_on_main_line(controller.borrow().state.current_node_id())
+                .expect("valid node")
+        );
+
+        // Full M6 gate round-trip: serialize -> write PGN file -> read back -> Copy PGN -> Smart Paste.
+        let saved_pgn = controller.borrow().state.store().serialize_all();
+        luft::write_pgn_file(&pgn_path, &saved_pgn).expect("write PGN file");
+        let reloaded_games = luft::read_and_parse_pgn_file(&pgn_path).expect("read PGN file");
+        assert_eq!(reloaded_games.len(), 1);
+        assert_eq!(reloaded_games[0].to_pgn(), saved_pgn);
+
+        // Also test clipboard CopyPgn -> NewGame -> SmartPaste round-trip.
+        let copy_seen = Cell::new(false);
+        window.invoke_menu_action(SharedString::from("copy-pgn"));
+        let copied_pgn = clipboard_writes
+            .borrow()
+            .last()
+            .cloned()
+            .expect("copied PGN");
+        copy_seen.set(!copied_pgn.is_empty());
+        assert!(copy_seen.get());
+
+        window.invoke_menu_action(SharedString::from("new-game"));
+        assert_eq!(window.get_comment_text().as_str(), "");
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ApplySmartPaste(copied_pgn.clone()));
+        assert_eq!(window.get_comment_text().as_str(), "Updated root note");
+        assert_eq!(controller.borrow().state.tree().to_pgn(), copied_pgn);
+
+        // Verify 1. e4 kept its prose, NAG `!?`, drawing, eval, and clock after reload.
+        window.invoke_nav_next();
+        assert_eq!(window.get_comment_text().as_str(), "Best by test.");
+        assert_eq!(window.get_current_move_nag(), 5);
+        {
+            let ctrl = controller.borrow();
+            let ann = ctrl.state.current_annotations();
+            assert_eq!(ann.eval.as_deref(), Some("0.25"));
+            assert_eq!(ann.clock.as_deref(), Some("0:09:58.7"));
+            assert_eq!(ann.drawings.len(), 1);
+        }
+
+        let _ = std::fs::remove_file(&config_path);
+        let _ = std::fs::remove_file(&pgn_path);
     }
 }

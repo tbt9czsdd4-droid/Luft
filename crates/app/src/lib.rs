@@ -58,7 +58,10 @@ pub use file_io::{
     write_pgn_file,
 };
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
-pub use menu::{MenuCommand, MenuState, project_menu_state};
+pub use menu::{
+    MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState, project_menu_state,
+    project_move_context_menu,
+};
 pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,

@@ -1,28 +1,26 @@
-# Handoff: 2026-12-17, after M6.2
+# Handoff: 2026-12-17, after M6.3 (M6 gate)
 
 ## State
-- Milestone: **M6 Drawing and annotations** (2/3 done). Next task: **M6.3** (annotation UI: node comment editor, NAG shortcuts `Alt+1`–`Alt+6`, and move-list `ContextMenu` with promote, promote to main line, delete from here, edit comment, set NAG).
-- Last commit: `M6.2: Consolidate PGN [%cal]/[%csl] serialization and round-trip tests`.
-- Build and tests: green (`./scripts/check.sh`, 202 offline tests passing, 3 `#[ignore]` live tests).
+- Milestone: **M6 Drawing and annotations** (3/3 done — **at M6 milestone gate**, awaiting user review before starting M7).
+- Last commit: `M6.3: Add node comment editor, NAG shortcuts/chips, and move-list context menu`.
+- Build and tests: green (`./scripts/check.sh`, 205 offline tests passing, 3 `#[ignore]` live tests; `dev-mcp` feature builds cleanly).
 
-## Done in M6.2
-- `crates/core/src/pgn.rs`:
-  - Consolidated `format_drawing_commands` so interleaved circles and arrows emit at most one `[%csl ...]` and one `[%cal ...]` per node (preserving relative order within each kind, ordering `[%csl]` vs `[%cal]` by whichever kind appears first so both Lichess and Chess.com fixtures round-trip identically, and normalizing degenerate `from == to` arrows to `[%csl]`).
-  - Replaced exact-match `push_unique_drawing` with geometry-keyed `upsert_drawing` (last colour wins) so parsed nodes preserve `NodeAnnotations`'s 1-drawing-per-geometry invariant across duplicate/conflicting `[%cal]`/`[%csl]` tags and `[%cal Ge4e4]` + `[%csl Re4]`.
-  - Accepted uppercase square files (`GE2E4`, `bD5`) alongside case-insensitive colour codes, and avoided synthesizing extra blank lines when a `[%...]` tag sits on its own line inside multi-line prose.
-  - Added comprehensive round-trip unit tests covering all 4 colours, interleaved shapes, same-geometry overrides, consecutive `{ ... } { ... }` comments, wrapped/malformed items preserved in `extra_commands`, root-only diagrams, and custom Black-to-move FEN games.
-- `crates/app/src/state.rs`: added end-to-end `AppState` test verifying `ApplySmartPaste` -> `ToggleDrawing` / `SetComment` / `ClearDrawings` -> `CopyPgn` / `SavePgn` -> `ApplySmartPaste` round-trip while preserving prose and `[%eval]`/`[%clk]`/`[%emt]`.
+## Done in M6.3
+- `crates/core/src/annotations.rs`: added `NodeAnnotations::move_nag()` helper (returns active `$1`–`$6` move-assessment NAG).
+- `crates/app/src/movelist.rs`: projected per-node `has_comment` indicators (`white_has_comment`, `black_has_comment`, `MoveTokenView::has_comment`) plus active node `current_comment` and `current_move_nag` on `MoveListView`.
+- `crates/app/src/menu.rs`: added `MoveContextCommand` (`promote-variation`, `promote-to-main-line`, `edit-comment`, `nag-1`..`nag-6`, `nag-clear`, `delete-from-here`) and `project_move_context_menu(tree, target)` with unit tests.
+- `crates/app/ui/main.slint` & `crates/app/src/main.rs`:
+  - Added multi-line scrollable node comment editor under the move list (prose only via `Action::SetComment`, preserving `[%cal]`/`[%csl]`/`[%eval]`/`[%clk]` and other `[%...]` tags), with `Esc` returning focus to `key-handler`.
+  - Wired focus-aware shortcut suppression (`comment-focused` clears `NoTextInput` `MenuBar` shortcuts and passes `text_input_focused` to `Keymap::lookup`; `capture-key-pressed` handles `Esc` and `Global` `Alt+1`–`Alt+6` without inserting digits).
+  - Added compact clickable NAG toggle chips (`!`, `?`, `!!`, `??`, `!?`, `?!`) in the comment header and subtle comment-indicator dots on annotated moves in the move list.
+  - Added shared `ContextMenuArea` on move-list cells, variation chips, and the `Start` button (Promote Variation, Promote to Main Line, Edit Comment, Set NAG submenu with checkable `$1`–`$6` + Clear NAG, Delete From Here).
+  - Added headless Slint UI test verifying comment editing, tag preservation, focus/shortcut suppression with real `WindowEvent::KeyPressed`, `Alt+1`–`Alt+6`, NAG chips, context-menu actions, and full PGN file + clipboard round-trip.
 
 ## Next
-Start **M6.3** (final task of M6; stop at the M6 `Done when:` gate afterward for user review):
-- Add annotation UI in `crates/app`:
-  - Node comment editor (prose only; preserves `[%cal]`/`[%csl]`/`[%eval]`/`[%clk]` and other tags via `Action::SetComment`, suppressing single-key shortcuts while text input has focus).
-  - NAG shortcuts (`Alt+1`–`Alt+6` -> `$1`–`$6` via `Action::SetMoveNag`, already in `Action`/keymap—verify bindings and UI display).
-  - Move-list `ContextMenu` (promote, promote to main line, delete from here, edit comment, set NAG).
-  - Note: check `HANDOFF.md` open issues—remove M0 `--spike-draw`/`--spike-engine` flags at the end of M6 if appropriate, or confirm with the user at the M6 gate.
+- **User review at M6 gate:** visually verify M6.3 annotation UI and decide whether to remove the temporary M0 `--spike-draw`/`--spike-engine` CLI flags and spike modules before starting **M7.1** (move classification & auto-annotation in `crates/core`).
 
 ## Open issues and gotchas
-- Keep `--spike-draw`/`--spike-engine` until M6 gate review (decide removal with user).
+- Decide with user at M6 gate whether to remove `--spike-draw`/`--spike-engine`.
 - Panel stats rows elide on narrow panels; revisit if needed.
 
 ## How to run

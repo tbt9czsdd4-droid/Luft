@@ -62,6 +62,7 @@ export struct MoveToken {
     node-id: int,
     text: string,
     is-active: bool,
+    has-comment: bool,
 }
 
 export struct MoveListRow {
@@ -73,9 +74,11 @@ export struct MoveListRow {
     white-text: string,
     white-node-id: int,
     white-active: bool,
+    white-has-comment: bool,
     black-text: string,
     black-node-id: int,
     black-active: bool,
+    black-has-comment: bool,
     indent-level: int,
     tokens: [MoveToken],
 }
@@ -146,6 +149,41 @@ component NavButton inherits Rectangle {
     }
 }
 
+component NagChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 24px;
+    height: 20px;
+    border-radius: 3px;
+    background: !enabled ? #20242b
+        : active ? #2563eb
+        : (chip-touch.pressed ? #3b4452 : (chip-touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: !enabled ? #2d333d : (active ? #3b82f6 : #39414e);
+
+    Text {
+        text: root.label;
+        color: !root.enabled ? #525d6d : (root.active ? #ffffff : #cbd5e1);
+        font-size: 10px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    chip-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
@@ -188,8 +226,21 @@ export component MainWindow inherits Window {
     in property <string> move-status-title: "Start position";
     in property <string> move-status-subtitle: "White to move";
     in property <bool> move-is-at-root: true;
+    in property <int> move-root-node-id: 0;
     in property <bool> move-can-go-back: false;
     in property <bool> move-can-go-forward: false;
+
+    // Node comment & move-assessment NAG editor state.
+    in-out property <string> comment-text: "";
+    in property <int> current-move-nag: 0;
+    out property <bool> comment-focused: comment-input.has-focus;
+
+    // Move-list right-click ContextMenu state (populated synchronously before `show()`).
+    in property <int> context-menu-node-id: -1;
+    in property <bool> context-menu-can-promote: false;
+    in property <bool> context-menu-can-delete: false;
+    in property <bool> context-menu-can-set-nag: false;
+    in property <int> context-menu-nag: 0;
 
     // Menu bar state projected from Rust `MenuState`.
     in property <bool> menu-has-multiple-games: false;
@@ -261,7 +312,11 @@ export component MainWindow inherits Window {
     callback game-picker-selected(int);
     callback game-picker-closed();
     callback status-banner-dismissed();
-    callback key-pressed-event(string, bool, bool, bool, bool) -> bool;
+    callback comment-edited(string);
+    callback move-nag-toggled(int);
+    callback move-context-menu-prepare(int);
+    callback move-context-action(int, string);
+    callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
     property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
@@ -297,6 +352,22 @@ export component MainWindow inherits Window {
             move-scroll.content-y = -(row-y * 1px);
         } else if ((row-y + row-h) * 1px > -move-scroll.content-y + move-scroll.visible-height) {
             move-scroll.content-y = -((row-y + row-h) * 1px - move-scroll.visible-height);
+        }
+    }
+
+    public function focus-comment-editor() {
+        comment-input.focus();
+    }
+
+    public function reset-comment-scroll() {
+        comment-scroll.content-y = 0px;
+    }
+
+    function open-move-context-menu(node-id: int, px: length, py: length) {
+        if (node-id >= 0 && !root.game-picker-open) {
+            key-handler.focus();
+            root.move-context-menu-prepare(node-id);
+            move-context-menu.show({ x: px, y: py });
         }
     }
 
@@ -365,7 +436,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Copy FEN";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(Control + C);
+                shortcut: root.comment-focused ? @keys() : @keys(Control + C);
                 activated => {
                     key-handler.focus();
                     root.menu-action("copy-fen");
@@ -387,7 +458,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Smart Paste";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(Control + V);
+                shortcut: root.comment-focused ? @keys() : @keys(Control + V);
                 activated => {
                     key-handler.focus();
                     root.menu-action("smart-paste");
@@ -415,7 +486,7 @@ export component MainWindow inherits Window {
                 enabled: !root.game-picker-open;
                 checkable: true;
                 checked <=> root.menu-board-flipped;
-                shortcut: @keys(F);
+                shortcut: root.comment-focused ? @keys() : @keys(F);
                 activated => {
                     key-handler.focus();
                     root.menu-action("flip-board");
@@ -425,7 +496,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Clear Drawings";
                 enabled: !root.game-picker-open && root.menu-has-drawings;
-                shortcut: @keys(C);
+                shortcut: root.comment-focused ? @keys() : @keys(C);
                 activated => {
                     key-handler.focus();
                     root.menu-action("clear-drawings");
@@ -439,7 +510,7 @@ export component MainWindow inherits Window {
                 enabled: !root.game-picker-open;
                 checkable: true;
                 checked <=> root.menu-show-engine-arrows;
-                shortcut: @keys(A);
+                shortcut: root.comment-focused ? @keys() : @keys(A);
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-engine-arrows");
@@ -479,7 +550,7 @@ export component MainWindow inherits Window {
                 enabled: !root.game-picker-open;
                 checkable: true;
                 checked <=> root.menu-show-eval-bar;
-                shortcut: @keys(B);
+                shortcut: root.comment-focused ? @keys() : @keys(B);
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-eval-bar");
@@ -523,7 +594,7 @@ export component MainWindow inherits Window {
                 enabled: !root.game-picker-open;
                 checkable: true;
                 checked <=> root.menu-analysis-enabled;
-                shortcut: @keys(Space);
+                shortcut: root.comment-focused ? @keys() : @keys(Space);
                 activated => {
                     key-handler.focus();
                     root.menu-action("toggle-analysis");
@@ -535,7 +606,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play Best Move";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(F1);
+                shortcut: root.comment-focused ? @keys() : @keys(F1);
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-1");
@@ -545,7 +616,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 2nd Line";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(F2);
+                shortcut: root.comment-focused ? @keys() : @keys(F2);
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-2");
@@ -555,7 +626,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 3rd Line";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(F3);
+                shortcut: root.comment-focused ? @keys() : @keys(F3);
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-3");
@@ -565,7 +636,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 4th Line";
                 enabled: !root.game-picker-open;
-                shortcut: @keys(F4);
+                shortcut: root.comment-focused ? @keys() : @keys(F4);
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-4");
@@ -597,7 +668,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "First Move";
                 enabled: !root.game-picker-open && root.menu-can-go-back;
-                shortcut: @keys(Home);
+                shortcut: root.comment-focused ? @keys() : @keys(Home);
                 activated => {
                     key-handler.focus();
                     root.menu-action("first-move");
@@ -607,7 +678,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Previous Move";
                 enabled: !root.game-picker-open && root.menu-can-go-back;
-                shortcut: @keys(LeftArrow);
+                shortcut: root.comment-focused ? @keys() : @keys(LeftArrow);
                 activated => {
                     key-handler.focus();
                     root.menu-action("prev-move");
@@ -617,7 +688,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Next Move";
                 enabled: !root.game-picker-open && root.menu-can-go-forward;
-                shortcut: @keys(RightArrow);
+                shortcut: root.comment-focused ? @keys() : @keys(RightArrow);
                 activated => {
                     key-handler.focus();
                     root.menu-action("next-move");
@@ -627,7 +698,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Last Move";
                 enabled: !root.game-picker-open && root.menu-can-go-forward;
-                shortcut: @keys(End);
+                shortcut: root.comment-focused ? @keys() : @keys(End);
                 activated => {
                     key-handler.focus();
                     root.menu-action("last-move");
@@ -639,7 +710,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Previous Variation";
                 enabled: !root.game-picker-open && root.menu-can-prev-variation;
-                shortcut: @keys(UpArrow);
+                shortcut: root.comment-focused ? @keys() : @keys(UpArrow);
                 activated => {
                     key-handler.focus();
                     root.menu-action("prev-variation");
@@ -649,7 +720,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Next Variation";
                 enabled: !root.game-picker-open && root.menu-can-next-variation;
-                shortcut: @keys(DownArrow);
+                shortcut: root.comment-focused ? @keys() : @keys(DownArrow);
                 activated => {
                     key-handler.focus();
                     root.menu-action("next-variation");
@@ -661,7 +732,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Variation Branch Point";
                 enabled: !root.game-picker-open && root.menu-is-in-variation;
-                shortcut: @keys(Backspace);
+                shortcut: root.comment-focused ? @keys() : @keys(Backspace);
                 activated => {
                     key-handler.focus();
                     root.menu-action("variation-branch-point");
@@ -707,7 +778,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Delete From Here";
                 enabled: !root.game-picker-open && root.menu-can-delete-from-here;
-                shortcut: @keys(Control + Backspace);
+                shortcut: root.comment-focused ? @keys() : @keys(Control + Backspace);
                 activated => {
                     key-handler.focus();
                     root.menu-action("delete-from-here");
@@ -720,17 +791,163 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
 
+        capture-key-pressed(event) => {
+            if (comment-input.has-focus) {
+                if (event.text == Key.Escape) {
+                    key-handler.focus();
+                    return accept;
+                }
+                if (event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift) {
+                    if (root.key-pressed-event(event.text, false, false, true, false, true)) {
+                        return accept;
+                    }
+                }
+            }
+            reject
+        }
+
         key-pressed(event) => {
             if (root.key-pressed-event(
                 event.text,
                 event.modifiers.control,
                 event.modifiers.meta,
                 event.modifiers.alt,
-                event.modifiers.shift
+                event.modifiers.shift,
+                comment-input.has-focus
             )) {
                 accept
             } else {
                 reject
+            }
+        }
+
+        // Shared right-click ContextMenu for move-list cells and variation chips.
+        move-context-menu := ContextMenuArea {
+            x: 0px;
+            y: 0px;
+            width: 0px;
+            height: 0px;
+
+            Menu {
+                MenuItem {
+                    title: "Promote Variation";
+                    enabled: root.context-menu-can-promote;
+                    activated => {
+                        key-handler.focus();
+                        root.move-context-action(root.context-menu-node-id, "promote-variation");
+                    }
+                }
+
+                MenuItem {
+                    title: "Promote to Main Line";
+                    enabled: root.context-menu-can-promote;
+                    activated => {
+                        key-handler.focus();
+                        root.move-context-action(root.context-menu-node-id, "promote-to-main-line");
+                    }
+                }
+
+                MenuSeparator {}
+
+                MenuItem {
+                    title: "Edit Comment";
+                    activated => {
+                        root.move-context-action(root.context-menu-node-id, "edit-comment");
+                    }
+                }
+
+                Menu {
+                    title: "Set NAG";
+                    enabled: root.context-menu-can-set-nag;
+
+                    MenuItem {
+                        title: "!  Good move (Alt+1)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 1;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-1");
+                        }
+                    }
+
+                    MenuItem {
+                        title: "?  Mistake (Alt+2)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 2;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-2");
+                        }
+                    }
+
+                    MenuItem {
+                        title: "!!  Brilliant move (Alt+3)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 3;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-3");
+                        }
+                    }
+
+                    MenuItem {
+                        title: "??  Blunder (Alt+4)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 4;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-4");
+                        }
+                    }
+
+                    MenuItem {
+                        title: "!?  Interesting move (Alt+5)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 5;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-5");
+                        }
+                    }
+
+                    MenuItem {
+                        title: "?!  Dubious move (Alt+6)";
+                        enabled: root.context-menu-can-set-nag;
+                        checkable: true;
+                        checked: root.context-menu-nag == 6;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-6");
+                        }
+                    }
+
+                    MenuSeparator {}
+
+                    MenuItem {
+                        title: "Clear NAG";
+                        enabled: root.context-menu-can-set-nag && root.context-menu-nag != 0;
+                        activated => {
+                            key-handler.focus();
+                            root.move-context-action(root.context-menu-node-id, "nag-clear");
+                        }
+                    }
+                }
+
+                MenuSeparator {}
+
+                MenuItem {
+                    title: "Delete From Here";
+                    enabled: root.context-menu-can-delete;
+                    activated => {
+                        key-handler.focus();
+                        root.move-context-action(root.context-menu-node-id, "delete-from-here");
+                    }
+                }
             }
         }
 
@@ -1165,6 +1382,18 @@ export component MainWindow inherits Window {
                                     key-handler.focus();
                                     root.nav-first();
                                 }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.up
+                                        && event.button == PointerEventButton.right
+                                        && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                        && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                        root.open-move-context-menu(
+                                            root.move-root-node-id,
+                                            self.absolute-position.x + self.mouse-x - move-context-menu.absolute-position.x,
+                                            self.absolute-position.y + self.mouse-y - move-context-menu.absolute-position.y
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -1302,6 +1531,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                             clicked => {
+                                                key-handler.focus();
                                                 root.analysis-line-clicked(row-index, move-index + 1);
                                             }
                                         }
@@ -1452,7 +1682,7 @@ export component MainWindow inherits Window {
 
                                     Text {
                                         x: 8px;
-                                        width: parent.width - 12px;
+                                        width: parent.width - 16px;
                                         height: parent.height;
                                         text: row.white-text;
                                         color: row.white-active ? #ffffff : (row.white-node-id >= 0 ? #e2e8f0 : #64748b);
@@ -1462,12 +1692,33 @@ export component MainWindow inherits Window {
                                         overflow: elide;
                                     }
 
+                                    if row.white-has-comment : Rectangle {
+                                        width: 4px;
+                                        height: 4px;
+                                        x: parent.width - 7px;
+                                        y: 4px;
+                                        border-radius: 2px;
+                                        background: row.white-active ? #ffffffcc : #60a5fa;
+                                    }
+
                                     white-touch := TouchArea {
                                         enabled: row.white-node-id >= 0;
                                         mouse-cursor: row.white-node-id >= 0 ? pointer : default;
                                         clicked => {
                                             key-handler.focus();
                                             root.move-selected(row.white-node-id);
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.up
+                                                && event.button == PointerEventButton.right
+                                                && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                                && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                                root.open-move-context-menu(
+                                                    row.white-node-id,
+                                                    self.absolute-position.x + self.mouse-x - move-context-menu.absolute-position.x,
+                                                    self.absolute-position.y + self.mouse-y - move-context-menu.absolute-position.y
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1482,7 +1733,7 @@ export component MainWindow inherits Window {
 
                                     Text {
                                         x: 8px;
-                                        width: parent.width - 12px;
+                                        width: parent.width - 16px;
                                         height: parent.height;
                                         text: row.black-text;
                                         color: row.black-active ? #ffffff : (row.black-node-id >= 0 ? #e2e8f0 : #64748b);
@@ -1492,12 +1743,33 @@ export component MainWindow inherits Window {
                                         overflow: elide;
                                     }
 
+                                    if row.black-has-comment : Rectangle {
+                                        width: 4px;
+                                        height: 4px;
+                                        x: parent.width - 7px;
+                                        y: 4px;
+                                        border-radius: 2px;
+                                        background: row.black-active ? #ffffffcc : #60a5fa;
+                                    }
+
                                     black-touch := TouchArea {
                                         enabled: row.black-node-id >= 0;
                                         mouse-cursor: row.black-node-id >= 0 ? pointer : default;
                                         clicked => {
                                             key-handler.focus();
                                             root.move-selected(row.black-node-id);
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.up
+                                                && event.button == PointerEventButton.right
+                                                && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                                && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                                root.open-move-context-menu(
+                                                    row.black-node-id,
+                                                    self.absolute-position.x + self.mouse-x - move-context-menu.absolute-position.x,
+                                                    self.absolute-position.y + self.mouse-y - move-context-menu.absolute-position.y
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1533,7 +1805,7 @@ export component MainWindow inherits Window {
 
                                         HorizontalLayout {
                                             padding-left: 5px;
-                                            padding-right: 5px;
+                                            padding-right: tok.has-comment ? 9px : 5px;
 
                                             Text {
                                                 text: tok.text;
@@ -1544,12 +1816,208 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
+                                        if tok.has-comment : Rectangle {
+                                            width: 4px;
+                                            height: 4px;
+                                            x: parent.width - 6px;
+                                            y: 3px;
+                                            border-radius: 2px;
+                                            background: tok.is-active ? #ffffffcc : #60a5fa;
+                                        }
+
                                         tok-touch := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
                                                 key-handler.focus();
                                                 root.move-selected(tok.node-id);
                                             }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.up
+                                                    && event.button == PointerEventButton.right
+                                                    && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                                    && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                                    root.open-move-context-menu(
+                                                        tok.node-id,
+                                                        self.absolute-position.x + self.mouse-x - move-context-menu.absolute-position.x,
+                                                        self.absolute-position.y + self.mouse-y - move-context-menu.absolute-position.y
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Node comment editor & quick NAG bar.
+                comment-panel := Rectangle {
+                    height: 108px;
+                    background: #1f242c;
+
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            height: 20px;
+                            spacing: 6px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Comment";
+                                color: #94a3b8;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 3px;
+
+                                NagChip {
+                                    label: "!";
+                                    active: root.current-move-nag == 1;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(1);
+                                    }
+                                }
+
+                                NagChip {
+                                    label: "?";
+                                    active: root.current-move-nag == 2;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(2);
+                                    }
+                                }
+
+                                NagChip {
+                                    label: "!!";
+                                    active: root.current-move-nag == 3;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(3);
+                                    }
+                                }
+
+                                NagChip {
+                                    label: "??";
+                                    active: root.current-move-nag == 4;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(4);
+                                    }
+                                }
+
+                                NagChip {
+                                    label: "!?";
+                                    active: root.current-move-nag == 5;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(5);
+                                    }
+                                }
+
+                                NagChip {
+                                    label: "?!";
+                                    active: root.current-move-nag == 6;
+                                    enabled: !root.move-is-at-root;
+                                    clicked => {
+                                        if (!comment-input.has-focus) {
+                                            key-handler.focus();
+                                        }
+                                        root.move-nag-toggled(6);
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 4px;
+                            background: #181b21;
+                            border-width: 1px;
+                            border-color: comment-input.has-focus ? #3b82f6 : #333944;
+                            clip: true;
+
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: text;
+                                clicked => {
+                                    comment-input.focus();
+                                }
+                            }
+
+                            comment-scroll := ScrollView {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                content-width: self.visible-width;
+                                content-height: Math.max(self.visible-height, comment-input.preferred-height + 12px);
+
+                                if root.comment-text == "" : Text {
+                                    x: 8px;
+                                    y: 6px;
+                                    width: Math.max(0px, comment-scroll.visible-width - 16px);
+                                    text: "Add a comment… (Esc to finish)";
+                                    color: #64748b;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+
+                                comment-input := TextInput {
+                                    x: 8px;
+                                    y: 6px;
+                                    width: Math.max(0px, comment-scroll.visible-width - 16px);
+                                    height: Math.max(comment-scroll.visible-height - 12px, self.preferred-height);
+                                    text <=> root.comment-text;
+                                    color: #e2e8f0;
+                                    font-size: 12px;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    selection-background-color: #2563eb;
+                                    selection-foreground-color: #ffffff;
+
+                                    edited => {
+                                        root.comment-edited(self.text);
+                                    }
+
+                                    cursor-position-changed(pos) => {
+                                        if (pos.y + 6px < -comment-scroll.content-y) {
+                                            comment-scroll.content-y = -(pos.y + 6px);
+                                        } else if (pos.y + 24px > -comment-scroll.content-y + comment-scroll.visible-height) {
+                                            comment-scroll.content-y = -(pos.y + 24px - comment-scroll.visible-height);
                                         }
                                     }
                                 }
@@ -1632,7 +2100,7 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: "Arrows: nav/var · Bksp: branch · Ctrl+Up/L/Bksp: edit";
+                            text: "Arrows: nav/var · Alt+1–6: NAG · Right-click move: menu";
                             color: #7c8798;
                             font-size: 10px;
                             horizontal-alignment: center;

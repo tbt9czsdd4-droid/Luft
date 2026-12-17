@@ -221,6 +221,14 @@ impl NodeAnnotations {
         }
     }
 
+    /// Return the first move-assessment NAG (`$1`–`$6`) on this node, if any.
+    pub fn move_nag(&self) -> Option<Nag> {
+        self.nags
+            .iter()
+            .copied()
+            .find(|nag| nag.is_move_assessment())
+    }
+
     /// Replace any existing move-assessment NAG (`$1`–`$6`) with `nag`, or clear it if `None`,
     /// while preserving positional NAGs (`$10+`).
     ///
@@ -281,16 +289,20 @@ mod tests {
         assert_eq!(ann.nags, vec![Nag::WHITE_SLIGHT]);
 
         // Setting move assessment NAG keeps positional NAGs intact.
+        assert_eq!(ann.move_nag(), None);
         ann.set_move_nag(Some(Nag::GOOD), true);
         assert_eq!(ann.nags, vec![Nag::GOOD, Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.move_nag(), Some(Nag::GOOD));
 
         // Replacing move assessment NAG swaps only $1..$6.
         ann.set_move_nag(Some(Nag::MISTAKE), true);
         assert_eq!(ann.nags, vec![Nag::MISTAKE, Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.move_nag(), Some(Nag::MISTAKE));
 
         // Toggling the same move NAG removes it while preserving positional NAGs.
         ann.set_move_nag(Some(Nag::MISTAKE), true);
         assert_eq!(ann.nags, vec![Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.move_nag(), None);
 
         assert!(ann.remove_nag(Nag::WHITE_SLIGHT));
         assert!(!ann.remove_nag(Nag::WHITE_SLIGHT));
