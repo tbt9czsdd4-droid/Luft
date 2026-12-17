@@ -42,7 +42,10 @@ pub use config::{
     EvalBarPlacement, GeneralConfig, ScorePov, UciOptionValue, backup_path_for, load_config,
     load_config_from_path, resolve_config_path, save_config_to_path,
 };
-pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
+pub use engine_session::{
+    DrainReport, ENGINE_PROBE_TIMEOUT, EngineLink, EngineProbeEvent, EngineProbeKey,
+    EngineProbeWorker, EngineSession, MAX_EVENTS_PER_DRAIN,
+};
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, read_and_parse_pgn_file,
@@ -57,11 +60,14 @@ pub use movelist::{
 pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preferences::{
-    HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, format_cli_args,
+    HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
+    UciOptionsProjection, effective_identity_for_profile, format_cli_args,
     format_engine_node_limit, format_loss, format_node_limit_input, format_visit_share_percent,
-    infer_engine_name_from_path, option_invalidates_analysis_cache, parse_cli_args,
-    parse_engine_node_limit, parse_node_limit, piece_set_display_name, project_shortcuts_overview,
-    step_hash_mb,
+    infer_engine_name_from_path, is_hidden_uci_option, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, parse_cli_args,
+    parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
+    parse_visit_share_percent_input, piece_set_display_name, project_shortcuts_overview,
+    project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};

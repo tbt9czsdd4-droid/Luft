@@ -276,6 +276,12 @@ impl SearchMachine {
         self.identity.is_some()
     }
 
+    /// Engine identity once ready (name, kind, advertised UCI options).
+    #[must_use]
+    pub fn identity(&self) -> Option<&EngineIdentity> {
+        self.identity.as_ref()
+    }
+
     /// Engine kind once ready (filters info differently for alpha-beta and MCTS).
     #[must_use]
     pub fn kind(&self) -> Option<EngineKind> {
@@ -400,11 +406,15 @@ impl SearchMachine {
             match cmd {
                 IdleCommand::NewGame => actions.push(SearchAction::Send("ucinewgame".to_owned())),
                 IdleCommand::SetOption { name, value } => {
-                    if let Some((name, value)) = resolve_option(identity, &name, &value) {
+                    if let Some((name, value, is_button)) =
+                        resolve_option_with_kind(identity, &name, &value)
+                    {
                         actions.push(SearchAction::Send(setoption_command(&name, &value)));
-                        self.runtime_options
-                            .retain(|(held, _)| !held.eq_ignore_ascii_case(&name));
-                        self.runtime_options.push((name, value));
+                        if !is_button {
+                            self.runtime_options
+                                .retain(|(held, _)| !held.eq_ignore_ascii_case(&name));
+                            self.runtime_options.push((name, value));
+                        }
                     } else {
                         log::warn!("engine does not advertise option {name:?}; not sent");
                     }
@@ -553,16 +563,25 @@ pub fn analysis_default_options(identity: &EngineIdentity) -> Vec<(String, Strin
 /// Matches `name` against the advertised options: returns the advertised spelling and the value
 /// to send (lower-case booleans for `check`), or `None` if not advertised or not a valid combo var.
 fn resolve_option(identity: &EngineIdentity, name: &str, value: &str) -> Option<(String, String)> {
+    resolve_option_with_kind(identity, name, value).map(|(n, v, _)| (n, v))
+}
+
+fn resolve_option_with_kind(
+    identity: &EngineIdentity,
+    name: &str,
+    value: &str,
+) -> Option<(String, String, bool)> {
     let option = identity.option(name)?;
-    let value = match &option.kind {
-        UciOptionKind::Check { .. } => value.to_ascii_lowercase(),
+    let (value, is_button) = match &option.kind {
+        UciOptionKind::Button => (String::new(), true),
+        UciOptionKind::Check { .. } => (value.to_ascii_lowercase(), false),
         UciOptionKind::Combo { vars, .. } => {
             let var = vars.iter().find(|var| var.eq_ignore_ascii_case(value))?;
-            var.clone()
+            (var.clone(), false)
         }
-        _ => value.to_owned(),
+        _ => (value.to_owned(), false),
     };
-    Some((option.name.clone(), value))
+    Some((option.name.clone(), value, is_button))
 }
 
 #[cfg(test)]
@@ -1179,5 +1198,30 @@ mod tests {
             }]
         );
         assert_eq!(machine.state(), SearchState::Idle);
+    }
+
+    #[test]
+    fn button_options_are_sent_without_value_and_not_replayed_on_restart() {
+        let mut machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        machine.handle_event(&ready(stockfish(), 0));
+        assert!(machine.identity().is_some());
+
+        let actions = machine.set_option("clear hash", "ignored");
+        assert_eq!(sends(&actions), ["setoption name Clear Hash"]);
+
+        // Restarting the engine must not replay one-shot button presses.
+        machine.handle_event(&EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: true,
+        });
+        let restart_actions = machine.handle_event(&ready(stockfish(), 1));
+        assert!(
+            sends(&restart_actions).is_empty(),
+            "button should not replay: {:?}",
+            sends(&restart_actions)
+        );
     }
 }

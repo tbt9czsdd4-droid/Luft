@@ -60,6 +60,20 @@ export struct EngineProfileItem {
     is-selected: bool,
 }
 
+export struct UciOptionRow {
+    name: string,
+    // 0 = check, 1 = spin, 2 = combo, 3 = string, 4 = button
+    kind: int,
+    meta: string,
+    modified: bool,
+    bool-value: bool,
+    text-value: string,
+    placeholder: string,
+    combo-vars: [string],
+    combo-index: int,
+    button-enabled: bool,
+}
+
 component PrefButton inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -163,10 +177,13 @@ component ToggleRow inherits Rectangle {
 component StepperRow inherits Rectangle {
     in property <string> title;
     in property <string> subtitle: "";
-    in property <string> value-text;
+    in-out property <string> value-text;
+    in property <string> placeholder: "";
+    in property <length> input-width: 78px;
     in property <color> swatch: transparent;
     callback decrement();
     callback increment();
+    callback submitted(string);
 
     min-height: 36px;
 
@@ -214,36 +231,400 @@ component StepperRow inherits Rectangle {
             PrefButton {
                 width: 28px;
                 height: 26px;
+                y: (parent.height - self.height) / 2;
                 label: "−";
                 clicked => { root.decrement(); }
             }
 
             Rectangle {
-                width: 74px;
+                width: root.input-width;
                 height: 26px;
+                y: (parent.height - self.height) / 2;
                 border-radius: 4px;
                 background: #181b21;
                 border-width: 1px;
-                border-color: #333944;
+                border-color: val-input.has-focus ? #3b82f6 : #333944;
 
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.value-text;
+                if root.value-text == "" && root.placeholder != "" : Text {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height;
+                    text: root.placeholder;
+                    color: #64748b;
+                    font-size: 12px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                val-input := TextInput {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height;
+                    text <=> root.value-text;
                     color: #f1f5f9;
                     font-size: 12px;
                     font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                    single-line: true;
+                    accepted => {
+                        root.submitted(root.value-text);
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.submitted(root.value-text);
+                        }
+                    }
                 }
             }
 
             PrefButton {
                 width: 28px;
                 height: 26px;
+                y: (parent.height - self.height) / 2;
                 label: "+";
                 clicked => { root.increment(); }
             }
+        }
+    }
+}
+
+component PrefDropdown inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current-index: 0;
+    in property <string> current-text: "";
+    in property <bool> modified: false;
+    callback selected(string);
+
+    width: 176px;
+    height: 26px;
+    border-radius: 4px;
+    background: trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : #181b21);
+    border-width: 1px;
+    border-color: root.modified ? #3b82f6 : #39414e;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 7px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.current-text != "" ? root.current-text : "—";
+            color: root.modified ? #f8fafc : #cbd5e1;
+            font-size: 12px;
+            font-weight: root.modified ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            text: "▾";
+            color: #94a3b8;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    trigger-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.options.length > 0) {
+                combo-popup.show();
+            }
+        }
+    }
+
+    combo-popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: max(root.width, 190px);
+        height: min(root.options.length * 26px + 8px, 216px);
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 5px;
+            background: #1d2128;
+            border-width: 1px;
+            border-color: #3b82f6;
+            clip: true;
+
+            ScrollView {
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 0px;
+
+                    for opt[idx] in root.options : Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        background: idx == root.current-index ? #1e3a8a
+                            : (opt-touch.has-hover ? #2d3440 : transparent);
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+
+                            Text {
+                                text: opt;
+                                color: idx == root.current-index ? #ffffff : #e2e8f0;
+                                font-size: 12px;
+                                font-weight: idx == root.current-index ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        opt-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.selected(opt);
+                                combo-popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component UciOptionRowItem inherits Rectangle {
+    in property <UciOptionRow> item;
+    in property <int> sync-gen: 0;
+    in property <string> synced-text: item.text-value;
+    property <string> draft-text: item.text-value;
+
+    callback check-toggled(string, bool);
+    callback spin-stepped(string, int);
+    callback spin-submitted(string, string);
+    callback combo-selected(string, string);
+    callback string-submitted(string, string);
+    callback button-pressed(string);
+    callback reset-requested(string);
+
+    changed synced-text => {
+        root.draft-text = root.synced-text;
+    }
+
+    changed sync-gen => {
+        root.draft-text = root.synced-text;
+    }
+
+    min-height: 40px;
+    border-radius: 5px;
+    background: item.modified ? #1b2436 : #1d2128;
+    border-width: 1px;
+    border-color: item.modified ? #2563eb : #2d333d;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+
+        // Option name + metadata.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: item.name;
+                    color: item.modified ? #f8fafc : #e2e8f0;
+                    font-size: 12px;
+                    font-weight: item.modified ? 700 : 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if item.modified : Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: #3b82f6;
+                }
+            }
+
+            if item.meta != "" : Text {
+                text: item.meta;
+                color: #8b949e;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+
+        // Typed control by UCI option kind:
+        // 0 = check
+        if item.kind == 0 : Rectangle {
+            width: 38px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: item.bool-value ? #2563eb : #39414e;
+            animate background { duration: 120ms; }
+
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                x: item.bool-value ? parent.width - self.width - 3px : 3px;
+                y: 3px;
+                border-radius: 8px;
+                background: #f8fafc;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.check-toggled(item.name, !item.bool-value);
+                }
+            }
+        }
+
+        // 1 = spin (−, editable numeric TextInput, +)
+        if item.kind == 1 : HorizontalLayout {
+            spacing: 4px;
+
+            PrefButton {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                label: "−";
+                clicked => { root.spin-stepped(item.name, -1); }
+            }
+
+            Rectangle {
+                width: 84px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: #181b21;
+                border-width: 1px;
+                border-color: spin-input.has-focus ? #3b82f6 : (item.modified ? #2563eb : #333944);
+
+                if root.draft-text == "" && item.placeholder != "" : Text {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height;
+                    text: item.placeholder;
+                    color: #64748b;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                spin-input := TextInput {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height;
+                    text <=> root.draft-text;
+                    color: #f1f5f9;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => {
+                        root.spin-submitted(item.name, root.draft-text);
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus && root.draft-text != root.synced-text) {
+                            root.spin-submitted(item.name, root.draft-text);
+                        }
+                    }
+                }
+            }
+
+            PrefButton {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                label: "+";
+                clicked => { root.spin-stepped(item.name, 1); }
+            }
+        }
+
+        // 2 = combo
+        if item.kind == 2 : PrefDropdown {
+            y: (parent.height - self.height) / 2;
+            options: item.combo-vars;
+            current-index: item.combo-index;
+            current-text: item.text-value;
+            modified: item.modified;
+            selected(val) => { root.combo-selected(item.name, val); }
+        }
+
+        // 3 = string
+        if item.kind == 3 : Rectangle {
+            width: 176px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: #181b21;
+            border-width: 1px;
+            border-color: str-input.has-focus ? #3b82f6 : (item.modified ? #2563eb : #39414e);
+
+            if root.draft-text == "" && item.placeholder != "" : Text {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text: item.placeholder;
+                color: #64748b;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            str-input := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text <=> root.draft-text;
+                color: #f1f5f9;
+                font-size: 11px;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => {
+                    root.string-submitted(item.name, root.draft-text);
+                }
+                changed has-focus => {
+                    if (!self.has-focus && root.draft-text != root.synced-text) {
+                        root.string-submitted(item.name, root.draft-text);
+                    }
+                }
+            }
+        }
+
+        // 4 = button
+        if item.kind == 4 : PrefButton {
+            width: 72px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            label: "Trigger";
+            enabled: item.button-enabled;
+            clicked => { root.button-pressed(item.name); }
+        }
+
+        // Per-option reset button when overridden.
+        if item.modified : PrefButton {
+            width: 60px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            label: "Reset";
+            clicked => { root.reset-requested(item.name); }
         }
     }
 }
@@ -601,17 +982,37 @@ export component PreferencesWindow inherits Window {
     // 0 = Default, 1 = Unlimited, 2 = 1M, 3 = 5M, 4 = 10M, -1 = custom.
     in property <int> engine-node-limit-preset: 0;
     in property <string> engine-node-limit-error: "";
-    in property <bool> engine-show-ab-shortcuts: true;
+    in property <bool> engine-show-threads-shortcut: true;
+    in property <bool> engine-show-hash-shortcut: true;
+    in property <bool> engine-show-multipv-shortcut: true;
+    in property <bool> engine-show-syzygy-shortcut: true;
     in property <bool> engine-show-lc0-shortcuts: true;
-    in property <string> engine-threads-text: "Default";
-    in property <string> engine-hash-text: "Default";
-    in property <string> engine-multipv-text: "Default";
+    in-out property <string> engine-threads-text: "";
+    in property <string> engine-threads-placeholder: "Default";
+    in property <string> engine-threads-subtitle: "CPU worker threads (blank for engine default)";
+    in-out property <string> engine-hash-text: "";
+    in property <string> engine-hash-placeholder: "Default";
+    in property <string> engine-hash-subtitle: "Transposition table size in MB (alpha-beta)";
+    in-out property <string> engine-multipv-text: "";
+    in property <string> engine-multipv-placeholder: "Default";
+    in property <string> engine-multipv-subtitle: "Number of candidate lines (Nibbler default is 3 for alpha-beta)";
     in-out property <string> engine-syzygy-text: "";
     in-out property <string> engine-weights-text: "";
     in-out property <string> engine-backend-text: "";
     // 0 = Default, 1 = cuda-auto, 2 = cudnn-auto, 3 = blas, 4 = eigen, 5 = metal, -1 = custom.
     in property <int> engine-backend-preset: 0;
-    in property <string> engine-extra-options-summary: "";
+
+    // Dynamic UCI options discovery state (M5.5).
+    // 0 = no path, 1 = probing, 2 = ready, 3 = error.
+    in property <int> engine-uci-probe-status: 0;
+    in property <string> engine-uci-probe-error: "";
+    in property <string> engine-uci-identity-label: "";
+    in-out property <string> engine-uci-filter-text: "";
+    in property <bool> engine-uci-modified-only: false;
+    in property <int> engine-uci-total-count: 0;
+    in property <int> engine-uci-modified-count: 0;
+    in property <int> engine-uci-sync-gen: 0;
+    in property <[UciOptionRow]> engine-uci-options;
 
     // Analysis tab state.
     in property <bool> show-arrows: true;
@@ -619,10 +1020,10 @@ export component PreferencesWindow inherits Window {
     in property <int> arrow-label-index: 0;
     in property <bool> show-next-move-arrow: false;
     in property <bool> show-lc0-stats: false;
-    in property <string> good-loss-text: "0.02";
-    in property <string> bad-loss-text: "0.04";
-    in property <string> max-loss-text: "0.10";
-    in property <string> min-visit-text: "1.0%";
+    in-out property <string> good-loss-text: "0.02";
+    in-out property <string> bad-loss-text: "0.04";
+    in-out property <string> max-loss-text: "0.10";
+    in-out property <string> min-visit-text: "1.0%";
     in-out property <string> node-limit-text: "";
     // Active preset chip: 0 = Unlimited, 1 = 1M, 2 = 5M, 3 = 10M, 4 = 25M, -1 = custom.
     in property <int> node-limit-preset: 0;
@@ -656,22 +1057,40 @@ export component PreferencesWindow inherits Window {
     callback engine-node-limit-submitted(string);
     callback engine-node-limit-preset-selected(int);
     callback engine-step-threads(int);
+    callback engine-threads-submitted(string);
     callback engine-step-hash(int);
+    callback engine-hash-submitted(string);
     callback engine-step-multipv(int);
+    callback engine-multipv-submitted(string);
     callback engine-syzygy-submitted(string);
     callback engine-browse-syzygy-requested();
     callback engine-weights-submitted(string);
     callback engine-browse-weights-requested();
     callback engine-backend-submitted(string);
     callback engine-backend-preset-selected(int);
+    callback engine-uci-requery-requested();
+    callback engine-uci-filter-changed(string);
+    callback engine-uci-modified-only-toggled(bool);
+    callback engine-uci-reset-all-requested();
+    callback engine-uci-check-toggled(string, bool);
+    callback engine-uci-spin-stepped(string, int);
+    callback engine-uci-spin-submitted(string, string);
+    callback engine-uci-combo-selected(string, string);
+    callback engine-uci-string-submitted(string, string);
+    callback engine-uci-button-pressed(string);
+    callback engine-uci-option-reset(string);
     callback show-arrows-toggled(bool);
     callback arrow-label-selected(int);
     callback show-next-move-arrow-toggled(bool);
     callback show-lc0-stats-toggled(bool);
     callback step-good-loss(int);
+    callback good-loss-submitted(string);
     callback step-bad-loss(int);
+    callback bad-loss-submitted(string);
     callback step-max-loss(int);
+    callback max-loss-submitted(string);
     callback step-min-visit(int);
+    callback min-visit-submitted(string);
     callback reset-arrow-thresholds();
     callback node-limit-submitted(string);
     callback node-limit-preset-selected(int);
@@ -1651,31 +2070,37 @@ export component PreferencesWindow inherits Window {
                                         wrap: word-wrap;
                                     }
 
-                                    StepperRow {
+                                    if root.engine-show-threads-shortcut : StepperRow {
                                         title: "Threads";
-                                        subtitle: "CPU worker threads (step down past 1 for engine default)";
-                                        value-text: root.engine-threads-text;
+                                        subtitle: root.engine-threads-subtitle;
+                                        value-text <=> root.engine-threads-text;
+                                        placeholder: root.engine-threads-placeholder;
                                         decrement => { root.engine-step-threads(-1); }
                                         increment => { root.engine-step-threads(1); }
+                                        submitted(v) => { root.engine-threads-submitted(v); }
                                     }
 
-                                    if root.engine-show-ab-shortcuts : StepperRow {
-                                        title: "Hash";
-                                        subtitle: "Transposition table size in MB (alpha-beta)";
-                                        value-text: root.engine-hash-text;
+                                    if root.engine-show-hash-shortcut : StepperRow {
+                                        title: "Hash (MB)";
+                                        subtitle: root.engine-hash-subtitle;
+                                        value-text <=> root.engine-hash-text;
+                                        placeholder: root.engine-hash-placeholder;
                                         decrement => { root.engine-step-hash(-1); }
                                         increment => { root.engine-step-hash(1); }
+                                        submitted(v) => { root.engine-hash-submitted(v); }
                                     }
 
-                                    if root.engine-show-ab-shortcuts : StepperRow {
+                                    if root.engine-show-multipv-shortcut : StepperRow {
                                         title: "MultiPV";
-                                        subtitle: "Number of candidate lines (Nibbler default is 3 for alpha-beta)";
-                                        value-text: root.engine-multipv-text;
+                                        subtitle: root.engine-multipv-subtitle;
+                                        value-text <=> root.engine-multipv-text;
+                                        placeholder: root.engine-multipv-placeholder;
                                         decrement => { root.engine-step-multipv(-1); }
                                         increment => { root.engine-step-multipv(1); }
+                                        submitted(v) => { root.engine-multipv-submitted(v); }
                                     }
 
-                                    VerticalLayout {
+                                    if root.engine-show-syzygy-shortcut : VerticalLayout {
                                         spacing: 4px;
 
                                         Text {
@@ -1835,11 +2260,194 @@ export component PreferencesWindow inherits Window {
                                             }
                                         }
                                     }
+                                }
 
-                                    if root.engine-extra-options-summary != "" : Text {
-                                        text: root.engine-extra-options-summary;
-                                        color: #64748b;
+                                // Dynamic UCI options queried from the engine (M5.5).
+                                if root.has-selected-engine : PrefCard {
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "All UCI options";
+                                                color: #f1f5f9;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                            }
+
+                                            if root.engine-uci-identity-label != "" : Text {
+                                                text: root.engine-uci-identity-label;
+                                                color: #93c5fd;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if root.engine-uci-modified-count > 0 : PrefButton {
+                                            height: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            label: "Reset all (" + root.engine-uci-modified-count + ")";
+                                            clicked => { root.engine-uci-reset-all-requested(); }
+                                        }
+
+                                        PrefButton {
+                                            height: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            label: root.engine-uci-probe-status == 1 ? "Querying..." : "Re-query";
+                                            enabled: root.engine-uci-probe-status != 1 && root.engine-path-text != "";
+                                            clicked => { root.engine-uci-requery-requested(); }
+                                        }
+                                    }
+
+                                    if root.engine-uci-probe-status == 0 : Text {
+                                        text: "Set an engine executable above to discover its UCI options.";
+                                        color: #8b949e;
                                         font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.engine-uci-probe-status == 1 : Text {
+                                        text: "Querying UCI options from the engine in the background...";
+                                        color: #93c5fd;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.engine-uci-probe-status == 3 : Rectangle {
+                                        border-radius: 5px;
+                                        background: #3f1d24;
+                                        border-width: 1px;
+                                        border-color: #7f1d1d;
+
+                                        HorizontalLayout {
+                                            padding: 8px;
+
+                                            Text {
+                                                text: root.engine-uci-probe-error;
+                                                color: #fecaca;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count == 0 : Text {
+                                        text: "This engine does not advertise any configurable non-UCI_* options.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count > 0 : HorizontalLayout {
+                                        spacing: 6px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 28px;
+                                            border-radius: 5px;
+                                            background: #181b21;
+                                            border-width: 1px;
+                                            border-color: uci-filter-input.has-focus ? #3b82f6 : #39414e;
+
+                                            if root.engine-uci-filter-text == "" : Text {
+                                                x: 9px;
+                                                width: parent.width - 18px;
+                                                height: parent.height;
+                                                text: "Filter UCI options by name...";
+                                                color: #64748b;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            uci-filter-input := TextInput {
+                                                x: 9px;
+                                                width: parent.width - (root.engine-uci-filter-text != "" ? 32px : 18px);
+                                                height: parent.height;
+                                                text <=> root.engine-uci-filter-text;
+                                                color: #f1f5f9;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                edited => {
+                                                    root.engine-uci-filter-changed(root.engine-uci-filter-text);
+                                                }
+                                            }
+
+                                            if root.engine-uci-filter-text != "" : Rectangle {
+                                                x: parent.width - 24px;
+                                                y: 3px;
+                                                width: 21px;
+                                                height: 22px;
+                                                border-radius: 4px;
+                                                background: clear-filter-touch.has-hover ? #2d3440 : transparent;
+
+                                                Text {
+                                                    text: "×";
+                                                    color: #94a3b8;
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                clear-filter-touch := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.engine-uci-filter-text = "";
+                                                        root.engine-uci-filter-changed("");
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        PrefButton {
+                                            height: 28px;
+                                            label: "All (" + root.engine-uci-total-count + ")";
+                                            active: !root.engine-uci-modified-only;
+                                            clicked => { root.engine-uci-modified-only-toggled(false); }
+                                        }
+
+                                        PrefButton {
+                                            height: 28px;
+                                            label: "Modified (" + root.engine-uci-modified-count + ")";
+                                            active: root.engine-uci-modified-only;
+                                            clicked => { root.engine-uci-modified-only-toggled(true); }
+                                        }
+                                    }
+
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count > 0 && root.engine-uci-options.length == 0 : Text {
+                                        text: root.engine-uci-modified-only
+                                            ? "No modified UCI options match the filter."
+                                            : "No UCI options match the filter.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                    }
+
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-options.length > 0 : VerticalLayout {
+                                        spacing: 6px;
+
+                                        for item in root.engine-uci-options : UciOptionRowItem {
+                                            item: item;
+                                            sync-gen: root.engine-uci-sync-gen;
+                                            check-toggled(name, val) => { root.engine-uci-check-toggled(name, val); }
+                                            spin-stepped(name, delta) => { root.engine-uci-spin-stepped(name, delta); }
+                                            spin-submitted(name, text) => { root.engine-uci-spin-submitted(name, text); }
+                                            combo-selected(name, val) => { root.engine-uci-combo-selected(name, val); }
+                                            string-submitted(name, text) => { root.engine-uci-string-submitted(name, text); }
+                                            button-pressed(name) => { root.engine-uci-button-pressed(name); }
+                                            reset-requested(name) => { root.engine-uci-option-reset(name); }
+                                        }
+                                    }
+
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count > 0 : Text {
+                                        text: "GUI-managed UCI_* options (such as UCI_Chess960 and UCI_ShowWDL) are hidden and controlled automatically by Luft.";
+                                        color: #64748b;
+                                        font-size: 10px;
                                         wrap: word-wrap;
                                     }
                                 }
@@ -1978,36 +2586,40 @@ export component PreferencesWindow inherits Window {
                                         title: "Good move max loss";
                                         subtitle: "Green arrow while E loss is below this";
                                         swatch: #66aa66;
-                                        value-text: root.good-loss-text;
+                                        value-text <=> root.good-loss-text;
                                         decrement => { root.step-good-loss(-1); }
                                         increment => { root.step-good-loss(1); }
+                                        submitted(v) => { root.good-loss-submitted(v); }
                                     }
 
                                     StepperRow {
                                         title: "Bad move max loss";
                                         subtitle: "Yellow arrow below this; red at or above";
                                         swatch: #cccc66;
-                                        value-text: root.bad-loss-text;
+                                        value-text <=> root.bad-loss-text;
                                         decrement => { root.step-bad-loss(-1); }
                                         increment => { root.step-bad-loss(1); }
+                                        submitted(v) => { root.bad-loss-submitted(v); }
                                     }
 
                                     StepperRow {
                                         title: "Alpha-beta hide threshold";
                                         subtitle: "Hide non-best alpha-beta arrows at or above this E loss";
                                         swatch: #cc6666;
-                                        value-text: root.max-loss-text;
+                                        value-text <=> root.max-loss-text;
                                         decrement => { root.step-max-loss(-1); }
                                         increment => { root.step-max-loss(1); }
+                                        submitted(v) => { root.max-loss-submitted(v); }
                                     }
 
                                     StepperRow {
                                         title: "MCTS minimum visit share";
                                         subtitle: "Hide non-best MCTS arrows below this share of visits (N)";
                                         swatch: #66aaaa;
-                                        value-text: root.min-visit-text;
+                                        value-text <=> root.min-visit-text;
                                         decrement => { root.step-min-visit(-1); }
                                         increment => { root.step-min-visit(1); }
+                                        submitted(v) => { root.min-visit-submitted(v); }
                                     }
                                 }
 

@@ -150,4 +150,6 @@ pub enum Action {
         target: PathPickTarget,
         initial_dir: Option<PathBuf>,
     },
+    /// Press a UCI `button` option (e.g. `Clear Hash`, `ClearTree`) on the active running engine.
+    PressEngineButton { profile_id: String, name: String },
 }

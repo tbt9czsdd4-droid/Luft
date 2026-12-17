@@ -13,21 +13,23 @@ use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
     AssetSource, BoardCoordinates, BoardPointerController, BoardPreview, BoardTheme, ConfigStore,
-    DEFAULT_PIECE_SET, DrainReport, Effect, EngineKindOverride, EngineProfile, EngineSession,
-    EvalBarPlacement, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
-    LineHover, MenuCommand, Modifiers, MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget,
-    PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer,
+    DEFAULT_PIECE_SET, DrainReport, Effect, EngineKindOverride, EngineProbeEvent, EngineProbeKey,
+    EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent,
+    FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers,
+    MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate,
+    PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer, effective_identity_for_profile,
     eval_bar_view, find_board_themes, find_piece_sets, format_cli_args, format_engine_node_limit,
     format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
-    hover_is_valid, hovered_preview, infer_engine_name_from_path,
-    option_invalidates_analysis_cache, outside_coordinate_labels, parse_cli_args,
-    parse_engine_node_limit, parse_node_limit, piece_asset_code, piece_set_display_name,
+    hover_is_valid, hovered_preview, infer_engine_name_from_path, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
+    parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
+    parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
     project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
-    project_shortcuts_overview, project_squares, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, step_hash_mb,
+    project_shortcuts_overview, project_squares, project_uci_option_rows,
+    promotion_role_from_index, resolve_board_theme, resolve_piece_set, step_hash_mb_bounded,
 };
-use luft_core::Square;
-use luft_engine::{SearchLimit, SearchRequest};
+use luft_core::{EngineKind, Square};
+use luft_engine::{EngineIdentity, SearchLimit, SearchRequest, UciOptionKind};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
@@ -43,7 +45,7 @@ use ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, BoardThemeOption, BoardThemeRow,
     EngineMenuItem, EngineProfileItem, EvalBar, GamePickerItem, MainWindow, MenuChoice,
     MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
-    PromotionChoice, PvMove, ShortcutItem,
+    PromotionChoice, PvMove, ShortcutItem, UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -92,15 +94,6 @@ const LC0_BACKEND_PRESETS: [Option<&str>; 6] = [
     Some("blas"),
     Some("eigen"),
     Some("metal"),
-];
-/// Common UCI option shortcuts displayed directly in Preferences -> Engines (M5.4).
-const COMMON_UCI_OPTION_NAMES: [&str; 6] = [
-    "Threads",
-    "Hash",
-    "MultiPV",
-    "SyzygyPath",
-    "WeightsFile",
-    "Backend",
 ];
 
 type PieceAtlas = HashMap<&'static str, Image>;
@@ -436,6 +429,29 @@ impl FileIoSink for FileIoWorker {
     }
 }
 
+/// Non-blocking UCI option probe driver abstracted for deterministic headless testing.
+trait EngineProbeSink {
+    fn start_probe(&mut self, key: EngineProbeKey);
+    fn drain_events(&mut self) -> Vec<EngineProbeEvent>;
+}
+
+impl EngineProbeSink for EngineProbeWorker {
+    fn start_probe(&mut self, key: EngineProbeKey) {
+        EngineProbeWorker::start_probe(self, key);
+    }
+
+    fn drain_events(&mut self) -> Vec<EngineProbeEvent> {
+        EngineProbeWorker::drain(self)
+    }
+}
+
+/// Cached UCI option discovery state for one `(path, args)` engine binary.
+enum EngineProbeState {
+    Probing,
+    Ready(EngineIdentity),
+    Failed(String),
+}
+
 /// Launches an engine profile (real process, or a scripted session in tests).
 type EngineFactory = Box<dyn Fn(&EngineProfile) -> Result<EngineSession>>;
 
@@ -474,6 +490,13 @@ struct UiController {
     preferences: Option<slint::Weak<PreferencesWindow>>,
     /// Profile id currently selected for editing in Preferences -> Engines.
     selected_engine_pref_id: Option<String>,
+    /// Background UCI option probe worker and per-`(path, args)` identity cache.
+    engine_probes: Box<dyn EngineProbeSink>,
+    probe_cache: HashMap<EngineProbeKey, EngineProbeState>,
+    uci_option_filter: String,
+    uci_option_modified_only: bool,
+    uci_option_sync_gen: i32,
+    uci_option_rows_model: Rc<VecModel<UciOptionRow>>,
 }
 
 impl UiController {
@@ -521,6 +544,12 @@ impl UiController {
             preview: None,
             preferences: None,
             selected_engine_pref_id: None,
+            engine_probes: Box::new(EngineProbeWorker::new()),
+            probe_cache: HashMap::new(),
+            uci_option_filter: String::new(),
+            uci_option_modified_only: false,
+            uci_option_sync_gen: 0,
+            uci_option_rows_model: Rc::new(VecModel::default()),
         }
     }
 
@@ -542,6 +571,12 @@ impl UiController {
     #[cfg(test)]
     fn with_engine_factory(mut self, factory: EngineFactory) -> Self {
         self.engine_factory = factory;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_engine_probes(mut self, probes: Box<dyn EngineProbeSink>) -> Self {
+        self.engine_probes = probes;
         self
     }
 
@@ -901,14 +936,54 @@ impl UiController {
         let Some(session) = &mut self.engine else {
             return;
         };
+        let had_identity = session.identity().is_some();
         let report = session.drain(&mut self.analysis);
+        let newly_ready = if !had_identity {
+            session
+                .identity()
+                .cloned()
+                .map(|id| (session.profile_id().to_owned(), id))
+        } else {
+            None
+        };
         self.handle_engine_report(&report, window);
+        if let Some((profile_id, identity)) = newly_ready {
+            if let Some(profile) = self.config.config().engine_by_id(&profile_id) {
+                let key = EngineProbeKey::from_profile(profile);
+                self.probe_cache
+                    .insert(key, EngineProbeState::Ready(identity));
+            }
+            if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+                self.sync_engine_preferences(&pref, false);
+            }
+        } else if (report.status_changed || self.engine.is_none())
+            && let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade)
+        {
+            self.sync_engine_preferences(&pref, false);
+        }
         if report.analysis_changed || report.status_changed || self.engine.is_none() {
             self.sync_analysis_view(window);
         }
         if report.analysis_changed || self.engine.is_none() {
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
+        }
+    }
+
+    fn poll_engine_probes(&mut self) {
+        let events = self.engine_probes.drain_events();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            let state = match event.result {
+                Ok(identity) => EngineProbeState::Ready(identity),
+                Err(err) => EngineProbeState::Failed(err),
+            };
+            self.probe_cache.insert(event.key, state);
+        }
+        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+            self.sync_engine_preferences(&pref, false);
         }
     }
 
@@ -1044,18 +1119,198 @@ impl UiController {
             .cloned()
     }
 
-    fn sync_engine_preferences(&mut self, pref: &PreferencesWindow) {
-        let cfg = self.config.config();
-        let active_id = cfg.active_engine_profile().map(|p| p.id.clone());
+    fn discovered_identity_for_profile(&self, profile: &EngineProfile) -> Option<EngineIdentity> {
+        if let Some(session) = &self.engine
+            && session.profile_id() == profile.id
+            && let Some(identity) = session.identity()
+        {
+            return Some(effective_identity_for_profile(identity, profile));
+        }
+        let key = EngineProbeKey::from_profile(profile);
+        match self.probe_cache.get(&key) {
+            Some(EngineProbeState::Ready(identity)) => {
+                Some(effective_identity_for_profile(identity, profile))
+            }
+            _ => None,
+        }
+    }
+
+    fn spin_bounds_for(
+        &self,
+        profile: &EngineProfile,
+        name: &str,
+        fallback_min: i64,
+        fallback_max: i64,
+    ) -> (Option<i64>, i64, i64) {
+        if let Some(identity) = self.discovered_identity_for_profile(profile)
+            && let Some(opt) = identity.option(name)
+            && let UciOptionKind::Spin { default, min, max } = opt.kind
+        {
+            let lo = min.unwrap_or(fallback_min);
+            let hi = max.unwrap_or(fallback_max).max(lo);
+            return (default, lo, hi);
+        }
+        (None, fallback_min, fallback_max)
+    }
+
+    fn sync_uci_options_list(
+        &mut self,
+        pref: &PreferencesWindow,
+        profile: &EngineProfile,
+        bump_sync_gen: bool,
+    ) {
+        if bump_sync_gen {
+            self.uci_option_sync_gen = self.uci_option_sync_gen.wrapping_add(1);
+            pref.set_engine_uci_sync_gen(self.uci_option_sync_gen);
+        }
+        pref.set_engine_uci_filter_text(SharedString::from(self.uci_option_filter.as_str()));
+        pref.set_engine_uci_modified_only(self.uci_option_modified_only);
+
+        if profile.path.as_os_str().is_empty() {
+            pref.set_engine_uci_probe_status(0);
+            pref.set_engine_uci_probe_error(SharedString::new());
+            pref.set_engine_uci_identity_label(SharedString::new());
+            pref.set_engine_uci_total_count(0);
+            pref.set_engine_uci_modified_count(0);
+            update_model_in_place(&self.uci_option_rows_model, []);
+            pref.set_engine_uci_options(ModelRc::from(Rc::clone(&self.uci_option_rows_model)));
+            return;
+        }
+
+        let button_enabled = self
+            .engine
+            .as_ref()
+            .is_some_and(|s| s.profile_id() == profile.id && s.is_ready());
+
+        if let Some(identity) = self.discovered_identity_for_profile(profile) {
+            let projection = project_uci_option_rows(
+                &identity,
+                profile,
+                &self.uci_option_filter,
+                self.uci_option_modified_only,
+                button_enabled,
+            );
+            let kind_str = match identity.kind {
+                EngineKind::AlphaBeta => "Alpha-Beta",
+                EngineKind::Mcts => "MCTS",
+            };
+            let id_name = identity
+                .name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| profile.display_name());
+            pref.set_engine_uci_probe_status(2);
+            pref.set_engine_uci_probe_error(SharedString::new());
+            pref.set_engine_uci_identity_label(SharedString::from(format!(
+                "{id_name} · {kind_str} · {} options",
+                projection.total_visible
+            )));
+            pref.set_engine_uci_total_count(
+                i32::try_from(projection.total_visible).unwrap_or(i32::MAX),
+            );
+            pref.set_engine_uci_modified_count(
+                i32::try_from(projection.modified_count).unwrap_or(i32::MAX),
+            );
+
+            let rows: Vec<UciOptionRow> = projection
+                .rows
+                .into_iter()
+                .map(|row| {
+                    let combo_vars = if row.combo_vars.is_empty() {
+                        ModelRc::default()
+                    } else {
+                        let items: Vec<SharedString> =
+                            row.combo_vars.into_iter().map(SharedString::from).collect();
+                        ModelRc::new(VecModel::from(items))
+                    };
+                    UciOptionRow {
+                        name: SharedString::from(row.name),
+                        kind: row.kind as i32,
+                        meta: SharedString::from(row.meta),
+                        modified: row.modified,
+                        bool_value: row.bool_value,
+                        text_value: SharedString::from(row.text_value),
+                        placeholder: SharedString::from(row.placeholder),
+                        combo_vars,
+                        combo_index: i32::try_from(row.combo_index).unwrap_or(0),
+                        button_enabled: row.button_enabled,
+                    }
+                })
+                .collect();
+            update_model_in_place(&self.uci_option_rows_model, rows);
+            pref.set_engine_uci_options(ModelRc::from(Rc::clone(&self.uci_option_rows_model)));
+            return;
+        }
+
+        let key = EngineProbeKey::from_profile(profile);
+        match self.probe_cache.get(&key) {
+            Some(EngineProbeState::Probing) => {
+                pref.set_engine_uci_probe_status(1);
+                pref.set_engine_uci_probe_error(SharedString::new());
+                pref.set_engine_uci_identity_label(SharedString::new());
+            }
+            Some(EngineProbeState::Failed(err)) => {
+                pref.set_engine_uci_probe_status(3);
+                pref.set_engine_uci_probe_error(SharedString::from(format!(
+                    "Could not query UCI options: {err}"
+                )));
+                pref.set_engine_uci_identity_label(SharedString::new());
+            }
+            _ => {
+                pref.set_engine_uci_probe_status(0);
+                pref.set_engine_uci_probe_error(SharedString::new());
+                pref.set_engine_uci_identity_label(SharedString::new());
+            }
+        }
+        pref.set_engine_uci_total_count(0);
+        pref.set_engine_uci_modified_count(0);
+        update_model_in_place(&self.uci_option_rows_model, []);
+        pref.set_engine_uci_options(ModelRc::from(Rc::clone(&self.uci_option_rows_model)));
+    }
+
+    fn sync_engine_preferences(&mut self, pref: &PreferencesWindow, trigger_probe: bool) {
+        let active_id = self
+            .config
+            .config()
+            .active_engine_profile()
+            .map(|p| p.id.clone());
 
         let selected_id = self
             .selected_engine_pref_id
             .as_deref()
-            .filter(|id| cfg.engine_by_id(id).is_some())
+            .filter(|id| self.config.config().engine_by_id(id).is_some())
             .map(str::to_owned)
             .or_else(|| active_id.clone());
         self.selected_engine_pref_id = selected_id.clone();
 
+        // Cache live session identity if ready, so probing is skipped for the running engine.
+        if let Some(session) = &self.engine
+            && let Some(identity) = session.identity()
+            && let Some(running_profile) = self.config.config().engine_by_id(session.profile_id())
+        {
+            let key = EngineProbeKey::from_profile(running_profile);
+            self.probe_cache
+                .insert(key, EngineProbeState::Ready(identity.clone()));
+        }
+
+        let selected_profile = selected_id
+            .as_deref()
+            .and_then(|id| self.config.config().engine_by_id(id))
+            .cloned();
+
+        if trigger_probe
+            && let Some(profile) = &selected_profile
+            && !profile.path.as_os_str().is_empty()
+        {
+            let key = EngineProbeKey::from_profile(profile);
+            if !self.probe_cache.contains_key(&key) {
+                self.probe_cache
+                    .insert(key.clone(), EngineProbeState::Probing);
+                self.engine_probes.start_probe(key);
+            }
+        }
+
+        let cfg = self.config.config();
         let items: Vec<EngineProfileItem> = cfg
             .engines
             .iter()
@@ -1066,12 +1321,23 @@ impl UiController {
                 } else {
                     profile.path.display().to_string()
                 };
+                let kind_badge = if profile.kind == EngineKindOverride::Auto {
+                    match self.discovered_identity_for_profile(profile) {
+                        Some(id) => match id.kind {
+                            EngineKind::AlphaBeta => "Auto · Alpha-Beta".to_owned(),
+                            EngineKind::Mcts => "Auto · MCTS".to_owned(),
+                        },
+                        None => profile.kind.title().to_owned(),
+                    }
+                } else {
+                    profile.kind.title().to_owned()
+                };
                 EngineProfileItem {
                     id: SharedString::from(profile.id.as_str()),
                     name: SharedString::from(profile.display_name()),
                     path_display: SharedString::from(path_display),
                     missing_path,
-                    kind_badge: SharedString::from(profile.kind.title()),
+                    kind_badge: SharedString::from(kind_badge),
                     is_active: active_id.as_deref() == Some(profile.id.as_str()),
                     is_selected: selected_id.as_deref() == Some(profile.id.as_str()),
                 }
@@ -1079,11 +1345,7 @@ impl UiController {
             .collect();
         pref.set_engine_profiles(ModelRc::new(VecModel::from(items)));
 
-        let Some(profile) = selected_id
-            .as_deref()
-            .and_then(|id| cfg.engine_by_id(id))
-            .cloned()
-        else {
+        let Some(profile) = selected_profile else {
             pref.set_has_selected_engine(false);
             pref.set_selected_engine_id(SharedString::new());
             pref.set_selected_engine_is_active(false);
@@ -1124,20 +1386,78 @@ impl UiController {
         pref.set_engine_node_limit_preset(node_preset);
         pref.set_engine_node_limit_error(SharedString::new());
 
-        pref.set_engine_show_ab_shortcuts(profile.kind != EngineKindOverride::Mcts);
-        pref.set_engine_show_lc0_shortcuts(profile.kind != EngineKindOverride::AlphaBeta);
+        let discovered = self.discovered_identity_for_profile(&profile);
+        let (show_threads, show_hash, show_multipv, show_syzygy, show_lc0) = match &discovered {
+            Some(id) => (
+                id.option("Threads").is_some(),
+                id.option("Hash").is_some(),
+                id.option("MultiPV").is_some() && id.kind != EngineKind::Mcts,
+                id.option("SyzygyPath").is_some(),
+                id.option("WeightsFile").is_some() || id.option("Backend").is_some(),
+            ),
+            None => (
+                true,
+                profile.kind != EngineKindOverride::Mcts,
+                profile.kind != EngineKindOverride::Mcts,
+                true,
+                profile.kind != EngineKindOverride::AlphaBeta,
+            ),
+        };
+        pref.set_engine_show_threads_shortcut(show_threads);
+        pref.set_engine_show_hash_shortcut(show_hash);
+        pref.set_engine_show_multipv_shortcut(show_multipv);
+        pref.set_engine_show_syzygy_shortcut(show_syzygy);
+        pref.set_engine_show_lc0_shortcuts(show_lc0);
 
+        let (threads_def, threads_min, threads_max) =
+            self.spin_bounds_for(&profile, "Threads", 1, 512);
         let threads_text = uci_option_i64(&profile.uci_options, "Threads")
-            .map_or_else(|| "Default".to_owned(), |n| n.to_string());
+            .map_or_else(String::new, |n| n.to_string());
         pref.set_engine_threads_text(SharedString::from(threads_text));
+        pref.set_engine_threads_placeholder(SharedString::from(
+            threads_def.map_or_else(|| "Default".to_owned(), |d| d.to_string()),
+        ));
+        pref.set_engine_threads_subtitle(SharedString::from(match threads_def {
+            Some(d) => {
+                format!("CPU worker threads · Default: {d} · Range: {threads_min}–{threads_max}")
+            }
+            None => "CPU worker threads (blank for engine default)".to_owned(),
+        }));
 
+        let (hash_def, hash_min, hash_max) = self.spin_bounds_for(&profile, "Hash", 1, 65536);
         let hash_text = uci_option_i64(&profile.uci_options, "Hash")
-            .map_or_else(|| "Default".to_owned(), |n| format!("{n} MB"));
+            .map_or_else(String::new, |n| n.to_string());
         pref.set_engine_hash_text(SharedString::from(hash_text));
+        pref.set_engine_hash_placeholder(SharedString::from(
+            hash_def.map_or_else(|| "Default".to_owned(), |d| d.to_string()),
+        ));
+        pref.set_engine_hash_subtitle(SharedString::from(match hash_def {
+            Some(d) => {
+                format!("Transposition table · Default: {d} MB · Range: {hash_min}–{hash_max}")
+            }
+            None => "Transposition table size in MB (alpha-beta)".to_owned(),
+        }));
 
+        let (multipv_def, multipv_min, multipv_max) =
+            self.spin_bounds_for(&profile, "MultiPV", 1, 256);
+        let multipv_nib = discovered
+            .as_ref()
+            .and_then(|id| nibbler_default_for_option(id, &profile, "MultiPV"));
         let multipv_text = uci_option_i64(&profile.uci_options, "MultiPV")
-            .map_or_else(|| "Default".to_owned(), |n| n.to_string());
+            .map_or_else(String::new, |n| n.to_string());
         pref.set_engine_multipv_text(SharedString::from(multipv_text));
+        let multipv_placeholder = multipv_nib
+            .clone()
+            .or_else(|| multipv_def.map(|d| d.to_string()))
+            .unwrap_or_else(|| "Default".to_owned());
+        pref.set_engine_multipv_placeholder(SharedString::from(multipv_placeholder));
+        pref.set_engine_multipv_subtitle(SharedString::from(match (multipv_def, multipv_nib) {
+            (Some(d), Some(nib)) => format!(
+                "Candidate lines · Default: {d} · Nibbler: {nib} · Range: {multipv_min}–{multipv_max}"
+            ),
+            (Some(d), None) => format!("Candidate lines · Default: {d} · Range: {multipv_min}–{multipv_max}"),
+            _ => "Number of candidate lines (Nibbler default is 3 for alpha-beta)".to_owned(),
+        }));
 
         let syzygy = uci_option_string(&profile.uci_options, "SyzygyPath").unwrap_or_default();
         pref.set_engine_syzygy_text(SharedString::from(syzygy));
@@ -1160,29 +1480,15 @@ impl UiController {
         };
         pref.set_engine_backend_preset(backend_preset);
 
-        let extra_count = profile
-            .uci_options
-            .keys()
-            .filter(|k| {
-                !COMMON_UCI_OPTION_NAMES
-                    .iter()
-                    .any(|common| common.eq_ignore_ascii_case(k))
-            })
-            .count();
-        let extra_summary = if extra_count == 0 {
-            "Full dynamic UCI option controls queried from the engine arrive in M5.5.".to_owned()
-        } else if extra_count == 1 {
-            "1 additional UCI option in config.toml. Dynamic UCI option controls arrive in M5.5."
-                .to_owned()
-        } else {
-            format!(
-                "{extra_count} additional UCI options in config.toml. Dynamic UCI option controls arrive in M5.5."
-            )
-        };
-        pref.set_engine_extra_options_summary(SharedString::from(extra_summary));
+        self.sync_uci_options_list(pref, &profile, false);
     }
 
-    fn sync_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
+    fn sync_preferences(
+        &mut self,
+        pref: &PreferencesWindow,
+        load_catalog: bool,
+        trigger_probe: bool,
+    ) {
         let cfg = self.config.config();
         let pov_idx = ScorePov::ALL
             .iter()
@@ -1239,7 +1545,7 @@ impl UiController {
         pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
 
         self.sync_board_preferences(pref, load_catalog);
-        self.sync_engine_preferences(pref);
+        self.sync_engine_preferences(pref, trigger_probe);
     }
 
     fn open_preferences(&mut self) {
@@ -1247,7 +1553,7 @@ impl UiController {
             return;
         };
         pref.set_save_error(SharedString::new());
-        self.sync_preferences(&pref, true);
+        self.sync_preferences(&pref, true, true);
         if let Err(err) = pref.show() {
             eprintln!("luft: failed to open Preferences window: {err}");
         } else {
@@ -1481,7 +1787,30 @@ impl UiController {
                     None
                 }
             }
+            PreferenceUpdate::ResetEngineUciOptions(profile_id) => {
+                if let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned()
+                    && !profile.uci_options.is_empty()
+                {
+                    profile.uci_options.clear();
+                    let res = self.config.upsert_engine_profile(profile);
+                    if self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|s| s.profile_id() == profile_id)
+                    {
+                        self.analysis.clear();
+                        if let Some(session) = self.engine.take() {
+                            session.shutdown_in_background();
+                        }
+                        self.sync_engine(window);
+                    }
+                    Some(res)
+                } else {
+                    None
+                }
+            }
         };
+        let trigger_probe = matches!(update, PreferenceUpdate::UpdateEngineProfile(_));
         if let Some(Err(err)) = result {
             let msg = format!("Failed to save config: {err:#}");
             eprintln!("luft: {msg}");
@@ -1489,7 +1818,7 @@ impl UiController {
             save_err = Some(msg);
         }
         if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
-            self.sync_preferences(&pref, false);
+            self.sync_preferences(&pref, false, trigger_probe);
             pref.set_save_error(save_err.map(SharedString::from).unwrap_or_default());
         }
     }
@@ -1512,7 +1841,7 @@ impl UiController {
         self.sync_engine_menu(window);
         self.sync_engine(window);
         if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
-            self.sync_preferences(&pref, false);
+            self.sync_preferences(&pref, false, false);
         }
     }
 
@@ -1735,6 +2064,27 @@ impl UiController {
                         initial_dir: initial_dir.clone(),
                         pick_directory,
                     });
+                }
+                Effect::PressEngineButton { profile_id, name } => {
+                    let triggered_name = if let Some(session) = &mut self.engine
+                        && session.profile_id() == profile_id
+                        && session.is_ready()
+                    {
+                        let engine_name = session.display_name().to_owned();
+                        let report = session.set_option(name, "", &mut self.analysis);
+                        self.handle_engine_report(&report, window);
+                        needs_analysis_view = true;
+                        Some(engine_name)
+                    } else {
+                        None
+                    };
+                    if let Some(engine_name) = triggered_name {
+                        Self::set_status_banner(
+                            window,
+                            &format!("Triggered \"{name}\" on {engine_name}"),
+                            false,
+                        );
+                    }
                 }
                 Effect::GameReplaced => {
                     self.line_hover = None;
@@ -2362,7 +2712,9 @@ fn wire_preferences_callbacks(
     controller
         .borrow_mut()
         .set_preferences_window(pref_window.as_weak());
-    controller.borrow_mut().sync_preferences(pref_window, false);
+    controller
+        .borrow_mut()
+        .sync_preferences(pref_window, false, false);
 
     let dispatch_pref = |update: PreferenceUpdate,
                          main_weak: &slint::Weak<MainWindow>,
@@ -2492,9 +2844,14 @@ fn wire_preferences_callbacks(
         let controller = Rc::clone(&controller);
         pref_window.on_engine_selected(move |id| {
             let mut ctrl = controller.borrow_mut();
+            let changed = ctrl.selected_engine_pref_id.as_deref() != Some(id.as_str());
             ctrl.selected_engine_pref_id = Some(id.to_string());
+            if changed {
+                ctrl.uci_option_filter.clear();
+                ctrl.uci_option_modified_only = false;
+            }
             if let Some(pref) = pref_weak.upgrade() {
-                ctrl.sync_engine_preferences(&pref);
+                ctrl.sync_engine_preferences(&pref, true);
             }
         });
     }
@@ -2727,12 +3084,42 @@ fn wire_preferences_callbacks(
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_engine_step_threads(move |delta| {
-            let Some(profile) = controller.borrow().selected_engine_profile() else {
-                return;
+            let (profile, default_val, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (def, lo, hi) = ctrl.spin_bounds_for(&profile, "Threads", 1, 512);
+                (profile, def, lo, hi)
             };
-            let current = uci_option_i64(&profile.uci_options, "Threads").unwrap_or(0);
-            let next = (current + i64::from(delta)).clamp(0, 512);
-            let value = (next > 0).then_some(UciOptionValue::Int(next));
+            let current = uci_option_i64(&profile.uci_options, "Threads");
+            let value = match current {
+                Some(n) => {
+                    let next = n.saturating_add(i64::from(delta));
+                    if next < lo {
+                        None
+                    } else {
+                        Some(UciOptionValue::Int(next.clamp(lo, hi)))
+                    }
+                }
+                None => {
+                    if delta > 0 {
+                        let base = default_val.unwrap_or(lo);
+                        let next = if default_val.is_some() {
+                            base.saturating_add(1).clamp(lo, hi)
+                        } else {
+                            lo
+                        };
+                        Some(UciOptionValue::Int(next))
+                    } else if let Some(def) = default_val
+                        && def > lo
+                    {
+                        Some(UciOptionValue::Int(def - 1))
+                    } else {
+                        None
+                    }
+                }
+            };
             dispatch_pref(
                 PreferenceUpdate::SetEngineUciOption {
                     profile_id: profile.id,
@@ -2747,13 +3134,63 @@ fn wire_preferences_callbacks(
 
     {
         let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_threads_submitted(move |text| {
+            let (profile, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (_, lo, hi) = ctrl.spin_bounds_for(&profile, "Threads", 1, 512);
+                (profile, lo, hi)
+            };
+            match parse_spin_input(text.as_str(), Some(lo), Some(hi), false) {
+                Ok(parsed) => {
+                    let value = parsed.map(UciOptionValue::Int);
+                    let prev = find_uci_option(&profile.uci_options, "Threads").cloned();
+                    if prev != value {
+                        dispatch_pref(
+                            PreferenceUpdate::SetEngineUciOption {
+                                profile_id: profile.id,
+                                name: "Threads".to_owned(),
+                                value,
+                            },
+                            &main_weak,
+                            &controller,
+                        );
+                    } else if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+                Err(_) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_engine_step_hash(move |delta| {
-            let Some(profile) = controller.borrow().selected_engine_profile() else {
-                return;
+            let (profile, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (_, lo, hi) = ctrl.spin_bounds_for(&profile, "Hash", 1, 65536);
+                (profile, lo, hi)
             };
             let current = uci_option_i64(&profile.uci_options, "Hash");
-            let value = step_hash_mb(current, delta).map(UciOptionValue::Int);
+            let value =
+                step_hash_mb_bounded(current, delta, Some(lo), Some(hi)).map(UciOptionValue::Int);
             dispatch_pref(
                 PreferenceUpdate::SetEngineUciOption {
                     profile_id: profile.id,
@@ -2768,14 +3205,87 @@ fn wire_preferences_callbacks(
 
     {
         let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_hash_submitted(move |text| {
+            let (profile, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (_, lo, hi) = ctrl.spin_bounds_for(&profile, "Hash", 1, 65536);
+                (profile, lo, hi)
+            };
+            match parse_spin_input(text.as_str(), Some(lo), Some(hi), true) {
+                Ok(parsed) => {
+                    let value = parsed.map(UciOptionValue::Int);
+                    let prev = find_uci_option(&profile.uci_options, "Hash").cloned();
+                    if prev != value {
+                        dispatch_pref(
+                            PreferenceUpdate::SetEngineUciOption {
+                                profile_id: profile.id,
+                                name: "Hash".to_owned(),
+                                value,
+                            },
+                            &main_weak,
+                            &controller,
+                        );
+                    } else if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+                Err(_) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_engine_step_multipv(move |delta| {
-            let Some(profile) = controller.borrow().selected_engine_profile() else {
-                return;
+            let (profile, default_val, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (def, lo, hi) = ctrl.spin_bounds_for(&profile, "MultiPV", 1, 256);
+                let nib = ctrl
+                    .discovered_identity_for_profile(&profile)
+                    .and_then(|id| nibbler_default_for_option(&id, &profile, "MultiPV"))
+                    .and_then(|s| s.parse::<i64>().ok());
+                (profile, nib.or(def), lo, hi)
             };
-            let current = uci_option_i64(&profile.uci_options, "MultiPV").unwrap_or(0);
-            let next = (current + i64::from(delta)).clamp(0, 20);
-            let value = (next > 0).then_some(UciOptionValue::Int(next));
+            let current = uci_option_i64(&profile.uci_options, "MultiPV");
+            let value = match current {
+                Some(n) => {
+                    let next = n.saturating_add(i64::from(delta));
+                    if next < lo {
+                        None
+                    } else {
+                        Some(UciOptionValue::Int(next.clamp(lo, hi)))
+                    }
+                }
+                None => {
+                    if delta > 0 {
+                        let base = default_val.unwrap_or(0);
+                        Some(UciOptionValue::Int(base.saturating_add(1).clamp(lo, hi)))
+                    } else if let Some(def) = default_val
+                        && def > lo
+                    {
+                        Some(UciOptionValue::Int(def - 1))
+                    } else {
+                        None
+                    }
+                }
+            };
             dispatch_pref(
                 PreferenceUpdate::SetEngineUciOption {
                     profile_id: profile.id,
@@ -2785,6 +3295,50 @@ fn wire_preferences_callbacks(
                 &main_weak,
                 &controller,
             );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_multipv_submitted(move |text| {
+            let (profile, lo, hi) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let (_, lo, hi) = ctrl.spin_bounds_for(&profile, "MultiPV", 1, 256);
+                (profile, lo, hi)
+            };
+            match parse_spin_input(text.as_str(), Some(lo), Some(hi), false) {
+                Ok(parsed) => {
+                    let value = parsed.map(UciOptionValue::Int);
+                    let prev = find_uci_option(&profile.uci_options, "MultiPV").cloned();
+                    if prev != value {
+                        dispatch_pref(
+                            PreferenceUpdate::SetEngineUciOption {
+                                profile_id: profile.id,
+                                name: "MultiPV".to_owned(),
+                                value,
+                            },
+                            &main_weak,
+                            &controller,
+                        );
+                    } else if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+                Err(_) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        controller
+                            .borrow_mut()
+                            .sync_engine_preferences(&pref, false);
+                    }
+                }
+            }
         });
     }
 
@@ -2926,6 +3480,339 @@ fn wire_preferences_callbacks(
         });
     }
 
+    // --- Dynamic UCI options callbacks (M5.5) ---
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_requery_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            if let Some(profile) = ctrl.selected_engine_profile() {
+                let key = EngineProbeKey::from_profile(&profile);
+                ctrl.probe_cache.remove(&key);
+                if let Some(pref) = pref_weak.upgrade() {
+                    ctrl.sync_engine_preferences(&pref, true);
+                }
+            }
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_filter_changed(move |text| {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.uci_option_filter = text.to_string();
+            if let Some(profile) = ctrl.selected_engine_profile()
+                && let Some(pref) = pref_weak.upgrade()
+            {
+                ctrl.sync_uci_options_list(&pref, &profile, false);
+            }
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_modified_only_toggled(move |only| {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.uci_option_modified_only = only;
+            if let Some(profile) = ctrl.selected_engine_profile()
+                && let Some(pref) = pref_weak.upgrade()
+            {
+                ctrl.sync_uci_options_list(&pref, &profile, false);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_reset_all_requested(move || {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            dispatch_pref(
+                PreferenceUpdate::ResetEngineUciOptions(profile.id),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_check_toggled(move |name, checked| {
+            let (profile, normalized) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let value = match ctrl
+                    .discovered_identity_for_profile(&profile)
+                    .and_then(|id| {
+                        let nib = nibbler_default_for_option(&id, &profile, name.as_str());
+                        id.option(name.as_str()).cloned().map(|opt| (opt, nib))
+                    }) {
+                    Some((opt, nib)) => normalize_uci_option_override(
+                        &opt,
+                        nib.as_deref(),
+                        Some(UciOptionValue::Bool(checked)),
+                    ),
+                    None => Some(UciOptionValue::Bool(checked)),
+                };
+                (profile, value)
+            };
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: name.to_string(),
+                    value: normalized,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_spin_stepped(move |name, delta| {
+            let (profile, normalized) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let identity = ctrl.discovered_identity_for_profile(&profile);
+                let opt = identity
+                    .as_ref()
+                    .and_then(|id| id.option(name.as_str()))
+                    .cloned();
+                let nib = identity
+                    .as_ref()
+                    .and_then(|id| nibbler_default_for_option(id, &profile, name.as_str()));
+                let (default_val, min, max) = match opt.as_ref().map(|o| &o.kind) {
+                    Some(UciOptionKind::Spin { default, min, max }) => (*default, *min, *max),
+                    _ => (None, None, None),
+                };
+                let nib_int = nib.as_deref().and_then(|s| s.parse::<i64>().ok());
+                let current = uci_option_i64(&profile.uci_options, name.as_str())
+                    .or(nib_int)
+                    .or(default_val)
+                    .or(min)
+                    .unwrap_or(0);
+                let mut next = current.saturating_add(i64::from(delta));
+                if let Some(lo) = min {
+                    next = next.max(lo);
+                }
+                if let Some(hi) = max {
+                    next = next.min(hi);
+                }
+                let candidate = Some(UciOptionValue::Int(next));
+                let normalized = match opt {
+                    Some(opt) => normalize_uci_option_override(&opt, nib.as_deref(), candidate),
+                    None => candidate,
+                };
+                (profile, normalized)
+            };
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: name.to_string(),
+                    value: normalized,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_spin_submitted(move |name, text| {
+            let (profile, opt, nib) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let identity = ctrl.discovered_identity_for_profile(&profile);
+                let opt = identity
+                    .as_ref()
+                    .and_then(|id| id.option(name.as_str()))
+                    .cloned();
+                let nib = identity
+                    .as_ref()
+                    .and_then(|id| nibbler_default_for_option(id, &profile, name.as_str()));
+                (profile, opt, nib)
+            };
+            let (min, max) = match opt.as_ref().map(|o| &o.kind) {
+                Some(UciOptionKind::Spin { min, max, .. }) => (*min, *max),
+                _ => (None, None),
+            };
+            let allow_mb = name.as_str().eq_ignore_ascii_case("Hash");
+            match parse_spin_input(text.as_str(), min, max, allow_mb) {
+                Ok(parsed) => {
+                    let candidate = parsed.map(UciOptionValue::Int);
+                    let normalized = match opt {
+                        Some(opt) => normalize_uci_option_override(&opt, nib.as_deref(), candidate),
+                        None => candidate,
+                    };
+                    let prev = find_uci_option(&profile.uci_options, name.as_str()).cloned();
+                    if prev != normalized {
+                        dispatch_pref(
+                            PreferenceUpdate::SetEngineUciOption {
+                                profile_id: profile.id,
+                                name: name.to_string(),
+                                value: normalized,
+                            },
+                            &main_weak,
+                            &controller,
+                        );
+                    }
+                    if let Some(pref) = pref_weak.upgrade() {
+                        let mut ctrl = controller.borrow_mut();
+                        if let Some(latest) = ctrl.selected_engine_profile() {
+                            ctrl.sync_uci_options_list(&pref, &latest, true);
+                        }
+                    }
+                }
+                Err(_) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        let mut ctrl = controller.borrow_mut();
+                        if let Some(latest) = ctrl.selected_engine_profile() {
+                            ctrl.sync_uci_options_list(&pref, &latest, true);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_combo_selected(move |name, val| {
+            let (profile, normalized) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let identity = ctrl.discovered_identity_for_profile(&profile);
+                let opt = identity
+                    .as_ref()
+                    .and_then(|id| id.option(name.as_str()))
+                    .cloned();
+                let nib = identity
+                    .as_ref()
+                    .and_then(|id| nibbler_default_for_option(id, &profile, name.as_str()));
+                let candidate = Some(UciOptionValue::String(val.to_string()));
+                let normalized = match opt {
+                    Some(opt) => normalize_uci_option_override(&opt, nib.as_deref(), candidate),
+                    None => candidate,
+                };
+                (profile, normalized)
+            };
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: name.to_string(),
+                    value: normalized,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_string_submitted(move |name, text| {
+            let (profile, normalized) = {
+                let ctrl = controller.borrow();
+                let Some(profile) = ctrl.selected_engine_profile() else {
+                    return;
+                };
+                let identity = ctrl.discovered_identity_for_profile(&profile);
+                let opt = identity
+                    .as_ref()
+                    .and_then(|id| id.option(name.as_str()))
+                    .cloned();
+                let nib = identity
+                    .as_ref()
+                    .and_then(|id| nibbler_default_for_option(id, &profile, name.as_str()));
+                let trimmed = text.trim();
+                let candidate =
+                    (!trimmed.is_empty()).then(|| UciOptionValue::String(trimmed.to_owned()));
+                let normalized = match opt {
+                    Some(opt) => normalize_uci_option_override(&opt, nib.as_deref(), candidate),
+                    None => candidate,
+                };
+                (profile, normalized)
+            };
+            let prev = find_uci_option(&profile.uci_options, name.as_str()).cloned();
+            if prev != normalized {
+                dispatch_pref(
+                    PreferenceUpdate::SetEngineUciOption {
+                        profile_id: profile.id,
+                        name: name.to_string(),
+                        value: normalized,
+                    },
+                    &main_weak,
+                    &controller,
+                );
+            }
+            if let Some(pref) = pref_weak.upgrade() {
+                let mut ctrl = controller.borrow_mut();
+                if let Some(latest) = ctrl.selected_engine_profile() {
+                    ctrl.sync_uci_options_list(&pref, &latest, true);
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_button_pressed(move |name| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            if let Some(win) = main_weak.upgrade() {
+                controller.borrow_mut().dispatch(
+                    &win,
+                    Action::PressEngineButton {
+                        profile_id: profile.id,
+                        name: name.to_string(),
+                    },
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_uci_option_reset(move |name| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: name.to_string(),
+                    value: None,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
     {
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
@@ -2987,6 +3874,30 @@ fn wire_preferences_callbacks(
 
     {
         let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_good_loss_submitted(move |text| {
+            if let Some(val) = parse_loss_input(text.as_str()) {
+                let current = controller.borrow().config.config().analysis.arrow_good_loss;
+                if (current - val).abs() > 1e-6 {
+                    dispatch_pref(
+                        PreferenceUpdate::ArrowGoodLoss(val),
+                        &main_weak,
+                        &controller,
+                    );
+                    return;
+                }
+            }
+            if let Some(pref) = pref_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .sync_preferences(&pref, false, false);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_step_bad_loss(move |delta| {
             let current = controller.borrow().config.config().analysis.arrow_bad_loss;
@@ -2996,6 +3907,26 @@ fn wire_preferences_callbacks(
                 &main_weak,
                 &controller,
             );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_bad_loss_submitted(move |text| {
+            if let Some(val) = parse_loss_input(text.as_str()) {
+                let current = controller.borrow().config.config().analysis.arrow_bad_loss;
+                if (current - val).abs() > 1e-6 {
+                    dispatch_pref(PreferenceUpdate::ArrowBadLoss(val), &main_weak, &controller);
+                    return;
+                }
+            }
+            if let Some(pref) = pref_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .sync_preferences(&pref, false, false);
+            }
         });
     }
 
@@ -3015,6 +3946,26 @@ fn wire_preferences_callbacks(
 
     {
         let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_max_loss_submitted(move |text| {
+            if let Some(val) = parse_loss_input(text.as_str()) {
+                let current = controller.borrow().config.config().analysis.arrow_max_loss;
+                if (current - val).abs() > 1e-6 {
+                    dispatch_pref(PreferenceUpdate::ArrowMaxLoss(val), &main_weak, &controller);
+                    return;
+                }
+            }
+            if let Some(pref) = pref_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .sync_preferences(&pref, false, false);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_step_min_visit(move |delta| {
             let current = controller
@@ -3029,6 +3980,35 @@ fn wire_preferences_callbacks(
                 &main_weak,
                 &controller,
             );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_min_visit_submitted(move |text| {
+            if let Some(val) = parse_visit_share_percent_input(text.as_str()) {
+                let current = controller
+                    .borrow()
+                    .config
+                    .config()
+                    .analysis
+                    .arrow_min_visit_share;
+                if (current - val).abs() > 1e-6 {
+                    dispatch_pref(
+                        PreferenceUpdate::ArrowMinVisitShare(val),
+                        &main_weak,
+                        &controller,
+                    );
+                    return;
+                }
+            }
+            if let Some(pref) = pref_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .sync_preferences(&pref, false, false);
+            }
         });
     }
 
@@ -3136,7 +4116,9 @@ fn main() -> Result<()> {
         let controller = Rc::clone(&controller);
         file_io_timer.start(TimerMode::Repeated, FILE_IO_POLL_INTERVAL, move || {
             if let Some(win) = win_weak.upgrade() {
-                controller.borrow_mut().poll_file_io(&win);
+                let mut ctrl = controller.borrow_mut();
+                ctrl.poll_file_io(&win);
+                ctrl.poll_engine_probes();
             }
         });
     }
@@ -4651,6 +5633,21 @@ mod tests {
 
         let file_requests: Rc<RefCell<Vec<FileIoRequest>>> = Rc::default();
         let file_events: Rc<RefCell<Vec<FileIoEvent>>> = Rc::default();
+        let probe_requests: Rc<RefCell<Vec<EngineProbeKey>>> = Rc::default();
+        let probe_events: Rc<RefCell<Vec<EngineProbeEvent>>> = Rc::default();
+
+        struct RecordingProbes {
+            requests: Rc<RefCell<Vec<EngineProbeKey>>>,
+            events: Rc<RefCell<Vec<EngineProbeEvent>>>,
+        }
+        impl EngineProbeSink for RecordingProbes {
+            fn start_probe(&mut self, key: EngineProbeKey) {
+                self.requests.borrow_mut().push(key);
+            }
+            fn drain_events(&mut self) -> Vec<EngineProbeEvent> {
+                std::mem::take(&mut *self.events.borrow_mut())
+            }
+        }
 
         let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
         let config = ConfigStore::load_from_path(config_path.clone());
@@ -4668,7 +5665,11 @@ mod tests {
                     events: Rc::clone(&file_events),
                 }),
             )
-            .with_engine_factory(factory),
+            .with_engine_factory(factory)
+            .with_engine_probes(Box::new(RecordingProbes {
+                requests: Rc::clone(&probe_requests),
+                events: Rc::clone(&probe_events),
+            })),
         ));
 
         let window = MainWindow::new().expect("MainWindow");
@@ -4754,9 +5755,9 @@ mod tests {
         let root_id = controller.borrow().state.current_node_id();
         assert!(controller.borrow().analysis.get(root_id).is_some());
 
-        // Performance option (`Threads` -> 1): sends stop + deferred setoption, keeps cache intact.
+        // Performance option (`Threads` default 1 -> stepped to 2): sends stop + deferred setoption, keeps cache intact.
         pref.invoke_engine_step_threads(1);
-        assert_eq!(pref.get_engine_threads_text().as_str(), "1");
+        assert_eq!(pref.get_engine_threads_text().as_str(), "2");
         assert!(
             controller.borrow().analysis.get(root_id).is_some(),
             "Threads change must not invalidate cached analysis"
@@ -4766,15 +5767,15 @@ mod tests {
         assert_eq!(
             link.take(),
             [
-                "setoption name Threads value 1",
+                "setoption name Threads value 2",
                 "position startpos",
                 "go infinite"
             ]
         );
 
-        // Eval-affecting option (`MultiPV` -> 1): clears cache and sends live setoption.
+        // Eval-affecting option (`MultiPV` Nibbler default 3 -> stepped to 4): clears cache and sends live setoption.
         pref.invoke_engine_step_multipv(1);
-        assert_eq!(pref.get_engine_multipv_text().as_str(), "1");
+        assert_eq!(pref.get_engine_multipv_text().as_str(), "4");
         assert!(
             controller.borrow().analysis.get(root_id).is_none(),
             "MultiPV change must invalidate cached analysis"
@@ -4784,7 +5785,7 @@ mod tests {
         assert_eq!(
             link.take(),
             [
-                "setoption name MultiPV value 1",
+                "setoption name MultiPV value 4",
                 "position startpos",
                 "go infinite"
             ]
@@ -4802,7 +5803,8 @@ mod tests {
         pref.invoke_engine_name_submitted(SharedString::from("Lc0 BT4"));
         pref.invoke_engine_path_submitted(SharedString::from("/usr/bin/lc0"));
         pref.invoke_engine_kind_selected(2); // MCTS
-        assert!(!pref.get_engine_show_ab_shortcuts());
+        assert!(!pref.get_engine_show_hash_shortcut());
+        assert!(!pref.get_engine_show_multipv_shortcut());
         assert!(pref.get_engine_show_lc0_shortcuts());
         pref.invoke_engine_weights_submitted(SharedString::from("/nets/bt4.pb.gz"));
         pref.invoke_engine_backend_preset_selected(1); // cuda-auto
@@ -4826,9 +5828,288 @@ mod tests {
         // Verify config.toml preserved top comments and saved Stockfish's options.
         let on_disk = std::fs::read_to_string(&config_path).expect("read config");
         assert!(on_disk.contains("# engines comment"), "{on_disk}");
-        assert!(on_disk.contains("Threads = 1"), "{on_disk}");
-        assert!(on_disk.contains("MultiPV = 1"), "{on_disk}");
+        assert!(on_disk.contains("Threads = 2"), "{on_disk}");
+        assert!(on_disk.contains("MultiPV = 4"), "{on_disk}");
         assert!(on_disk.contains("nibbler_defaults = false"), "{on_disk}");
+
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn dynamic_uci_options_probe_widgets_filter_reset_and_direct_keyboard_entry() {
+        use std::sync::mpsc::{self, Sender};
+
+        use luft_engine::{EngineEvent, EngineIdentity, EngineLine, parse_line};
+        use slint::Model;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        struct RecordingProbes {
+            requests: Rc<RefCell<Vec<EngineProbeKey>>>,
+            events: Rc<RefCell<Vec<EngineProbeEvent>>>,
+        }
+        impl EngineProbeSink for RecordingProbes {
+            fn start_probe(&mut self, key: EngineProbeKey) {
+                self.requests.borrow_mut().push(key);
+            }
+            fn drain_events(&mut self) -> Vec<EngineProbeEvent> {
+                std::mem::take(&mut *self.events.borrow_mut())
+            }
+        }
+
+        let parse_identity = |fixture: &str, kind: EngineKind| {
+            let mut identity = EngineIdentity {
+                pid: 42,
+                name: None,
+                author: None,
+                kind,
+                options: Vec::new(),
+                show_hidden: kind == EngineKind::Mcts,
+                skipped_options: Vec::new(),
+            };
+            for line in fixture.lines() {
+                match parse_line(line) {
+                    EngineLine::IdName(name) => identity.name = Some(name),
+                    EngineLine::Option(opt) => identity.options.push(opt),
+                    EngineLine::UciOk => break,
+                    _ => {}
+                }
+            }
+            identity
+        };
+
+        let sf_identity = parse_identity(
+            include_str!("../../../tests/fixtures/uci/stockfish19_multipv.txt"),
+            EngineKind::AlphaBeta,
+        );
+        let lc0_identity = parse_identity(
+            include_str!("../../../tests/fixtures/uci/lc0_v033_verbose.txt"),
+            EngineKind::Mcts,
+        );
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m55_uci_opts_{}.toml", std::process::id()));
+        std::fs::write(
+            &config_path,
+            "# m55 test\nversion = 1\nactive_engine = \"sf\"\n\n[[engines]]\nid = \"sf\"\nname = \"Stockfish\"\npath = \"/opt/sf\"\n\n[[engines]]\nid = \"lc0\"\nname = \"Lc0\"\npath = \"/opt/lc0\"\n",
+        )
+        .expect("write initial config");
+
+        let link = RecordingLink::default();
+        type LaunchedEngines = Rc<RefCell<Vec<(String, Sender<EngineEvent>)>>>;
+        let launched: LaunchedEngines = Rc::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            let launched = Rc::clone(&launched);
+            Box::new(move |profile: &EngineProfile| {
+                let (tx, rx) = mpsc::channel();
+                launched.borrow_mut().push((profile.id.clone(), tx));
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+
+        let probe_requests: Rc<RefCell<Vec<EngineProbeKey>>> = Rc::default();
+        let probe_events: Rc<RefCell<Vec<EngineProbeEvent>>> = Rc::default();
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let config = ConfigStore::load_from_path(config_path.clone());
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&dir).expect("cburnett SVGs must load"),
+                config,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::default(),
+                    read_count: Rc::default(),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_engine_factory(factory)
+            .with_engine_probes(Box::new(RecordingProbes {
+                requests: Rc::clone(&probe_requests),
+                events: Rc::clone(&probe_events),
+            })),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // Startup must not probe engines until Preferences is opened.
+        assert!(probe_requests.borrow().is_empty());
+
+        // Opening Preferences triggers a background probe for the selected engine (Stockfish).
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenPreferences);
+        assert_eq!(probe_requests.borrow().len(), 1);
+        assert_eq!(pref.get_engine_uci_probe_status(), 1); // Probing
+
+        // Complete the Stockfish probe.
+        let sf_key = probe_requests.borrow()[0].clone();
+        probe_events.borrow_mut().push(EngineProbeEvent {
+            key: sf_key,
+            result: Ok(sf_identity.clone()),
+        });
+        controller.borrow_mut().poll_engine_probes();
+        assert_eq!(pref.get_engine_uci_probe_status(), 2); // Ready
+        assert!(pref.get_engine_show_hash_shortcut());
+        assert!(pref.get_engine_show_multipv_shortcut());
+        assert!(!pref.get_engine_show_lc0_shortcuts());
+        assert_eq!(pref.get_engine_uci_total_count(), 15); // 19 total - 4 UCI_*
+        for row in pref.get_engine_uci_options().iter() {
+            assert!(
+                !row.name.as_str().to_ascii_lowercase().starts_with("uci_"),
+                "UCI_* option leaked: {}",
+                row.name
+            );
+        }
+
+        // Direct keyboard entry on pinned shortcuts (with suffix and bounds clamping).
+        pref.invoke_engine_threads_submitted(SharedString::from("9999"));
+        assert_eq!(pref.get_engine_threads_text().as_str(), "1024");
+        pref.invoke_engine_hash_submitted(SharedString::from("512 MB"));
+        assert_eq!(pref.get_engine_hash_text().as_str(), "512");
+        pref.invoke_engine_multipv_submitted(SharedString::from("5"));
+        assert_eq!(pref.get_engine_multipv_text().as_str(), "5");
+        // Invalid input snaps back to the current valid value.
+        pref.invoke_engine_threads_submitted(SharedString::from("nope"));
+        assert_eq!(pref.get_engine_threads_text().as_str(), "1024");
+
+        // Dynamic typed widgets: check, spin (direct typing), string.
+        pref.invoke_engine_uci_check_toggled(SharedString::from("Ponder"), true);
+        pref.invoke_engine_uci_spin_submitted(
+            SharedString::from("Skill Level"),
+            SharedString::from("15"),
+        );
+        pref.invoke_engine_uci_string_submitted(
+            SharedString::from("NumaPolicy"),
+            SharedString::from("none"),
+        );
+        assert_eq!(pref.get_engine_uci_modified_count(), 6);
+
+        // Filter and Modified-only toggle.
+        pref.invoke_engine_uci_filter_changed(SharedString::from("skill"));
+        assert_eq!(pref.get_engine_uci_options().row_count(), 1);
+        assert_eq!(
+            pref.get_engine_uci_options()
+                .row_data(0)
+                .expect("row")
+                .name
+                .as_str(),
+            "Skill Level"
+        );
+        pref.invoke_engine_uci_filter_changed(SharedString::new());
+        pref.invoke_engine_uci_modified_only_toggled(true);
+        assert_eq!(pref.get_engine_uci_options().row_count(), 6);
+
+        // Per-option Reset and Reset All.
+        pref.invoke_engine_uci_option_reset(SharedString::from("Ponder"));
+        assert_eq!(pref.get_engine_uci_modified_count(), 5);
+        pref.invoke_engine_uci_reset_all_requested();
+        assert_eq!(pref.get_engine_uci_modified_count(), 0);
+        pref.invoke_engine_uci_modified_only_toggled(false);
+
+        // Start Stockfish and press the `Clear Hash` button option: sends setoption without saving to TOML.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SetAnalysis(true));
+        launched.borrow()[0]
+            .1
+            .send(EngineEvent::Ready {
+                identity: sf_identity,
+                restarts: 0,
+            })
+            .expect("send ready");
+        controller.borrow_mut().poll_engine(&window);
+        let _ = link.take();
+        pref.invoke_engine_uci_button_pressed(SharedString::from("Clear Hash"));
+        assert_eq!(link.take(), ["stop"]);
+        launched.borrow()[0]
+            .1
+            .send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert_eq!(
+            link.take(),
+            [
+                "setoption name Clear Hash",
+                "position startpos",
+                "go infinite"
+            ]
+        );
+        assert!(
+            controller
+                .borrow()
+                .config
+                .config()
+                .engine_by_id("sf")
+                .expect("sf")
+                .uci_options
+                .is_empty(),
+            "button press must not be persisted into uci_options"
+        );
+
+        // Switch selection to Lc0: triggers probe, shows combo widget, hides Hash/MultiPV shortcuts.
+        pref.invoke_engine_selected(SharedString::from("lc0"));
+        assert_eq!(probe_requests.borrow().len(), 2);
+        let lc0_key = probe_requests.borrow()[1].clone();
+        probe_events.borrow_mut().push(EngineProbeEvent {
+            key: lc0_key,
+            result: Ok(lc0_identity),
+        });
+        controller.borrow_mut().poll_engine_probes();
+        assert!(!pref.get_engine_show_hash_shortcut());
+        assert!(!pref.get_engine_show_multipv_shortcut());
+        assert!(pref.get_engine_show_lc0_shortcuts());
+        pref.invoke_engine_uci_combo_selected(
+            SharedString::from("ScoreType"),
+            SharedString::from("centipawn"),
+        );
+        assert_eq!(
+            controller
+                .borrow()
+                .config
+                .config()
+                .engine_by_id("lc0")
+                .expect("lc0")
+                .uci_options
+                .get("ScoreType"),
+            Some(&UciOptionValue::String("centipawn".to_owned()))
+        );
+
+        // Direct keyboard entry on Analysis thresholds with clamping & snap-back.
+        pref.invoke_good_loss_submitted(SharedString::from("0.015"));
+        assert_eq!(pref.get_good_loss_text().as_str(), "0.015");
+        pref.invoke_bad_loss_submitted(SharedString::from("0.05"));
+        assert_eq!(pref.get_bad_loss_text().as_str(), "0.05");
+        pref.invoke_max_loss_submitted(SharedString::from("0.15"));
+        assert_eq!(pref.get_max_loss_text().as_str(), "0.15");
+        pref.invoke_min_visit_submitted(SharedString::from("2.5%"));
+        assert_eq!(pref.get_min_visit_text().as_str(), "2.5%");
+        pref.invoke_min_visit_submitted(SharedString::from("bad"));
+        assert_eq!(pref.get_min_visit_text().as_str(), "2.5%");
 
         let _ = std::fs::remove_file(&config_path);
     }

@@ -4,12 +4,14 @@
 //! ([`EngineProcess`]); [`EngineSession::drain`] only empties the event channel (bounded per call)
 //! and forwards the state machine's commands and analysis into an [`AnalysisCache`].
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use luft_engine::{
     EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, SearchAction,
-    SearchConfig, SearchMachine, SearchRequest, SearchState,
+    SearchConfig, SearchMachine, SearchRequest, SearchState, probe_engine,
 };
 
 use crate::analysis::AnalysisCache;
@@ -108,6 +110,11 @@ impl EngineSession {
             .as_ref()
             .and_then(|identity| identity.name.as_deref())
             .unwrap_or(&self.profile_name)
+    }
+
+    /// Engine identity once ready (name, kind, advertised UCI options).
+    pub fn identity(&self) -> Option<&EngineIdentity> {
+        self.identity.as_ref()
     }
 
     /// Why the engine stopped working, if it did (it will not recover by itself).
@@ -272,6 +279,85 @@ impl EngineSession {
                 }
             }
         }
+    }
+}
+
+/// Timeout for a background Preferences UCI options probe (`uci` -> `uciok`).
+pub const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Cache key identifying an engine binary + CLI args pair for UCI option discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EngineProbeKey {
+    pub path: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl EngineProbeKey {
+    #[must_use]
+    pub fn from_profile(profile: &EngineProfile) -> Self {
+        Self {
+            path: profile.path.clone(),
+            args: profile.args.clone(),
+        }
+    }
+}
+
+/// Completion event from a background UCI option probe.
+#[derive(Debug)]
+pub struct EngineProbeEvent {
+    pub key: EngineProbeKey,
+    pub result: std::result::Result<EngineIdentity, String>,
+}
+
+/// Non-blocking manager for background `uci` handshake probes used by Preferences -> Engines.
+pub struct EngineProbeWorker {
+    tx: Sender<EngineProbeEvent>,
+    rx: Receiver<EngineProbeEvent>,
+}
+
+impl Default for EngineProbeWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EngineProbeWorker {
+    #[must_use]
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx }
+    }
+
+    /// Starts a short-lived background thread probing `key` (`uci` -> `uciok` -> `quit`).
+    pub fn start_probe(&self, key: EngineProbeKey) {
+        let tx = self.tx.clone();
+        let spawn_key = key.clone();
+        let spawned = std::thread::Builder::new()
+            .name("luft-engine-probe".into())
+            .spawn(move || {
+                let mut spec = EngineSpec::new(spawn_key.path.clone(), spawn_key.args.clone());
+                spec.handshake_timeout = ENGINE_PROBE_TIMEOUT;
+                let result = probe_engine(&spec).map_err(|err| err.to_string());
+                let _ = tx.send(EngineProbeEvent {
+                    key: spawn_key,
+                    result,
+                });
+            });
+        if let Err(err) = spawned {
+            let _ = self.tx.send(EngineProbeEvent {
+                key,
+                result: Err(format!("failed to start probe thread: {err}")),
+            });
+        }
+    }
+
+    /// Drains all completed probe results without blocking the UI thread.
+    pub fn drain(&self) -> Vec<EngineProbeEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.rx.try_recv() {
+            events.push(event);
+        }
+        events
     }
 }
 

@@ -119,6 +119,8 @@ pub enum EngineError {
         command: &'static str,
         timeout: Duration,
     },
+    #[error("engine exited before answering `uciok`")]
+    ExitedBeforeUciOk,
     #[error("engine worker has stopped")]
     WorkerGone,
 }
@@ -230,6 +232,106 @@ impl Drop for EngineProcess {
             let _ = self.shutdown_inner();
         }
     }
+}
+
+/// Probes an engine binary with a quick `uci` -> `uciok` handshake (no `isready`) and shuts it
+/// down cleanly, returning its [`EngineIdentity`] and advertised [`UciOption`]s.
+///
+/// If Lc0 is detected by binary filename or `id name`, automatically launches (or relaunches once)
+/// with [`SHOW_HIDDEN_FLAG`] so hidden options such as `VerboseMoveStats` are discovered.
+///
+/// Blocking: call from a background thread, never on the UI thread.
+pub fn probe_engine(spec: &EngineSpec) -> Result<EngineIdentity, EngineError> {
+    let mut show_hidden =
+        spec.args.iter().any(|a| a == SHOW_HIDDEN_FLAG) || program_looks_like_lc0(&spec.program);
+    let identity = probe_once(spec, show_hidden)?;
+    if !show_hidden && identity.name.as_deref().is_some_and(is_lc0_name) {
+        log::debug!("Lc0 detected during probe; re-probing with {SHOW_HIDDEN_FLAG}");
+        show_hidden = true;
+        return probe_once(spec, show_hidden);
+    }
+    Ok(identity)
+}
+
+fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, EngineError> {
+    let mut args = spec.args.clone();
+    if show_hidden && !args.iter().any(|a| a == SHOW_HIDDEN_FLAG) {
+        args.push(SHOW_HIDDEN_FLAG.to_owned());
+    }
+    log::debug!(
+        "probing engine `{}` with args {args:?}",
+        spec.program.display()
+    );
+    let mut child = Command::new(&spec.program)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|source| EngineError::Spawn {
+            program: spec.program.clone(),
+            source,
+        })?;
+    let pid = child.id();
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(EngineError::Pipe("stdio"));
+    };
+
+    let (tx, rx) = mpsc::channel();
+    let readers: Vec<JoinHandle<()>> = spawn_reader(stdout, tx, 0, true).into_iter().collect();
+
+    if let Err(err) = write_line(&mut stdin, "uci") {
+        terminate(child, Some(stdin), readers, spec.quit_timeout);
+        return Err(err);
+    }
+
+    let deadline = Instant::now() + spec.handshake_timeout;
+    let mut name = None;
+    let mut author = None;
+    let mut options = Vec::new();
+    let result = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(WorkerMsg::Stdout { line, .. }) => {
+                log::debug!("uci probe << {line}");
+                match parse_line(&line) {
+                    EngineLine::IdName(n) => name = Some(n),
+                    EngineLine::IdAuthor(a) => author = Some(a),
+                    EngineLine::Option(opt) => options.push(opt),
+                    EngineLine::UciOk => {
+                        break Ok(EngineIdentity {
+                            pid,
+                            name: name.clone(),
+                            author: author.clone(),
+                            kind: detect_engine_kind(
+                                name.as_deref().unwrap_or_default(),
+                                spec.kind_override,
+                            ),
+                            options,
+                            show_hidden,
+                            skipped_options: Vec::new(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Ok(WorkerMsg::StdoutEof { .. }) | Err(RecvTimeoutError::Disconnected) => {
+                break Err(EngineError::ExitedBeforeUciOk);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                break Err(EngineError::HandshakeTimeout {
+                    command: "uci",
+                    timeout: spec.handshake_timeout,
+                });
+            }
+            Ok(_) => {}
+        }
+    };
+
+    terminate(child, Some(stdin), readers, spec.quit_timeout);
+    result
 }
 
 /// Formats a `setoption` command; an empty `value` presses a button option.
@@ -996,6 +1098,52 @@ mod tests {
             .send_line("go")
             .expect("worker alive (command dropped)");
         assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_engine_discovers_options_and_relaunches_lc0_with_show_hidden() {
+        let spec = mock_spec(MOCK_ENGINE);
+        let identity = probe_engine(&spec).expect("probe succeeds");
+        assert_eq!(identity.name.as_deref(), Some("MockFish 1"));
+        assert_eq!(identity.author.as_deref(), Some("Luft Test"));
+        assert_eq!(identity.kind, EngineKind::AlphaBeta);
+        assert!(identity.option("Hash").is_some());
+        assert!(identity.option("Clear Hash").is_some());
+        assert!(!identity.show_hidden);
+
+        let lc0_script = r#"
+            if [ "$0" = "--show-hidden" ]; then hidden=1; else hidden=0; fi
+            while IFS= read -r line; do
+                case "$line" in
+                    uci)
+                        printf 'id name Lc0 v0.33 mock\n'
+                        if [ "$hidden" = 1 ]; then
+                            printf 'option name VerboseMoveStats type check default false\n'
+                        fi
+                        printf 'option name ClearTree type button\n'
+                        printf 'uciok\n'
+                        ;;
+                    quit) exit 0 ;;
+                esac
+            done
+        "#;
+        let lc0_identity = probe_engine(&mock_spec(lc0_script)).expect("lc0 probe succeeds");
+        assert_eq!(lc0_identity.kind, EngineKind::Mcts);
+        assert!(lc0_identity.show_hidden);
+        assert!(lc0_identity.option("VerboseMoveStats").is_some());
+        assert!(lc0_identity.option("ClearTree").is_some());
+
+        let early_exit = probe_engine(&mock_spec("exit 0"));
+        assert!(matches!(early_exit, Err(EngineError::ExitedBeforeUciOk)));
+
+        let mut silent = mock_spec("while IFS= read -r line; do :; done");
+        silent.handshake_timeout = Duration::from_millis(150);
+        silent.quit_timeout = Duration::from_millis(100);
+        assert!(matches!(
+            probe_engine(&silent),
+            Err(EngineError::HandshakeTimeout { command: "uci", .. })
+        ));
     }
 
     /// Live check against local engines (opt-in via `--ignored`).

@@ -82,6 +82,8 @@ pub enum Effect {
         target: PathPickTarget,
         initial_dir: Option<PathBuf>,
     },
+    /// Send a one-shot UCI `button` press (`setoption name <name>`) to the active running engine.
+    PressEngineButton { profile_id: String, name: String },
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
@@ -610,6 +612,9 @@ impl AppState {
                 target,
                 initial_dir,
             }],
+            Action::PressEngineButton { profile_id, name } => {
+                vec![Effect::PressEngineButton { profile_id, name }]
+            }
         }
     }
 
@@ -685,7 +690,8 @@ impl AppState {
             PreferenceUpdate::AddEngineProfile
             | PreferenceUpdate::RemoveEngineProfile(_)
             | PreferenceUpdate::UpdateEngineProfile(_)
-            | PreferenceUpdate::SetEngineUciOption { .. } => {}
+            | PreferenceUpdate::SetEngineUciOption { .. }
+            | PreferenceUpdate::ResetEngineUciOptions(_) => {}
         }
         effects
     }
