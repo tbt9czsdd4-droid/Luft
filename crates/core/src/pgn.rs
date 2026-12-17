@@ -240,7 +240,7 @@ impl Visitor for GameTreeVisitor {
             }
         };
 
-        let next_id = match movetext.tree.add_move(movetext.current, mv) {
+        let next_id = match movetext.tree.add_legal_move(movetext.current, mv) {
             Ok(id) => id,
             Err(_) => {
                 return ControlFlow::Break(Err(PgnError::IllegalMove {
@@ -670,7 +670,29 @@ fn append_prose(target: &mut String, addition: &str) {
 /// Preserves headers, nested variations, pre- and post-move comments, NAGs,
 /// `[%eval]`, `[%clk]`, `[%csl]`, `[%cal]`, and any extra `[%...]` commands.
 pub fn serialize_pgn(tree: &GameTree) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(estimate_pgn_capacity(tree));
+    serialize_pgn_into(tree, &mut out);
+    out
+}
+
+/// Serialize a sequence of [`GameTree`]s into a multi-game PGN separated by blank lines.
+pub fn serialize_pgn_games(games: &[GameTree]) -> String {
+    let estimated: usize = games.iter().map(estimate_pgn_capacity).sum();
+    let mut out = String::with_capacity(estimated + games.len().saturating_mul(2));
+    for (idx, game) in games.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("\n\n");
+        }
+        serialize_pgn_into(game, &mut out);
+    }
+    out
+}
+
+fn estimate_pgn_capacity(tree: &GameTree) -> usize {
+    tree.headers().len() * 32 + tree.len() * 12 + 32
+}
+
+fn serialize_pgn_into(tree: &GameTree, out: &mut String) {
     let mut header_count = 0usize;
 
     for (key, value) in tree.headers() {
@@ -680,7 +702,7 @@ pub fn serialize_pgn(tree: &GameTree) -> String {
         out.push('[');
         out.push_str(key);
         out.push_str(" \"");
-        out.push_str(&escape_header_value(value));
+        push_escaped_header_value(out, value);
         out.push_str("\"]");
         header_count += 1;
     }
@@ -708,7 +730,7 @@ pub fn serialize_pgn(tree: &GameTree) -> String {
             out.push('\n');
         }
         out.push_str("[FEN \"");
-        out.push_str(&escape_header_value(root_fen));
+        push_escaped_header_value(out, root_fen);
         out.push_str("\"]");
         header_count += 1;
     }
@@ -717,7 +739,7 @@ pub fn serialize_pgn(tree: &GameTree) -> String {
         out.push_str("\n\n");
     }
 
-    let mut writer = PgnMovetextWriter::new();
+    let mut writer = PgnMovetextWriter::new(out);
     let root_id = tree.root();
     if let Some(root_node) = tree.node(root_id) {
         if let Some(root_comment) = format_node_comment(root_node.annotations()) {
@@ -739,21 +761,6 @@ pub fn serialize_pgn(tree: &GameTree) -> String {
         })
         .unwrap_or("*");
     writer.push_token(result_str);
-
-    out.push_str(&writer.finish());
-    out
-}
-
-/// Serialize a sequence of [`GameTree`]s into a multi-game PGN separated by blank lines.
-pub fn serialize_pgn_games(games: &[GameTree]) -> String {
-    let mut out = String::new();
-    for (idx, game) in games.iter().enumerate() {
-        if idx > 0 {
-            out.push_str("\n\n");
-        }
-        out.push_str(&serialize_pgn(game));
-    }
-    out
 }
 
 fn serialize_line(
@@ -761,10 +768,13 @@ fn serialize_line(
     first_node: NodeId,
     first_siblings: &[NodeId],
     mut force_black_move_number: bool,
-    writer: &mut PgnMovetextWriter,
+    writer: &mut PgnMovetextWriter<'_>,
 ) {
+    use std::fmt::Write as _;
+
     let mut curr_id = first_node;
     let mut sibling_variations = first_siblings;
+    let mut token_scratch = String::with_capacity(16);
 
     while let Some(node) = tree.node(curr_id) {
         let Some(parent_id) = node.parent() else {
@@ -788,10 +798,14 @@ fn serialize_line(
         let move_num = parent_pos.fullmoves();
         match parent_pos.turn() {
             Color::White => {
-                writer.push_token(&format!("{move_num}."));
+                token_scratch.clear();
+                let _ = write!(token_scratch, "{move_num}.");
+                writer.push_token(&token_scratch);
             }
             Color::Black if force_black_move_number => {
-                writer.push_token(&format!("{move_num}..."));
+                token_scratch.clear();
+                let _ = write!(token_scratch, "{move_num}...");
+                writer.push_token(&token_scratch);
             }
             Color::Black => {}
         }
@@ -799,7 +813,9 @@ fn serialize_line(
         writer.push_token(&incoming.san);
 
         for nag in &ann.nags {
-            writer.push_token(&format!("${}", nag.0));
+            token_scratch.clear();
+            let _ = write!(token_scratch, "${}", nag.0);
+            writer.push_token(&token_scratch);
         }
 
         let had_post_comment = if let Some(comment) = format_node_comment(ann) {
@@ -826,47 +842,77 @@ fn serialize_line(
     }
 }
 
+fn begin_comment_part(out: &mut String) {
+    if out.is_empty() {
+        out.push_str("{ ");
+    } else {
+        out.push(' ');
+    }
+}
+
 fn format_node_comment(ann: &NodeAnnotations) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
+    if ann.is_empty() {
+        return None;
+    }
+
+    let mut out = String::new();
 
     if let Some(eval) = &ann.eval {
         let trimmed = eval.trim();
         if !trimmed.is_empty() {
-            parts.push(format!("[%eval {}]", sanitize_comment_text(trimmed)));
+            begin_comment_part(&mut out);
+            out.push_str("[%eval ");
+            push_sanitized_comment_text(&mut out, trimmed);
+            out.push(']');
         }
     }
 
     if let Some(clk) = &ann.clock {
         let trimmed = clk.trim();
         if !trimmed.is_empty() {
-            parts.push(format!("[%clk {}]", sanitize_comment_text(trimmed)));
+            begin_comment_part(&mut out);
+            out.push_str("[%clk ");
+            push_sanitized_comment_text(&mut out, trimmed);
+            out.push(']');
         }
     }
 
-    format_drawing_commands(&ann.drawings, &mut parts);
+    if !ann.drawings.is_empty() {
+        let mut parts = Vec::with_capacity(2);
+        format_drawing_commands(&ann.drawings, &mut parts);
+        for part in parts {
+            begin_comment_part(&mut out);
+            out.push_str(&part);
+        }
+    }
 
     for cmd in &ann.extra_commands {
-        let name = sanitize_comment_text(cmd.name.trim());
+        let name = cmd.name.trim();
         if name.is_empty() {
             continue;
         }
-        let val = sanitize_comment_text(cmd.value.trim());
-        if val.is_empty() {
-            parts.push(format!("[%{name}]"));
-        } else {
-            parts.push(format!("[%{name} {val}]"));
+        begin_comment_part(&mut out);
+        out.push_str("[%");
+        push_sanitized_comment_text(&mut out, name);
+        let val = cmd.value.trim();
+        if !val.is_empty() {
+            out.push(' ');
+            push_sanitized_comment_text(&mut out, val);
         }
+        out.push(']');
     }
 
     let prose = ann.comment.trim();
     if !prose.is_empty() {
-        parts.push(sanitize_comment_text(prose));
+        begin_comment_part(&mut out);
+        push_sanitized_comment_text(&mut out, prose);
     }
 
-    if parts.is_empty() {
+    if out.is_empty() {
         None
     } else {
-        Some(format!("{{ {} }}", parts.join(" ")))
+        out.push_str(" }");
+        Some(out)
     }
 }
 
@@ -928,17 +974,36 @@ fn format_outcome(outcome: Outcome) -> &'static str {
     }
 }
 
-fn escape_header_value(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
+fn push_escaped_header_value(out: &mut String, value: &str) {
+    if !value
+        .bytes()
+        .any(|b| matches!(b, b'\\' | b'"' | b'\r' | b'\n'))
+    {
+        out.push_str(value);
+        return;
+    }
     for ch in value.chars() {
         match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\r' | '\n' => escaped.push(' '),
-            other => escaped.push(other),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
         }
     }
-    escaped
+}
+
+fn push_sanitized_comment_text(out: &mut String, text: &str) {
+    if !text.contains('}') {
+        out.push_str(text);
+        return;
+    }
+    for ch in text.chars() {
+        if ch == '}' {
+            out.push(')');
+        } else {
+            out.push(ch);
+        }
+    }
 }
 
 fn sanitize_comment_text(text: &str) -> String {
@@ -948,16 +1013,16 @@ fn sanitize_comment_text(text: &str) -> String {
     text.replace('}', ")")
 }
 
-struct PgnMovetextWriter {
-    buf: String,
+struct PgnMovetextWriter<'a> {
+    buf: &'a mut String,
     col: usize,
     need_space: bool,
 }
 
-impl PgnMovetextWriter {
-    const fn new() -> Self {
+impl<'a> PgnMovetextWriter<'a> {
+    const fn new(buf: &'a mut String) -> Self {
         Self {
-            buf: String::new(),
+            buf,
             col: 0,
             need_space: false,
         }
@@ -1005,10 +1070,6 @@ impl PgnMovetextWriter {
         self.buf.push(')');
         self.col += 1;
         self.need_space = true;
-    }
-
-    fn finish(self) -> String {
-        self.buf
     }
 }
 

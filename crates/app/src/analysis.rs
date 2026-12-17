@@ -104,7 +104,15 @@ impl NodeAnalysis {
 
     #[must_use]
     pub fn best_line(&self) -> Option<&AnalysisLine> {
-        self.ranked_lines().into_iter().next()
+        let multipv = |l: &AnalysisLine| l.multipv.unwrap_or(u32::MAX);
+        match self.kind {
+            EngineKind::AlphaBeta => self.lines.iter().min_by_key(|l| multipv(l)),
+            EngineKind::Mcts => self.lines.iter().min_by(|a, b| {
+                b.visits()
+                    .cmp(&a.visits())
+                    .then_with(|| multipv(a).cmp(&multipv(b)))
+            }),
+        }
     }
 
     /// Total visits: the `node` line, else the sum over moves (MCTS only).

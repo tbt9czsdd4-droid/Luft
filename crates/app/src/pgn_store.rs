@@ -246,7 +246,7 @@ fn summarize_game(index: usize, tree: &GameTree, is_active: bool) -> GameSummary
         (format!("Game {}", index + 1), false)
     };
 
-    let main_line_plies = tree.main_line().len().saturating_sub(1);
+    let main_line_plies = tree.main_line_len().saturating_sub(1);
     let moves_label = if main_line_plies == 0 {
         "Empty".to_string()
     } else {

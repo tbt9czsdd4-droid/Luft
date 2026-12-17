@@ -1,27 +1,32 @@
-# Handoff: 2026-12-17, after M9.2
+# Handoff: 2026-12-17, after M9.3
 
 ## State
-- Milestone: **M9 Polish and release** (2/4 complete: **M9.1**, **M9.2** done; next: **M9.3**).
-- Build and tests: green (`./scripts/check.sh`, 263 offline tests passing, 4 `#[ignore]` live tests; `dev-mcp` feature compiles cleanly).
-- Visual verification passed by user for M9.2 UI (virtualized Engine I/O Log window, About Luft modal, error banner quick-action button).
+- Milestone: **M9 Polish and release** (3/4 complete: **M9.1**, **M9.2**, **M9.3** done; next: **M9.4**, final M9 task).
+- Build and tests: green (`./scripts/check.sh`, 266 offline tests passing, 5 `#[ignore]` live/stress tests; `dev-mcp` builds cleanly; live Stockfish navigation test passed against `/usr/bin/stockfish`).
+- Release benchmark (`perf_stress_benchmark`) verified startup, memory, sustained Stockfish/Lc0 output, and 1,000-game PGN responsiveness.
 
 ## User Blockers
-- None.
+- None. (Visual check of the virtualized Game Picker `ListView` and Preferences board swatches is recommended.)
 
-## Done in M9.2
-- **Raw UCI engine I/O capture (`crates/engine/src/process.rs`, `crates/engine/src/batch.rs`, `crates/engine/src/search.rs`, `crates/engine/src/lib.rs`):** Added `UciLogDirection` (`ToEngine`, `FromEngine`, `Stderr`, `System`), `UciLogEntry`, `EngineEvent::IoLog`, `BatchEvent::IoLog`, `EngineSpec::io_logging` (default `false`), and live `EngineProcess::set_io_logging` / `BatchRunner::set_io_logging` backed by an `Arc<AtomicBool>` for zero overhead when disabled.
-- **Engine I/O Log buffer & non-modal viewer (`crates/app/src/engine_log.rs`, `crates/app/ui/engine_log.slint`, `crates/app/src/action.rs`, `crates/app/src/menu.rs`, `crates/app/src/state.rs`, `crates/app/src/main.rs`):**
-  - Added bounded `EngineIoLog` ring buffer (`2,000` entries max, `500` projected rows) with direction filter (`All`, `>> Sent`, `<< Recv`, `Stderr / System`), `Hide info` filter, `Auto-scroll`, plain-text clipboard export, single-line full-text inspector + `Copy Line`, and `Clear`.
-  - Added `Engine -> Log Engine I/O` (checkable toggle) and `Engine -> Engine I/O Log...` opening non-modal virtualized `ListView` `EngineLogWindow` backed by a persistent `Rc<VecModel<EngineLogRow>>` with incremental cursor updates and coalesced batch log sync (auto-enables capture on first empty open; hides alongside `PreferencesWindow` when `MainWindow` closes).
-- **Error-handling polish (`crates/engine/src/process.rs`, `crates/app/src/engine_session.rs`, `crates/app/src/file_io.rs`, `crates/app/src/link_fetch.rs`, `crates/app/src/main.rs`, `crates/app/ui/main.slint`):**
-  - Engine errors now point to `Preferences → Engines` (no stale `config.toml` hints), translate spawn `ErrorKind`s (`NotFound`, `PermissionDenied`, `IsADirectory`), capture `stderr` during `probe_engine` and live sessions to include crash/startup failure context, and attach quick action buttons (`Open Engines` / `Engine Log`) to the error banner.
-  - File I/O translates common OS `ErrorKind`s cleanly and hides internal `.luft-tmp-*` filenames on save failures.
-  - Network import (`link_fetch.rs`) distinguishes 5xx server unavailability and maps `ConnectionFailed`, `Tls`, `TooManyRedirects`, and common `io::ErrorKind`s cleanly.
-- **About Luft dialog (`crates/app/ui/main.slint`, `crates/app/src/main.rs`, `crates/app/src/menu.rs`, `crates/app/src/state.rs`):** Added `Help -> About Luft` modal showing version, license, repository URL (`Copy`), resolved `config.toml` path (`Copy`), and credits (`Esc` or backdrop closes).
-- **Tests:** Added unit and headless Slint tests in `process.rs`, `engine_log.rs`, `engine_session.rs`, `file_io.rs`, `link_fetch.rs`, `state.rs`, and `main.rs`.
+## Done in M9.3
+- **Virtualized Game Picker (`crates/app/ui/main.slint`, `crates/app/src/main.rs`, `crates/app/src/pgn_store.rs`, `crates/core/src/tree.rs`):**
+  - Replaced the non-virtualized `ScrollView` in Choose Game with Slint `ListView` (`picker-list`), widened game numbers to `34px`, cleared picker rows on close, and added allocation-free `GameTree::main_line_len`.
+  - 1,000-game picker open render dropped from **40.9 ms / +23.6 MiB** to **6.4 ms / +1.6 MiB** (`SelectGame(500)` + render: **6.5 ms -> 3.2 ms**).
+- **Faster PGN & UCI hot paths (`crates/core/src/chess.rs`, `crates/core/src/tree.rs`, `crates/core/src/pgn.rs`, `crates/engine/src/parse.rs`):**
+  - Switched `PositionState::play` to `SanPlus::from_move_and_play_unchecked` and added `add_legal_move` for PGN parsing.
+  - Pre-sized `serialize_pgn_games` into one buffer with reusable scratch (`serialize_all(1000 games)`: **12.6 ms -> 7.0 ms**).
+  - Removed per-line `Vec<u16>` allocation for `wdl` in `parse.rs` and pre-sized tokenizer vectors.
+- **Persistent Slint models & UI sync (`crates/app/src/main.rs`, `crates/app/src/eval_graph.rs`, `crates/app/src/analysis.rs`):**
+  - Bound persistent `VecModel`s once for board squares, move rows (incremental row diffing), user drawings, engine arrows/labels, eval graph markers/ticks, analysis rows, and game picker items.
+  - Eliminated double-syncs on navigation and batch board-following, skipped unchanged `EvalBar`/`EvalGraph` pushes, avoided legal-move generation on interior nodes in `project_eval_graph`, and made `NodeAnalysis::best_line()` allocation-free.
+  - 200-ply navigation + render improved from **4.06 ms/move** to **2.90 ms/move**; sustained Stockfish/Lc0 ticks stay at **0.13–0.22 ms poll + 3.1–4.5 ms render** per 150 ms tick.
+- **Startup & Preferences memory (`crates/app/src/themes.rs`, `crates/app/src/main.rs`):**
+  - Probed configured piece set/theme directly without scanning all asset dirs, removed duplicate startup discovery, and skipped closed shortcut-help projection (**~7.2 ms headless startup / 29.5 MiB RSS**).
+  - Downsampled Preferences board-theme swatches to `96px` (`downsample_texture_swatch`), loading full-res texture on demand only for the active board (Preferences `AssetCatalog` RSS delta: **+0.8 MiB**; final benchmark RSS **98.5 MiB -> 67.3 MiB**).
+- **Tests:** Added unit tests for `main_line_len`, `downsample_texture_swatch`, multi-game picker + incremental move-list consistency, and `#[ignore]` `perf_stress_benchmark`.
 
 ## Next
-- Start **M9.3** in `ROADMAP.md`: run performance and stress pass (startup time ~1 s, memory usage, UI smoothness under sustained engine output, responsiveness on a 1,000-game PGN) and fix bottlenecks.
+- Start **M9.4** in `ROADMAP.md`: release packaging (binary + `assets/`) for Linux, macOS, and Windows, and user-facing `README.md` with screenshots and setup guide. After M9.4, run the M9 milestone gate.
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
@@ -29,3 +34,4 @@
 ## How to run
 - `./scripts/check.sh`
 - `cargo run -p luft`
+- `cargo test --release --bin luft perf_stress_benchmark -- --ignored --nocapture`

@@ -267,7 +267,15 @@ pub fn project_eval_graph(
             has_real_eval = true;
         }
         let terminal_eval = if real_eval.is_none() {
-            eval_for_terminal_position(node.position()).filter(|e| e.expected_score().is_some())
+            if node.children().is_empty() {
+                eval_for_terminal_position(node.position()).filter(|e| e.expected_score().is_some())
+            } else if node.position().is_insufficient_material() {
+                // Interior nodes have at least one legal child so they cannot be checkmate or
+                // stalemate; only check O(1) insufficient material without legal-move generation.
+                eval_for_terminal_position(node.position()).filter(|e| e.expected_score().is_some())
+            } else {
+                None
+            }
         } else {
             None
         };

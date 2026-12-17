@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 export {
     EngineLogRow,
     EngineLogWindow,
@@ -3137,77 +3137,80 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         clip: true;
 
-                        picker-scroll := ScrollView {
+                        picker-list := ListView {
                             x: 0px;
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            content-width: self.visible-width;
-                            content-height: Math.max(self.visible-height, root.game-picker-items.length * 54px + 12px);
 
                             for item in root.game-picker-items : Rectangle {
-                                x: 10px;
-                                y: 6px + item.index * 54px;
-                                width: Math.max(0px, picker-scroll.visible-width - 20px);
-                                height: 48px;
-                                border-radius: 5px;
-                                background: item.is-active ? #1e3a8a : (item-touch.has-hover ? #2d3440 : #242933);
-                                border-width: 1px;
-                                border-color: item.is-active ? #3b82f6 : #323946;
+                                width: picker-list.visible-width;
+                                height: 54px;
 
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 12px;
-                                    padding-top: 6px;
-                                    padding-bottom: 6px;
-                                    spacing: 10px;
+                                Rectangle {
+                                    x: 10px;
+                                    y: 3px;
+                                    width: Math.max(0px, parent.width - 20px);
+                                    height: 48px;
+                                    border-radius: 5px;
+                                    background: item.is-active ? #1e3a8a : (item-touch.has-hover ? #2d3440 : #242933);
+                                    border-width: 1px;
+                                    border-color: item.is-active ? #3b82f6 : #323946;
 
-                                    Text {
-                                        width: 28px;
-                                        text: item.number-label;
-                                        color: item.is-active ? #bfdbfe : #8b949e;
-                                        font-size: 12px;
-                                        font-weight: 700;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 2px;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 12px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        spacing: 10px;
 
                                         Text {
-                                            text: item.title;
-                                            color: item.is-active ? #ffffff : #e2e8f0;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            overflow: elide;
+                                            width: 34px;
+                                            text: item.number-label;
+                                            color: item.is-active ? #bfdbfe : #8b949e;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: item.title;
+                                                color: item.is-active ? #ffffff : #e2e8f0;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+
+                                            Text {
+                                                text: item.subtitle;
+                                                color: item.is-active ? #bfdbfe : #94a3b8;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
                                         }
 
                                         Text {
-                                            text: item.subtitle;
-                                            color: item.is-active ? #bfdbfe : #94a3b8;
-                                            font-size: 11px;
-                                            overflow: elide;
+                                            width: 48px;
+                                            text: item.result;
+                                            color: item.is-active ? #ffffff : #cbd5e1;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
                                         }
                                     }
 
-                                    Text {
-                                        width: 48px;
-                                        text: item.result;
-                                        color: item.is-active ? #ffffff : #cbd5e1;
-                                        font-size: 12px;
-                                        font-weight: 700;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                item-touch := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        key-handler.focus();
-                                        root.game-picker-selected(item.index);
+                                    item-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            key-handler.focus();
+                                            root.game-picker-selected(item.index);
+                                        }
                                     }
                                 }
                             }
@@ -3878,8 +3881,9 @@ export component MainWindow inherits Window {
 
             link-import-card := Rectangle {
                 width: Math.min(540px, Math.max(320px, parent.width - 48px));
+                height: Math.min(Math.max(180px, parent.height - 48px), link-import-content.preferred-height);
                 x: (parent.width - self.width) / 2;
-                y: Math.max(24px, (parent.height - self.height) / 2);
+                y: (parent.height - self.height) / 2;
                 border-radius: 8px;
                 background: #1c2027;
                 border-width: 1px;
@@ -3894,7 +3898,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                 }
 
-                VerticalLayout {
+                link-import-content := VerticalLayout {
                     width: parent.width;
                     spacing: 0px;
 
@@ -4342,8 +4346,9 @@ export component MainWindow inherits Window {
 
             about-card := Rectangle {
                 width: Math.min(520px, Math.max(340px, parent.width - 48px));
+                height: Math.min(Math.max(240px, parent.height - 48px), about-content.preferred-height);
                 x: (parent.width - self.width) / 2;
-                y: Math.max(24px, (parent.height - self.height) / 2);
+                y: (parent.height - self.height) / 2;
                 border-radius: 8px;
                 background: #1c2027;
                 border-width: 1px;
@@ -4358,7 +4363,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                 }
 
-                VerticalLayout {
+                about-content := VerticalLayout {
                     width: parent.width;
                     spacing: 0px;
 

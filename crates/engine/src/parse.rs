@@ -95,7 +95,7 @@ impl Token<'_> {
 }
 
 fn tokenize(line: &str) -> Vec<Token<'_>> {
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(24);
     let mut start = None;
     for (i, c) in line.char_indices() {
         match (c.is_whitespace(), start) {
@@ -315,15 +315,12 @@ fn parse_info(line: &str, tokens: &[Token<'_>]) -> Info {
             "lowerbound" => info.bound = ScoreBound::Lower,
             "upperbound" => info.bound = ScoreBound::Upper,
             "wdl" => {
-                let values: Option<Vec<u16>> = tokens
-                    .get(i + 1..i + 4)
-                    .and_then(|ts| ts.iter().map(|t| t.text.parse().ok()).collect());
-                if let Some([win, draw, loss]) = values.as_deref() {
-                    info.wdl = Some(Wdl {
-                        win: *win,
-                        draw: *draw,
-                        loss: *loss,
-                    });
+                if let (Some(win), Some(draw), Some(loss)) = (
+                    tokens.get(i + 1).and_then(|t| t.text.parse::<u16>().ok()),
+                    tokens.get(i + 2).and_then(|t| t.text.parse::<u16>().ok()),
+                    tokens.get(i + 3).and_then(|t| t.text.parse::<u16>().ok()),
+                ) {
+                    info.wdl = Some(Wdl { win, draw, loss });
                     i += 3;
                 }
             }

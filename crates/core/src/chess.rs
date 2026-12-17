@@ -301,19 +301,23 @@ impl PositionState {
             });
         }
 
-        let san = SanPlus::from_move(self.chess.clone(), mv).to_string();
+        Ok(self.play_legal_unchecked(mv))
+    }
+
+    /// Play a `Move` already validated as legal in `self`, avoiding redundant legality checks
+    /// and double `Chess` clones.
+    pub(crate) fn play_legal_unchecked(&self, mv: Move) -> (Self, MoveRecord) {
         let uci = UciMove::from_move(mv, self.castling_mode).to_string();
-
         let mut next = self.chess.clone();
-        next.play_unchecked(mv);
+        let san = SanPlus::from_move_and_play_unchecked(&mut next, mv).to_string();
 
-        Ok((
+        (
             Self {
                 chess: next,
                 castling_mode: self.castling_mode,
             },
             MoveRecord { mv, san, uci },
-        ))
+        )
     }
 }
 

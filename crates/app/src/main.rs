@@ -126,6 +126,80 @@ struct AssetCatalog {
     board_themes: Vec<BoardThemeEntry>,
 }
 
+/// Maximum pixel side of board-theme texture swatches kept in [`AssetCatalog`] (~36 KiB each vs
+/// ~3–4 MiB per full-resolution texture).
+const BOARD_SWATCH_MAX_PX: u32 = 96;
+
+/// Downsample a full-resolution board texture into a compact preview swatch via box filtering so
+/// Preferences does not hold dozens of MiB of decoded full-res textures in RAM.
+#[allow(clippy::cast_possible_truncation)]
+fn downsample_texture_swatch(image: &Image, max_side: u32) -> Image {
+    let Some(src) = image.to_rgba8() else {
+        return image.clone();
+    };
+    let sw = src.width();
+    let sh = src.height();
+    if sw == 0 || sh == 0 || (sw <= max_side && sh <= max_side) {
+        return image.clone();
+    }
+    let (dw, dh) = if sw >= sh {
+        (
+            max_side,
+            ((u64::from(sh) * u64::from(max_side)) / u64::from(sw)).max(1) as u32,
+        )
+    } else {
+        (
+            ((u64::from(sw) * u64::from(max_side)) / u64::from(sh)).max(1) as u32,
+            max_side,
+        )
+    };
+    let mut dst = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(dw, dh);
+    let src_px = src.as_slice();
+    let dst_px = dst.make_mut_slice();
+    for y in 0..dh {
+        let sy0 = (u64::from(y) * u64::from(sh) / u64::from(dh)) as u32;
+        let sy1 = ((u64::from(y + 1) * u64::from(sh) / u64::from(dh)) as u32)
+            .max(sy0 + 1)
+            .min(sh);
+        for x in 0..dw {
+            let sx0 = (u64::from(x) * u64::from(sw) / u64::from(dw)) as u32;
+            let sx1 = ((u64::from(x + 1) * u64::from(sw) / u64::from(dw)) as u32)
+                .max(sx0 + 1)
+                .min(sw);
+            let mut r = 0u64;
+            let mut g = 0u64;
+            let mut b = 0u64;
+            let mut a = 0u64;
+            let mut count = 0u64;
+            let step_y = ((sy1 - sy0) / 4).max(1);
+            let step_x = ((sx1 - sx0) / 4).max(1);
+            let mut sy = sy0;
+            while sy < sy1 {
+                let row = (sy * sw) as usize;
+                let mut sx = sx0;
+                while sx < sx1 {
+                    let p = src_px[row + sx as usize];
+                    r += u64::from(p.r);
+                    g += u64::from(p.g);
+                    b += u64::from(p.b);
+                    a += u64::from(p.a);
+                    count += 1;
+                    sx += step_x;
+                }
+                sy += step_y;
+            }
+            let count = count.max(1);
+            dst_px[(y * dw + x) as usize] = slint::Rgba8Pixel::new(
+                (r / count) as u8,
+                (g / count) as u8,
+                (b / count) as u8,
+                (a / count) as u8,
+            );
+        }
+    }
+    Image::from_rgba8(dst)
+}
+
 impl AssetCatalog {
     fn discover(roots: &AssetRoots) -> Self {
         let piece_sets = find_piece_sets(roots)
@@ -147,10 +221,11 @@ impl AssetCatalog {
         let board_themes = themes
             .into_iter()
             .map(|theme| {
-                let texture = theme
-                    .texture
-                    .as_deref()
-                    .and_then(|path| Image::load_from_path(path).ok());
+                let texture = theme.texture.as_deref().and_then(|path| {
+                    Image::load_from_path(path)
+                        .ok()
+                        .map(|img| downsample_texture_swatch(&img, BOARD_SWATCH_MAX_PX))
+                });
                 BoardThemeEntry { theme, texture }
             })
             .collect();
@@ -308,79 +383,71 @@ fn build_board_squares(
         .collect()
 }
 
-fn build_move_list_rows(view: &MoveListView) -> Vec<MoveListRow> {
-    let mut main_pair_idx = 0usize;
-    view.rows
-        .iter()
-        .map(|row| match &row.kind {
-            MoveRowKind::MainPair {
-                move_number,
-                white_text,
-                white_node,
-                white_active,
-                white_has_comment,
-                black_text,
-                black_node,
-                black_active,
-                black_has_comment,
-            } => {
-                let zebra = main_pair_idx % 2 == 1;
-                main_pair_idx += 1;
-                MoveListRow {
-                    is_variation: false,
-                    y_px: row.y_px,
-                    height_px: row.height_px,
-                    zebra,
-                    move_number: SharedString::from(move_number.as_str()),
-                    white_text: SharedString::from(white_text.as_str()),
-                    white_node_id: white_node
-                        .and_then(|id| i32::try_from(id.raw()).ok())
-                        .unwrap_or(-1),
-                    white_active: *white_active,
-                    white_has_comment: *white_has_comment,
-                    black_text: SharedString::from(black_text.as_str()),
-                    black_node_id: black_node
-                        .and_then(|id| i32::try_from(id.raw()).ok())
-                        .unwrap_or(-1),
-                    black_active: *black_active,
-                    black_has_comment: *black_has_comment,
-                    indent_level: 0,
-                    tokens: ModelRc::default(),
-                }
+fn build_move_list_row(row: &luft::MoveListRowView, zebra: bool) -> MoveListRow {
+    match &row.kind {
+        MoveRowKind::MainPair {
+            move_number,
+            white_text,
+            white_node,
+            white_active,
+            white_has_comment,
+            black_text,
+            black_node,
+            black_active,
+            black_has_comment,
+        } => MoveListRow {
+            is_variation: false,
+            y_px: row.y_px,
+            height_px: row.height_px,
+            zebra,
+            move_number: SharedString::from(move_number.as_str()),
+            white_text: SharedString::from(white_text.as_str()),
+            white_node_id: white_node
+                .and_then(|id| i32::try_from(id.raw()).ok())
+                .unwrap_or(-1),
+            white_active: *white_active,
+            white_has_comment: *white_has_comment,
+            black_text: SharedString::from(black_text.as_str()),
+            black_node_id: black_node
+                .and_then(|id| i32::try_from(id.raw()).ok())
+                .unwrap_or(-1),
+            black_active: *black_active,
+            black_has_comment: *black_has_comment,
+            indent_level: 0,
+            tokens: ModelRc::default(),
+        },
+        MoveRowKind::VariationLine {
+            indent_level,
+            tokens,
+        } => {
+            let slint_tokens: Vec<MoveToken> = tokens
+                .iter()
+                .map(|tok| MoveToken {
+                    node_id: tok.raw_id,
+                    text: SharedString::from(tok.text.as_str()),
+                    is_active: tok.is_active,
+                    has_comment: tok.has_comment,
+                })
+                .collect();
+            MoveListRow {
+                is_variation: true,
+                y_px: row.y_px,
+                height_px: row.height_px,
+                zebra: false,
+                move_number: SharedString::new(),
+                white_text: SharedString::new(),
+                white_node_id: -1,
+                white_active: false,
+                white_has_comment: false,
+                black_text: SharedString::new(),
+                black_node_id: -1,
+                black_active: false,
+                black_has_comment: false,
+                indent_level: i32::from(*indent_level),
+                tokens: ModelRc::from(Rc::new(VecModel::from(slint_tokens))),
             }
-            MoveRowKind::VariationLine {
-                indent_level,
-                tokens,
-            } => {
-                let slint_tokens: Vec<MoveToken> = tokens
-                    .iter()
-                    .map(|tok| MoveToken {
-                        node_id: tok.raw_id,
-                        text: SharedString::from(tok.text.as_str()),
-                        is_active: tok.is_active,
-                        has_comment: tok.has_comment,
-                    })
-                    .collect();
-                MoveListRow {
-                    is_variation: true,
-                    y_px: row.y_px,
-                    height_px: row.height_px,
-                    zebra: false,
-                    move_number: SharedString::new(),
-                    white_text: SharedString::new(),
-                    white_node_id: -1,
-                    white_active: false,
-                    white_has_comment: false,
-                    black_text: SharedString::new(),
-                    black_node_id: -1,
-                    black_active: false,
-                    black_has_comment: false,
-                    indent_level: i32::from(*indent_level),
-                    tokens: ModelRc::from(Rc::new(VecModel::from(slint_tokens))),
-                }
-            }
-        })
-        .collect()
+        }
+    }
 }
 
 /// Clipboard read/write sink abstracted for deterministic headless testing.
@@ -598,6 +665,18 @@ struct UiController {
     head_moves: Vec<(Square, String)>,
     /// Analysis panel rows as last shown (hover and clicks refer to them by position).
     analysis_rows: Vec<AnalysisRowView>,
+    /// Persistent Slint models bound once to `MainWindow` and updated in place to avoid widget churn.
+    squares_model: Rc<VecModel<BoardSquare>>,
+    move_rows_model: Rc<VecModel<MoveListRow>>,
+    move_rows_initialized: bool,
+    user_drawings_model: Rc<VecModel<BoardArrow>>,
+    engine_arrows_model: Rc<VecModel<BoardArrow>>,
+    engine_arrow_labels_model: Rc<VecModel<ArrowHeadLabel>>,
+    eval_graph_markers_model: Rc<VecModel<EvalGraphMarkerItem>>,
+    eval_graph_ticks_model: Rc<VecModel<EvalGraphTickItem>>,
+    eval_graph_initialized: bool,
+    last_eval_bar: Option<EvalBar>,
+    game_picker_items_model: Rc<VecModel<GamePickerItem>>,
     /// Slint model of `analysis_rows`, updated in place (see [`update_model_in_place`]).
     analysis_rows_model: Rc<VecModel<AnalysisRow>>,
     /// Move models of the panel rows by row position, likewise updated in place.
@@ -624,26 +703,52 @@ struct UiController {
 }
 
 impl UiController {
-    fn new(pieces: PieceAtlas, config: ConfigStore) -> Self {
-        Self::with_sinks(
+    fn with_startup_assets(
+        pieces: PieceAtlas,
+        config: ConfigStore,
+        asset_roots: AssetRoots,
+        active_theme: BoardTheme,
+    ) -> Self {
+        Self::with_sinks_and_assets(
             pieces,
             config,
+            asset_roots,
+            active_theme,
             Box::new(SystemClipboard::new()),
             Box::new(FileIoWorker::new()),
         )
     }
 
+    #[cfg(test)]
     fn with_sinks(
         pieces: PieceAtlas,
         config: ConfigStore,
         clipboard: Box<dyn ClipboardSink>,
         file_io: Box<dyn FileIoSink>,
     ) -> Self {
+        let asset_roots = AssetRoots::discover(config.path());
+        let (active_theme, _) = resolve_board_theme(&asset_roots, &config.config().board.theme);
+        Self::with_sinks_and_assets(
+            pieces,
+            config,
+            asset_roots,
+            active_theme,
+            clipboard,
+            file_io,
+        )
+    }
+
+    fn with_sinks_and_assets(
+        pieces: PieceAtlas,
+        config: ConfigStore,
+        asset_roots: AssetRoots,
+        active_theme: BoardTheme,
+        clipboard: Box<dyn ClipboardSink>,
+        file_io: Box<dyn FileIoSink>,
+    ) -> Self {
         let mut state = AppState::new();
         state.apply_config_defaults(config.config());
         let (keymap, _) = Keymap::from_overrides(&config.config().shortcuts);
-        let asset_roots = AssetRoots::discover(config.path());
-        let (active_theme, _) = resolve_board_theme(&asset_roots, &config.config().board.theme);
         let move_list = project_move_list(&state);
         Self {
             state,
@@ -683,6 +788,17 @@ impl UiController {
             active_batch: None,
             head_moves: Vec::new(),
             analysis_rows: Vec::new(),
+            squares_model: Rc::new(VecModel::default()),
+            move_rows_model: Rc::new(VecModel::default()),
+            move_rows_initialized: false,
+            user_drawings_model: Rc::new(VecModel::default()),
+            engine_arrows_model: Rc::new(VecModel::default()),
+            engine_arrow_labels_model: Rc::new(VecModel::default()),
+            eval_graph_markers_model: Rc::new(VecModel::default()),
+            eval_graph_ticks_model: Rc::new(VecModel::default()),
+            eval_graph_initialized: false,
+            last_eval_bar: None,
+            game_picker_items_model: Rc::new(VecModel::default()),
             analysis_rows_model: Rc::new(VecModel::default()),
             pv_models: Vec::new(),
             line_hover: None,
@@ -750,7 +866,20 @@ impl UiController {
         self
     }
 
+    fn bind_persistent_models(&self, window: &MainWindow) {
+        window.set_squares(ModelRc::from(Rc::clone(&self.squares_model)));
+        window.set_move_rows(ModelRc::from(Rc::clone(&self.move_rows_model)));
+        window.set_user_drawings(ModelRc::from(Rc::clone(&self.user_drawings_model)));
+        window.set_engine_arrows(ModelRc::from(Rc::clone(&self.engine_arrows_model)));
+        window.set_engine_arrow_labels(ModelRc::from(Rc::clone(&self.engine_arrow_labels_model)));
+        window.set_eval_graph_markers(ModelRc::from(Rc::clone(&self.eval_graph_markers_model)));
+        window.set_eval_graph_ticks(ModelRc::from(Rc::clone(&self.eval_graph_ticks_model)));
+        window.set_game_picker_items(ModelRc::from(Rc::clone(&self.game_picker_items_model)));
+        window.set_analysis_rows(ModelRc::from(Rc::clone(&self.analysis_rows_model)));
+    }
+
     fn sync_all(&mut self, window: &MainWindow) {
+        self.bind_persistent_models(window);
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
@@ -813,6 +942,9 @@ impl UiController {
         let is_macos = cfg!(target_os = "macos");
         let open = self.state.shortcut_help_open();
         window.set_shortcut_help_open(open);
+        if !open {
+            return;
+        }
 
         let all_rows = project_shortcut_cheat_sheet(&self.keymap, is_macos);
         let mut left = Vec::new();
@@ -874,6 +1006,9 @@ impl UiController {
         window.set_game_badge_label(SharedString::from(store.game_badge_label()));
 
         if !open {
+            if self.game_picker_items_model.row_count() > 0 {
+                self.game_picker_items_model.set_vec(Vec::new());
+            }
             return;
         }
 
@@ -900,7 +1035,7 @@ impl UiController {
                 is_active: summary.is_active,
             })
             .collect();
-        window.set_game_picker_items(ModelRc::from(Rc::new(VecModel::from(items))));
+        self.game_picker_items_model.set_vec(items);
     }
 
     fn sync_menu(&self, window: &MainWindow) {
@@ -1030,7 +1165,6 @@ impl UiController {
             .collect();
         update_model_in_place(&self.analysis_rows_model, rows);
         window.set_engine_status(SharedString::from(status));
-        window.set_analysis_rows(ModelRc::from(Rc::clone(&self.analysis_rows_model)));
         self.sync_line_preview(window);
     }
 
@@ -1086,7 +1220,7 @@ impl UiController {
     }
 
     /// User-drawn arrows and circles on Layer 4 (beneath engine arrows), hidden during line preview.
-    fn sync_user_drawings(&self, window: &MainWindow) {
+    fn sync_user_drawings(&self, _window: &MainWindow) {
         let paths: Vec<BoardArrow> = if self.preview.is_some() {
             Vec::new()
         } else {
@@ -1102,11 +1236,11 @@ impl UiController {
             })
             .collect()
         };
-        window.set_user_drawings(ModelRc::new(VecModel::from(paths)));
+        update_model_in_place(&self.user_drawings_model, paths);
     }
 
     /// Engine arrows (outlines and head labels) of the current node's analysis.
-    fn sync_engine_arrows(&mut self, window: &MainWindow) {
+    fn sync_engine_arrows(&mut self, _window: &MainWindow) {
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
             .analysis
@@ -1146,25 +1280,29 @@ impl UiController {
                 fill: slint::Color::from_argb_encoded(0xff00_0000 | label.class.rgb()),
             })
             .collect();
-        window.set_engine_arrows(ModelRc::new(VecModel::from(paths)));
-        window.set_engine_arrow_labels(ModelRc::new(VecModel::from(labels)));
+        update_model_in_place(&self.engine_arrows_model, paths);
+        update_model_in_place(&self.engine_arrow_labels_model, labels);
         self.head_moves = layer.head_moves;
     }
 
     /// Evaluation bar of the current node's analysis (neutral without one).
-    fn sync_eval_bar(&self, window: &MainWindow) {
+    fn sync_eval_bar(&mut self, window: &MainWindow) {
         let view = eval_bar_view(
             self.analysis.get(self.state.current_node_id()),
             self.state.board_flipped(),
         );
-        window.set_eval_bar(EvalBar {
+        let bar = EvalBar {
             visible: self.state.show_eval_bar(),
             left: self.state.eval_bar_side() == EvalBarSide::Left,
             bottom_share: view.bottom_share,
             bottom_is_white: view.bottom_is_white,
             text: SharedString::from(view.text),
             text_at_bottom: view.text_at_bottom,
-        });
+        };
+        if self.last_eval_bar.as_ref() != Some(&bar) {
+            window.set_eval_bar(bar.clone());
+            self.last_eval_bar = Some(bar);
+        }
     }
 
     /// Recomputes and pushes the main-line evaluation graph (`E` across the main line).
@@ -1174,6 +1312,9 @@ impl UiController {
             self.state.current_node_id(),
             &self.analysis,
         );
+        if self.eval_graph_initialized && view == self.eval_graph {
+            return;
+        }
         if !view.visible
             || self
                 .eval_graph_hover
@@ -1199,8 +1340,9 @@ impl UiController {
             })
             .collect();
         self.eval_graph = view;
-        window.set_eval_graph_markers(ModelRc::new(VecModel::from(markers)));
-        window.set_eval_graph_ticks(ModelRc::new(VecModel::from(ticks)));
+        self.eval_graph_initialized = true;
+        update_model_in_place(&self.eval_graph_markers_model, markers);
+        update_model_in_place(&self.eval_graph_ticks_model, ticks);
         self.push_eval_graph_struct(window);
     }
 
@@ -1995,10 +2137,18 @@ impl UiController {
             self.sync_batch_progress(window);
         }
         if needs_board {
-            self.sync_board(window);
+            if needs_analysis {
+                self.sync_board_only(window);
+            } else {
+                self.sync_board(window);
+            }
         }
         if needs_move_list {
-            self.sync_move_list(window);
+            if needs_analysis {
+                self.sync_move_list_only(window);
+            } else {
+                self.sync_move_list(window);
+            }
         }
         if needs_window_title {
             self.sync_window_title(window);
@@ -2671,25 +2821,20 @@ impl UiController {
                 }
             }
             PreferenceUpdate::BoardTheme(id) => {
-                let cached = self
+                // `AssetCatalog` stores downsampled swatch thumbnails; load the full-resolution
+                // texture on demand for the active board via `apply_board_theme(..., None)`.
+                let theme = self
                     .asset_catalog
                     .as_ref()
                     .and_then(|c| c.board_themes.iter().find(|e| e.theme.id == *id))
-                    .map(|e| (e.theme.clone(), e.texture.clone()));
-                let (theme, preloaded) = match cached {
-                    Some((theme, tex)) => (Some(theme), tex),
-                    None => {
+                    .map(|e| e.theme.clone())
+                    .or_else(|| {
                         let (resolved, _) = resolve_board_theme(&self.asset_roots, id);
-                        if resolved.id == *id {
-                            (Some(resolved), None)
-                        } else {
-                            (None, None)
-                        }
-                    }
-                };
+                        (resolved.id == *id).then_some(resolved)
+                    });
                 match theme {
                     Some(theme) => {
-                        let (applied_tex, warning) = apply_board_theme(window, &theme, preloaded);
+                        let (applied_tex, warning) = apply_board_theme(window, &theme, None);
                         if let Some(warn) = warning {
                             eprintln!("luft: {warn}");
                             Self::set_status_banner(window, &warn, true);
@@ -3377,16 +3522,18 @@ impl UiController {
         }
     }
 
-    fn sync_board(&mut self, window: &MainWindow) {
+    fn sync_board_only(&mut self, window: &MainWindow) {
         let squares = build_board_squares(
             &self.state,
             &self.pointer,
             self.preview.as_ref(),
             &self.pieces,
         );
-        window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
+        update_model_in_place(&self.squares_model, squares);
         let show_outside = self.state.board_coordinates() == BoardCoordinates::Outside;
-        window.set_show_outside_coords(show_outside);
+        if window.get_show_outside_coords() != show_outside {
+            window.set_show_outside_coords(show_outside);
+        }
         if show_outside {
             let (ranks, files) = outside_coordinate_labels(self.state.board_flipped());
             let rank_items: Vec<SharedString> = ranks
@@ -3402,8 +3549,6 @@ impl UiController {
         }
         self.sync_drag_ghost(window);
         self.sync_user_drawings(window);
-        self.sync_engine_arrows(window);
-        self.sync_eval_bar(window);
 
         if let Some(pending) = self.state.pending_promotion() {
             let choices: Vec<PromotionChoice> =
@@ -3423,19 +3568,62 @@ impl UiController {
                     .collect();
             window.set_promotion_choices(ModelRc::from(Rc::new(VecModel::from(choices))));
             window.set_promotion_active(true);
-        } else {
+        } else if window.get_promotion_active() {
             window.set_promotion_active(false);
         }
     }
 
-    fn sync_move_list(&mut self, window: &MainWindow) {
+    fn sync_board(&mut self, window: &MainWindow) {
+        self.sync_board_only(window);
+        self.sync_engine_arrows(window);
+        self.sync_eval_bar(window);
+    }
+
+    fn sync_move_list_only(&mut self, window: &MainWindow) {
         let view = project_move_list(&self.state);
-        let rows = build_move_list_rows(&view);
         let (scroll_y, scroll_h) = view.active_scroll_target();
         let current_node = self.state.current_node_id();
         let root_raw_id = i32::try_from(self.state.tree().root().raw()).unwrap_or(0);
 
-        window.set_move_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        let mut new_main_pair_idx = 0usize;
+        let mut old_main_pair_idx = 0usize;
+        for (i, row) in view.rows.iter().enumerate() {
+            let is_main = matches!(row.kind, MoveRowKind::MainPair { .. });
+            let new_zebra = is_main && new_main_pair_idx % 2 == 1;
+            if is_main {
+                new_main_pair_idx += 1;
+            }
+            let old_row = if self.move_rows_initialized {
+                self.move_list.rows.get(i)
+            } else {
+                None
+            };
+            let old_is_main =
+                old_row.is_some_and(|r| matches!(r.kind, MoveRowKind::MainPair { .. }));
+            let old_zebra = old_is_main && old_main_pair_idx % 2 == 1;
+            if old_is_main {
+                old_main_pair_idx += 1;
+            }
+
+            if old_row == Some(row)
+                && new_zebra == old_zebra
+                && i < self.move_rows_model.row_count()
+            {
+                continue;
+            }
+            let slint_row = build_move_list_row(row, new_zebra);
+            if i < self.move_rows_model.row_count() {
+                self.move_rows_model.set_row_data(i, slint_row);
+            } else {
+                self.move_rows_model.push(slint_row);
+            }
+        }
+        while self.move_rows_model.row_count() > view.rows.len() {
+            self.move_rows_model
+                .remove(self.move_rows_model.row_count() - 1);
+        }
+        self.move_rows_initialized = true;
+
         window.set_move_list_content_height(view.total_height_px);
         window.set_move_status_title(SharedString::from(view.status_title.as_str()));
         window.set_move_status_subtitle(SharedString::from(view.status_subtitle.as_str()));
@@ -3459,6 +3647,10 @@ impl UiController {
         window.invoke_ensure_move_visible(scroll_y, scroll_h);
 
         self.move_list = view;
+    }
+
+    fn sync_move_list(&mut self, window: &MainWindow) {
+        self.sync_move_list_only(window);
         self.sync_eval_graph(window);
     }
 
@@ -3709,11 +3901,20 @@ impl UiController {
             self.clear_banner(window);
         }
 
+        let will_sync_engine = needs_engine && switch_engine.is_none();
         if needs_board {
-            self.sync_board(window);
+            if will_sync_engine {
+                self.sync_board_only(window);
+            } else {
+                self.sync_board(window);
+            }
         }
         if needs_move_list {
-            self.sync_move_list(window);
+            if will_sync_engine {
+                self.sync_move_list_only(window);
+            } else {
+                self.sync_move_list(window);
+            }
         }
         if needs_game_picker {
             self.sync_game_picker(window);
@@ -6541,7 +6742,12 @@ fn main() -> Result<()> {
     let pieces = load_configured_pieces(&roots, &board.pieces, &mut asset_warnings)?;
     let (theme, theme_warnings) = resolve_board_theme(&roots, &board.theme);
     asset_warnings.extend(theme_warnings);
-    let controller = Rc::new(RefCell::new(UiController::new(pieces, config)));
+    let controller = Rc::new(RefCell::new(UiController::with_startup_assets(
+        pieces,
+        config,
+        roots,
+        theme.clone(),
+    )));
 
     let window = MainWindow::new().context("failed to create Slint main window")?;
     let pref_window =
@@ -10262,5 +10468,618 @@ mod tests {
         // Clicking the "Engine Log" banner action reopens the viewer.
         window.invoke_status_banner_action_clicked();
         assert!(controller.borrow().engine_log_visible);
+    }
+
+    #[test]
+    fn downsample_texture_swatch_caps_large_images_and_keeps_small_ones() {
+        let mut large_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(512, 256);
+        for px in large_buf.make_mut_slice() {
+            *px = slint::Rgba8Pixel::new(120, 80, 40, 255);
+        }
+        let large = Image::from_rgba8(large_buf);
+        let swatch = downsample_texture_swatch(&large, BOARD_SWATCH_MAX_PX);
+        assert_eq!(swatch.size().width, BOARD_SWATCH_MAX_PX);
+        assert_eq!(swatch.size().height, BOARD_SWATCH_MAX_PX / 2);
+        let rgba = swatch.to_rgba8().expect("swatch must have RGBA pixels");
+        assert_eq!(rgba.as_slice()[0], slint::Rgba8Pixel::new(120, 80, 40, 255));
+
+        let small_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(32, 32);
+        let small = Image::from_rgba8(small_buf);
+        let unchanged = downsample_texture_swatch(&small, BOARD_SWATCH_MAX_PX);
+        assert_eq!(unchanged.size().width, 32);
+        assert_eq!(unchanged.size().height, 32);
+    }
+
+    #[test]
+    fn headless_multi_game_picker_and_incremental_move_list_stay_consistent() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path = std::env::temp_dir().join(format!(
+            "luft_m93_picker_movelist_{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config_path);
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::in_memory(config_path.clone()),
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let pgn = generate_thousand_game_pgn(50);
+        let games = luft_core::parse_pgn_bytes(pgn.as_bytes()).expect("parse 50 games");
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: PathBuf::from("/tmp/fifty_games.pgn"),
+                games,
+            },
+        );
+
+        // Picker opens with all 50 summaries, then frees them once a game is selected.
+        assert!(window.get_game_picker_open());
+        assert_eq!(window.get_game_picker_items().row_count(), 50);
+        assert_eq!(
+            window
+                .get_game_picker_items()
+                .row_data(49)
+                .expect("last game")
+                .number_label
+                .as_str(),
+            "50"
+        );
+
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectGame(37));
+        assert!(!window.get_game_picker_open());
+        assert_eq!(window.get_game_picker_items().row_count(), 0);
+        assert_eq!(window.get_game_badge_label().as_str(), "Game 38/50");
+
+        // Navigate across main line and into a variation, verifying incremental MoveListRow updates
+        // match a fresh projection on every step.
+        let actions = [
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove,
+            Action::NextMove, // 5... a6 (has sibling variation 5... Nc6)
+            Action::NextVariation,
+            Action::NextMove,
+            Action::ReturnToMainLine,
+            Action::LastMove,
+            Action::FirstMove,
+        ];
+        for action in actions {
+            controller.borrow_mut().dispatch(&window, action);
+            let expected_view = project_move_list(&controller.borrow().state);
+            let model = window.get_move_rows();
+            assert_eq!(model.row_count(), expected_view.rows.len());
+            let mut main_idx = 0usize;
+            for (idx, expected) in expected_view.rows.iter().enumerate() {
+                let actual = model.row_data(idx).expect("row");
+                match &expected.kind {
+                    MoveRowKind::MainPair {
+                        white_active,
+                        black_active,
+                        white_text,
+                        black_text,
+                        ..
+                    } => {
+                        let zebra = main_idx % 2 == 1;
+                        main_idx += 1;
+                        assert!(!actual.is_variation);
+                        assert_eq!(actual.zebra, zebra);
+                        assert_eq!(actual.white_active, *white_active);
+                        assert_eq!(actual.black_active, *black_active);
+                        assert_eq!(actual.white_text.as_str(), white_text.as_str());
+                        assert_eq!(actual.black_text.as_str(), black_text.as_str());
+                    }
+                    MoveRowKind::VariationLine {
+                        indent_level,
+                        tokens,
+                    } => {
+                        assert!(actual.is_variation);
+                        assert_eq!(actual.indent_level, i32::from(*indent_level));
+                        assert_eq!(actual.tokens.row_count(), tokens.len());
+                        for (t_idx, expected_tok) in tokens.iter().enumerate() {
+                            let actual_tok = actual.tokens.row_data(t_idx).expect("token");
+                            assert_eq!(actual_tok.is_active, expected_tok.is_active);
+                            assert_eq!(actual_tok.text.as_str(), expected_tok.text.as_str());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_rss_kib() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                return rest.split_whitespace().next()?.parse().ok();
+            }
+        }
+        None
+    }
+
+    fn generate_thousand_game_pgn(count: usize) -> String {
+        // Realistic ~40-move (80-ply) annotated game with [%eval], [%clk], and a variation.
+        const SAMPLE_MOVES: &str = "\
+1. e4 { [%eval 0.25] [%clk 0:10:00] } 1... c5 { [%eval 0.32] [%clk 0:09:58] } \
+2. Nf3 { [%eval 0.28] [%clk 0:09:55] } 2... d6 { [%eval 0.35] [%clk 0:09:53] } \
+3. d4 { [%eval 0.30] [%clk 0:09:50] } 3... cxd4 { [%eval 0.31] [%clk 0:09:49] } \
+4. Nxd4 { [%eval 0.30] [%clk 0:09:47] } 4... Nf6 { [%eval 0.32] [%clk 0:09:45] } \
+5. Nc3 { [%eval 0.30] [%clk 0:09:42] } 5... a6 { [%eval 0.35] [%clk 0:09:40] } \
+(5... Nc6 6. Bg5 e6 7. Qd2 a6 8. O-O-O) \
+6. Be3 { [%eval 0.28] [%clk 0:09:35] } 6... e5 { [%eval 0.30] [%clk 0:09:33] } \
+7. Nb3 { [%eval 0.25] [%clk 0:09:30] } 7... Be6 { [%eval 0.27] [%clk 0:09:28] } \
+8. f3 { [%eval 0.24] [%clk 0:09:25] } 8... Be7 { [%eval 0.26] [%clk 0:09:22] } \
+9. Qd2 { [%eval 0.22] [%clk 0:09:18] } 9... O-O { [%eval 0.25] [%clk 0:09:15] } \
+10. O-O-O { [%eval 0.20] [%clk 0:09:10] } 10... Nbd7 { [%eval 0.23] [%clk 0:09:05] } \
+11. g4 { [%eval 0.30] [%clk 0:09:00] } 11... b5 { [%eval 0.28] [%clk 0:08:55] } \
+12. g5 { [%eval 0.35] [%clk 0:08:50] } 12... b4 { [%eval 0.32] [%clk 0:08:45] } \
+13. Ne2 { [%eval 0.25] [%clk 0:08:40] } 13... Ne8 { [%eval 0.22] [%clk 0:08:35] } \
+14. f4 { [%eval 0.20] [%clk 0:08:30] } 14... a5 { [%eval 0.18] [%clk 0:08:25] } \
+15. f5 { [%eval 0.22] [%clk 0:08:20] } 15... a4 { [%eval 0.15] [%clk 0:08:15] } \
+16. Nbd4 { [%eval 0.10] [%clk 0:08:10] } 16... exd4 { [%eval 0.12] [%clk 0:08:05] } \
+17. Nxd4 { [%eval 0.08] [%clk 0:08:00] } 17... Bxa2 { [%eval 0.25] [%clk 0:07:55] } \
+18. Nc6 { [%eval 0.40] [%clk 0:07:50] } 18... Qc7 { [%eval 0.45] [%clk 0:07:45] } \
+19. Nxe7+ { [%eval 0.50] [%clk 0:07:40] } 19... Kh8 { [%eval 0.48] [%clk 0:07:35] } \
+20. g6 { [%eval 0.65] [%clk 0:07:30] } 20... Nef6 { [%eval 0.70] [%clk 0:07:25] } \
+21. gxh7 { [%eval 0.75] [%clk 0:07:20] } 21... Rfe8 { [%eval 0.80] [%clk 0:07:15] } \
+22. Nd5 { [%eval 0.85] [%clk 0:07:10] } 22... Bxd5 { [%eval 0.90] [%clk 0:07:05] } \
+23. exd5 { [%eval 0.88] [%clk 0:07:00] } 23... a3 { [%eval 0.95] [%clk 0:06:55] } \
+24. Kb1 { [%eval 1.00] [%clk 0:06:50] } 24... axb2 { [%eval 1.05] [%clk 0:06:45] } \
+25. Kxb2 { [%eval 1.10] [%clk 0:06:40] } 25... Qa5 { [%eval 1.15] [%clk 0:06:35] } \
+26. Bc4 { [%eval 1.20] [%clk 0:06:30] } 26... Qa3+ { [%eval 1.25] [%clk 0:06:25] } \
+27. Kb1 { [%eval 1.30] [%clk 0:06:20] } 27... Qa1# 0-1";
+
+        let mut out = String::with_capacity(count * (SAMPLE_MOVES.len() + 180));
+        for i in 1..=count {
+            if i > 1 {
+                out.push_str("\n\n");
+            }
+            use std::fmt::Write as _;
+            let _ = write!(
+                out,
+                "[Event \"Rated Blitz game #{i}\"]\n\
+                 [Site \"https://lichess.org/game{i:04}\"]\n\
+                 [Date \"2026.12.17\"]\n\
+                 [White \"PlayerW{i}\"]\n\
+                 [Black \"PlayerB{i}\"]\n\
+                 [Result \"0-1\"]\n\
+                 [Opening \"Sicilian Defense: Najdorf Variation\"]\n\n\
+                 {SAMPLE_MOVES}"
+            );
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "performance and stress benchmark; run with cargo test --release --bin luft perf_stress_benchmark -- --ignored --nocapture"]
+    fn perf_stress_benchmark() {
+        use luft_engine::{EngineEvent, EngineIdentity, EngineLine, parse_line};
+        use slint::platform::software_renderer::{
+            MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+        };
+        use std::time::Instant;
+
+        let created_windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        struct BenchPlatform {
+            windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
+        }
+        impl slint::platform::Platform for BenchPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                self.windows.borrow_mut().push(Rc::clone(&win));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(BenchPlatform {
+            windows: Rc::clone(&created_windows),
+        }));
+
+        let mut framebuffer = vec![PremultipliedRgbaColor::default(); 1020 * 700];
+        let render_main = |fb: &mut [PremultipliedRgbaColor]| {
+            if let Some(sw) = created_windows.borrow().first() {
+                sw.draw_if_needed(|renderer| {
+                    renderer.render(fb, 1020);
+                });
+            }
+        };
+
+        println!("=== M9.3 Performance & Stress Benchmark (with Slint render) ===");
+        let rss0 = read_rss_kib().unwrap_or(0);
+        println!("Initial RSS: {:.1} MiB", rss0 as f64 / 1024.0);
+
+        // 1. Startup breakdown
+        let t_start = Instant::now();
+        let config_path =
+            std::env::temp_dir().join(format!("luft_bench_{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&config_path);
+        let t0 = Instant::now();
+        let config = ConfigStore::in_memory(config_path.clone());
+        let roots = AssetRoots::discover(config.path());
+        let d_roots = t0.elapsed();
+
+        let t0 = Instant::now();
+        let mut warnings = Vec::new();
+        let pieces =
+            load_configured_pieces(&roots, DEFAULT_PIECE_SET, &mut warnings).expect("pieces");
+        let d_pieces = t0.elapsed();
+
+        let t0 = Instant::now();
+        let (theme, _) = resolve_board_theme(&roots, &config.config().board.theme);
+        let d_theme = t0.elapsed();
+
+        let t0 = Instant::now();
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            pieces,
+            config,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        let d_ctrl = t0.elapsed();
+
+        let t0 = Instant::now();
+        let window = MainWindow::new().expect("MainWindow");
+        let d_main_win = t0.elapsed();
+
+        let t0 = Instant::now();
+        let pref_window = PreferencesWindow::new().expect("PreferencesWindow");
+        let d_pref_win = t0.elapsed();
+
+        let t0 = Instant::now();
+        let log_window = EngineLogWindow::new().expect("EngineLogWindow");
+        let d_log_win = t0.elapsed();
+
+        let t0 = Instant::now();
+        controller.borrow_mut().sync_all(&window);
+        let (tex, _) = apply_board_theme(&window, &theme, None);
+        controller.borrow_mut().set_active_theme(theme, tex);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
+        wire_engine_log_callbacks(&window, &log_window, Rc::clone(&controller));
+        let d_sync = t0.elapsed();
+
+        let t0 = Instant::now();
+        render_main(&mut framebuffer);
+        let d_first_frame = t0.elapsed();
+        let d_startup_total = t_start.elapsed();
+        let rss_after_startup = read_rss_kib().unwrap_or(0);
+
+        println!(
+            "Startup total: {:?} (roots={:?}, pieces={:?}, theme={:?}, ctrl={:?}, MainWin={:?}, PrefWin={:?}, LogWin={:?}, sync+wire={:?}, first_frame={:?}) | RSS: {:.1} MiB",
+            d_startup_total,
+            d_roots,
+            d_pieces,
+            d_theme,
+            d_ctrl,
+            d_main_win,
+            d_pref_win,
+            d_log_win,
+            d_sync,
+            d_first_frame,
+            rss_after_startup as f64 / 1024.0
+        );
+
+        // 2. 1,000-game PGN stress
+        let pgn_1000 = generate_thousand_game_pgn(1_000);
+        println!(
+            "\n1,000-game PGN size: {:.2} MiB",
+            pgn_1000.len() as f64 / (1024.0 * 1024.0)
+        );
+
+        let rss_before_pgn = read_rss_kib().unwrap_or(0);
+        let t0 = Instant::now();
+        let games = luft_core::parse_pgn_bytes(pgn_1000.as_bytes()).expect("parse 1000 games");
+        let d_parse = t0.elapsed();
+        let rss_after_parse = read_rss_kib().unwrap_or(0);
+        println!(
+            "parse_pgn_bytes(1000 games): {:?} ({} games) | RSS delta: +{:.1} MiB (total {:.1} MiB)",
+            d_parse,
+            games.len(),
+            (rss_after_parse.saturating_sub(rss_before_pgn)) as f64 / 1024.0,
+            rss_after_parse as f64 / 1024.0
+        );
+
+        let t0 = Instant::now();
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: PathBuf::from("/tmp/bench_1000.pgn"),
+                games,
+            },
+        );
+        let d_load_dispatch = t0.elapsed();
+        let t0 = Instant::now();
+        render_main(&mut framebuffer);
+        let d_picker_render = t0.elapsed();
+        let rss_after_picker = read_rss_kib().unwrap_or(0);
+        println!(
+            "1000-game picker open: dispatch={:?}, first_render={:?} | RSS: {:.1} MiB (+{:.1} MiB)",
+            d_load_dispatch,
+            d_picker_render,
+            rss_after_picker as f64 / 1024.0,
+            (rss_after_picker.saturating_sub(rss_after_parse)) as f64 / 1024.0
+        );
+
+        let t0 = Instant::now();
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectGame(500));
+        render_main(&mut framebuffer);
+        let d_select = t0.elapsed();
+        println!("Action::SelectGame(500) + render: {:?}", d_select);
+
+        let t0 = Instant::now();
+        let saved = controller.borrow().state.store().serialize_all();
+        let d_serialize = t0.elapsed();
+        println!(
+            "PgnStore::serialize_all(1000 games): {:?} ({:.2} MiB)",
+            d_serialize,
+            saved.len() as f64 / (1024.0 * 1024.0)
+        );
+        drop(saved);
+        drop(pgn_1000);
+
+        // 3. Long game navigation (build a 100-move = 200-ply game by repeating knight shuffles)
+        let mut long_pgn = String::from("[Event \"Long Game\"]\n\n");
+        long_pgn.push_str("1. Nf3 Nf6 2. Ng1 Ng8 ");
+        for m in (3..=100).step_by(2) {
+            use std::fmt::Write as _;
+            let _ = write!(long_pgn, "{m}. Nf3 Nf6 {}. Ng1 Ng8 ", m + 1);
+        }
+        long_pgn.push('*');
+        let long_tree = luft_core::parse_pgn(&long_pgn).expect("long game");
+        assert!(long_tree.main_line().len() >= 200);
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: PathBuf::from("/tmp/long_200ply.pgn"),
+                games: vec![long_tree],
+            },
+        );
+        render_main(&mut framebuffer);
+
+        let t0 = Instant::now();
+        let mut nav_max = Duration::ZERO;
+        for _ in 0..60 {
+            let tm = Instant::now();
+            controller.borrow_mut().dispatch(&window, Action::NextMove);
+            render_main(&mut framebuffer);
+            nav_max = nav_max.max(tm.elapsed());
+        }
+        let d_nav60 = t0.elapsed();
+        println!(
+            "\nNavigate 60 plies in 200-ply game (with render): total={:?}, avg={:.2} ms/move, max={:.2} ms",
+            d_nav60,
+            d_nav60.as_secs_f64() * 1000.0 / 60.0,
+            nav_max.as_secs_f64() * 1000.0
+        );
+
+        // 4. Sustained Stockfish output on the 200-ply game (tests eval_graph + arrows + analysis + render)
+        let (tx, rx) = std::sync::mpsc::channel::<EngineEvent>();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let profile = EngineProfile {
+            id: "sf-bench".to_owned(),
+            name: "Stockfish Bench".to_owned(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        };
+        let session = EngineSession::with_link(
+            &profile,
+            Box::new(RecordingLink(std::sync::Arc::clone(&sent))),
+            rx,
+        );
+        {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.engine = Some(session);
+            ctrl.state.apply(Action::SetAnalysis(true));
+            tx.send(EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 1,
+                    name: Some("Stockfish 17".to_owned()),
+                    author: None,
+                    kind: EngineKind::AlphaBeta,
+                    options: Vec::new(),
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            })
+            .expect("send ready");
+            ctrl.poll_engine(&window);
+            ctrl.sync_engine(&window);
+        }
+
+        let sf_lines = [
+            parse_line(
+                "info depth 24 seldepth 36 multipv 1 score cp 42 wdl 320 560 120 nodes 45123456 nps 2345678 pv e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 f1e2 e7e5",
+            ),
+            parse_line(
+                "info depth 24 seldepth 34 multipv 2 score cp 35 wdl 290 580 130 nodes 45123456 nps 2345678 pv d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5 f8e7 e2e3 e8g8",
+            ),
+            parse_line(
+                "info depth 24 seldepth 33 multipv 3 score cp 28 wdl 270 590 140 nodes 45123456 nps 2345678 pv g1f3 d7d5 d2d4 g8f6 c2c4 e7e6 g2g3 f8e7 f1g2 e8g8 e1g1 d5c4",
+            ),
+        ];
+
+        let mut sf_poll_times = Vec::new();
+        let mut sf_render_times = Vec::new();
+        for tick in 0..20 {
+            for i in 0..500 {
+                let mut line = sf_lines[i % 3].clone();
+                if let EngineLine::Info(ref mut info) = line {
+                    info.nodes = Some(100_000 + (tick * 500 + i) as u64 * 100);
+                    info.depth = Some(15 + (tick as u32 % 12));
+                    if let Some(luft_core::UciScore::Cp(ref mut cp)) = info.score {
+                        *cp += (tick as i32) - 10;
+                    }
+                }
+                tx.send(EngineEvent::Line(line)).expect("send");
+            }
+            let t0 = Instant::now();
+            controller.borrow_mut().poll_engine(&window);
+            sf_poll_times.push(t0.elapsed());
+            let t1 = Instant::now();
+            render_main(&mut framebuffer);
+            sf_render_times.push(t1.elapsed());
+        }
+        let avg_ms = |v: &[Duration]| {
+            v.iter().map(|d| d.as_secs_f64() * 1000.0).sum::<f64>() / v.len() as f64
+        };
+        let max_ms = |v: &[Duration]| {
+            v.iter()
+                .map(|d| d.as_secs_f64() * 1000.0)
+                .fold(0.0_f64, f64::max)
+        };
+        println!(
+            "Stockfish UI tick on 200-ply game (500 info/tick, 20 ticks): poll avg={:.2} ms (max {:.2} ms), render avg={:.2} ms (max {:.2} ms)",
+            avg_ms(&sf_poll_times),
+            max_ms(&sf_poll_times),
+            avg_ms(&sf_render_times),
+            max_ms(&sf_render_times),
+        );
+
+        // 5. Sustained Lc0 output (30 legal moves x VerboseMoveStats + MultiPV per tick)
+        let (ltx, lrx) = std::sync::mpsc::channel::<EngineEvent>();
+        let lsent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let lprofile = EngineProfile {
+            id: "lc0-bench".to_owned(),
+            name: "Lc0 Bench".to_owned(),
+            path: PathBuf::from("/usr/bin/lc0"),
+            ..EngineProfile::default()
+        };
+        let lsession = EngineSession::with_link(
+            &lprofile,
+            Box::new(RecordingLink(std::sync::Arc::clone(&lsent))),
+            lrx,
+        );
+        {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.analysis.clear();
+            ctrl.engine = Some(lsession);
+            ltx.send(EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 2,
+                    name: Some("Lc0 v0.31.0".to_owned()),
+                    author: None,
+                    kind: EngineKind::Mcts,
+                    options: Vec::new(),
+                    show_hidden: true,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            })
+            .expect("send ready");
+            ctrl.poll_engine(&window);
+            ctrl.sync_engine(&window);
+        }
+        let legal_ucis: Vec<String> = controller
+            .borrow()
+            .state
+            .current_position()
+            .legal_moves()
+            .into_iter()
+            .map(|m| m.to_uci(luft_core::CastlingMode::Standard).to_string())
+            .collect();
+        let mut lc0_poll_times = Vec::new();
+        let mut lc0_render_times = Vec::new();
+        for tick in 0..20_u64 {
+            for burst in 0..10_u64 {
+                let mut total_n = 0_u64;
+                for (mi, uci) in legal_ucis.iter().enumerate() {
+                    let n = (20 - mi.min(19)) as u64 * (tick * 10 + burst + 1) * 15;
+                    total_n += n;
+                    let vline = format!(
+                        "info string {uci:<5} (329 ) N: {n:>7} (+1) (P: 5.00%) (WL:  0.05000) (D:  0.500) (M: 50.0) (Q:  0.05000) (U: 0.01000) (S:  0.06000) (V:  0.0400)"
+                    );
+                    ltx.send(EngineEvent::Line(parse_line(&vline)))
+                        .expect("send");
+                    let iline = format!(
+                        "info depth 12 seldepth 22 multipv {} score cp {} wdl 300 500 200 nodes {total_n} nps 15000 pv {uci}",
+                        mi + 1,
+                        30 - (mi as i32 * 3)
+                    );
+                    ltx.send(EngineEvent::Line(parse_line(&iline)))
+                        .expect("send");
+                }
+                let node_line = format!(
+                    "info string node  (20  ) N: {total_n:>7} (+0) (P: 0.00%) (WL:  0.05000) (D:  0.500) (M: 50.0) (Q:  0.05000) (U: 0.00000) (S:  0.05000) (V:  0.0400)"
+                );
+                ltx.send(EngineEvent::Line(parse_line(&node_line)))
+                    .expect("send");
+            }
+            let t0 = Instant::now();
+            controller.borrow_mut().poll_engine(&window);
+            lc0_poll_times.push(t0.elapsed());
+            let t1 = Instant::now();
+            render_main(&mut framebuffer);
+            lc0_render_times.push(t1.elapsed());
+        }
+        println!(
+            "Lc0 UI tick on 200-ply game ({} legal moves x 10 bursts/tick, 20 ticks): poll avg={:.2} ms (max {:.2} ms), render avg={:.2} ms (max {:.2} ms)",
+            legal_ucis.len(),
+            avg_ms(&lc0_poll_times),
+            max_ms(&lc0_poll_times),
+            avg_ms(&lc0_render_times),
+            max_ms(&lc0_render_times),
+        );
+
+        // 6. AssetCatalog::discover (Preferences -> Board & Pieces)
+        let rss_before_cat = read_rss_kib().unwrap_or(0);
+        let t0 = Instant::now();
+        let _ = controller.borrow_mut().ensure_asset_catalog();
+        let d_catalog = t0.elapsed();
+        let rss_end = read_rss_kib().unwrap_or(0);
+        println!(
+            "\nAssetCatalog::discover (lazy on Preferences open): {:?} | RSS delta: +{:.1} MiB (final {:.1} MiB)",
+            d_catalog,
+            (rss_end.saturating_sub(rss_before_cat)) as f64 / 1024.0,
+            rss_end as f64 / 1024.0
+        );
     }
 }

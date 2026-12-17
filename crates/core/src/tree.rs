@@ -254,20 +254,52 @@ impl GameTree {
         }
 
         let (next_pos, record) = parent_pos.play(mv)?;
+        Ok(self.push_child_node(parent, parent_ply, next_pos, record))
+    }
+
+    /// Play a `Move` already validated as legal at `parent` (e.g. from `San::to_move` during PGN
+    /// parsing), reusing an existing identical child or appending a new node without re-checking
+    /// move legality.
+    pub(crate) fn add_legal_move(&mut self, parent: NodeId, mv: Move) -> Result<NodeId, CoreError> {
+        let (existing, parent_ply) = {
+            let parent_node = self.node_checked(parent)?;
+            let existing = parent_node.children.iter().copied().find(|&child_id| {
+                self.node(child_id)
+                    .and_then(GameNode::incoming)
+                    .is_some_and(|rec| rec.mv == mv)
+            });
+            (existing, parent_node.ply)
+        };
+
+        if let Some(child_id) = existing {
+            return Ok(child_id);
+        }
+
+        let (next_pos, record) = self.node_checked(parent)?.position.play_legal_unchecked(mv);
+        Ok(self.push_child_node(parent, parent_ply, next_pos, record))
+    }
+
+    fn push_child_node(
+        &mut self,
+        parent: NodeId,
+        parent_ply: u32,
+        position: PositionState,
+        record: MoveRecord,
+    ) -> NodeId {
         let new_id = NodeId(self.nodes.len() as u32);
         let new_node = GameNode {
             id: new_id,
             parent: Some(parent),
             ply: parent_ply + 1,
             incoming: Some(record),
-            position: next_pos,
+            position,
             children: Vec::new(),
             annotations: NodeAnnotations::default(),
         };
 
         self.nodes.push(Some(new_node));
         self.live_count += 1;
-        // INVARIANT: `parent` was just validated by `node_checked` above.
+        // INVARIANT: `parent` was validated by the caller before pushing.
         if let Some(parent_node) = self
             .nodes
             .get_mut(parent.0 as usize)
@@ -276,7 +308,7 @@ impl GameTree {
             parent_node.children.push(new_id);
         }
 
-        Ok(new_id)
+        new_id
     }
 
     /// Resolve a UI click/drag `(from, to, promotion)` at `parent` and add/select the move.
@@ -513,6 +545,18 @@ impl GameTree {
             curr = self.node(id).and_then(|n| n.children.first().copied());
         }
         line
+    }
+
+    /// Number of nodes along the game's main line (including `root`), without allocating.
+    #[must_use]
+    pub fn main_line_len(&self) -> usize {
+        let mut count = 0;
+        let mut curr = Some(self.root);
+        while let Some(id) = curr {
+            count += 1;
+            curr = self.node(id).and_then(|n| n.children.first().copied());
+        }
+        count
     }
 
     /// Full UCI move history from `root` to `id` (empty for `root`).
@@ -754,5 +798,29 @@ mod tests {
         assert_eq!(tree.header("Variant"), Some("Chess960"));
         assert_eq!(tree.header("White"), Some("Player B"));
         assert_eq!(tree.headers().len(), 2);
+    }
+
+    #[test]
+    fn main_line_len_matches_main_line_without_allocating() {
+        let mut tree = GameTree::new();
+        let root = tree.root();
+        assert_eq!(tree.main_line_len(), 1);
+        assert_eq!(tree.main_line_len(), tree.main_line().len());
+
+        let e4 = tree.add_san_move(root, "e4").expect("e4");
+        let e5 = tree.add_san_move(e4, "e5").expect("e5");
+        let c5 = tree.add_san_move(e4, "c5").expect("c5 variation");
+        let _nf3 = tree.add_san_move(e5, "Nf3").expect("Nf3");
+        assert_eq!(tree.main_line_len(), 4);
+        assert_eq!(tree.main_line_len(), tree.main_line().len());
+
+        // Deleting `e5` promotes its sibling `c5` to main child (root -> e4 -> c5 = 3).
+        tree.delete_subtree(e5).expect("delete e5");
+        assert_eq!(tree.main_line_len(), 3);
+        assert_eq!(tree.main_line_len(), tree.main_line().len());
+
+        tree.delete_subtree(c5).expect("delete c5");
+        assert_eq!(tree.main_line_len(), 2);
+        assert_eq!(tree.main_line_len(), tree.main_line().len());
     }
 }

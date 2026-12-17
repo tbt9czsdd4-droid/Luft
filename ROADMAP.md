@@ -121,7 +121,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 - [x] **M9.1** Review and refine default keyboard shortcuts with the user (including `Home`, `End`, `Backspace`, and navigation/variation bindings), add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
 - [x] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
-- [ ] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
+- [x] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
 - [ ] **M9.4** Set up release packaging (binary + `assets/`) for Linux, macOS, and Windows, and write user-facing `README.md` with screenshots and setup guide.
 
 **Done when:** Release builds run smoothly on clean machines across Linux, macOS, and Windows.

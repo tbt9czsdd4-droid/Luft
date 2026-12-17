@@ -323,21 +323,68 @@ pub fn find_board_themes(roots: &AssetRoots) -> (Vec<BoardTheme>, Vec<String>) {
     (themes, warnings)
 }
 
+fn is_valid_asset_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains('/') && !id.contains('\\')
+}
+
+/// Probe a single piece set by `id` (checking user root first so user sets override bundled ones)
+/// without scanning every other piece set directory.
+fn find_piece_set_by_id(roots: &AssetRoots, id: &str) -> Option<PieceSet> {
+    if !is_valid_asset_id(id) {
+        return None;
+    }
+    let user = roots.user.as_deref().map(|p| (p, AssetSource::User));
+    let bundled = roots.bundled.as_deref().map(|p| (p, AssetSource::Bundled));
+    for (root, source) in user.into_iter().chain(bundled) {
+        let dir = root.join("pieces").join(id);
+        if dir.is_dir()
+            && PIECE_CODES
+                .iter()
+                .all(|code| dir.join(format!("{code}.svg")).is_file())
+        {
+            return Some(PieceSet {
+                id: id.to_owned(),
+                dir,
+                source,
+            });
+        }
+    }
+    None
+}
+
+/// Probe a single board theme `.toml` by `id` (user root first) without scanning all board files.
+fn find_board_theme_file(roots: &AssetRoots, id: &str) -> Option<(PathBuf, AssetSource)> {
+    if !is_valid_asset_id(id) {
+        return None;
+    }
+    let user = roots.user.as_deref().map(|p| (p, AssetSource::User));
+    let bundled = roots.bundled.as_deref().map(|p| (p, AssetSource::Bundled));
+    for (root, source) in user.into_iter().chain(bundled) {
+        let path = root.join("boards").join(format!("{id}.toml"));
+        if path.is_file() {
+            return Some((path, source));
+        }
+    }
+    None
+}
+
 /// The configured piece set, else [`DEFAULT_PIECE_SET`] with a warning; `None` if neither exists.
 pub fn resolve_piece_set(roots: &AssetRoots, wanted: &str) -> (Option<PieceSet>, Vec<String>) {
-    let sets = find_piece_sets(roots);
-    if let Some(set) = sets.iter().find(|s| s.id == wanted) {
-        return (Some(set.clone()), Vec::new());
+    if let Some(set) = find_piece_set_by_id(roots, wanted) {
+        return (Some(set), Vec::new());
     }
     let warning = format!("piece set `{wanted}` not found; using `{DEFAULT_PIECE_SET}`");
-    let fallback = sets.into_iter().find(|s| s.id == DEFAULT_PIECE_SET);
+    let fallback = if wanted == DEFAULT_PIECE_SET {
+        None
+    } else {
+        find_piece_set_by_id(roots, DEFAULT_PIECE_SET)
+    };
     (fallback, vec![warning])
 }
 
 /// The configured board theme, else [`DEFAULT_BOARD_THEME`], else [`BoardTheme::builtin`];
 /// with warnings for every fallback and for problems in the chosen file.
 pub fn resolve_board_theme(roots: &AssetRoots, wanted: &str) -> (BoardTheme, Vec<String>) {
-    let files = board_theme_files(roots);
     let mut warnings = Vec::new();
     let candidates = if wanted == DEFAULT_BOARD_THEME {
         vec![wanted]
@@ -345,11 +392,11 @@ pub fn resolve_board_theme(roots: &AssetRoots, wanted: &str) -> (BoardTheme, Vec
         vec![wanted, DEFAULT_BOARD_THEME]
     };
     for id in candidates {
-        let Some((path, source)) = files.get(id) else {
+        let Some((path, source)) = find_board_theme_file(roots, id) else {
             warnings.push(format!("board theme `{id}` not found"));
             continue;
         };
-        match load_board_theme_file(path, *source) {
+        match load_board_theme_file(&path, source) {
             Ok((theme, w)) => {
                 warnings.extend(w);
                 if theme.id != wanted {
