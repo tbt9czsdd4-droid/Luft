@@ -71,6 +71,11 @@ export struct EvalGraph {
     white-area-commands: string,
     black-area-commands: string,
     line-commands: string,
+    midline-y: float,
+    guide-75-visible: bool,
+    guide-75-y: float,
+    guide-25-visible: bool,
+    guide-25-y: float,
     cursor-x: float,
     cursor-has-y: bool,
     cursor-y: float,
@@ -2241,7 +2246,7 @@ export component MainWindow inherits Window {
 
                 // Clickable move-number vs evaluation (`E`) graph across the main line.
                 if root.eval-graph.visible : eval-graph-panel := Rectangle {
-                    height: 92px;
+                    height: 100px;
                     background: #1b2028;
 
                     Rectangle {
@@ -2284,7 +2289,7 @@ export component MainWindow inherits Window {
 
                         // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
                         eval-plot := Rectangle {
-                            height: 52px;
+                            height: 60px;
                             border-radius: 4px;
                             background: #232833;
                             border-width: 1px;
@@ -2295,27 +2300,27 @@ export component MainWindow inherits Window {
                             property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
                             property <bool> dragging: false;
 
-                            // Subtle 75% and 25% expected-score guide lines.
-                            Rectangle {
+                            // Subtle 75% and 25% expected-score guide lines (when inside the dynamic Y scale).
+                            if root.eval-graph.guide-75-visible : Rectangle {
                                 x: 0px;
-                                y: parent.height * 0.275;
+                                y: Math.round(parent.height * root.eval-graph.guide-75-y / 1px) * 1px;
                                 width: parent.width;
                                 height: 1px;
                                 background: #2d3442;
                             }
 
-                            Rectangle {
+                            if root.eval-graph.guide-25-visible : Rectangle {
                                 x: 0px;
-                                y: parent.height * 0.725;
+                                y: Math.round(parent.height * root.eval-graph.guide-25-y / 1px) * 1px;
                                 width: parent.width;
                                 height: 1px;
                                 background: #2d3442;
                             }
 
-                            // 50% (equal) midline.
+                            // 50% (equal) midline positioned by the dynamic Y scale.
                             Rectangle {
                                 x: 0px;
-                                y: Math.round(parent.height / 2px) * 1px;
+                                y: Math.round(parent.height * root.eval-graph.midline-y / 1px) * 1px;
                                 width: parent.width;
                                 height: 1px;
                                 background: #4b5563aa;

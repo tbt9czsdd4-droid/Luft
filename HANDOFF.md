@@ -1,30 +1,26 @@
-# Handoff: 2026-12-17, after M7.4 (M7 complete — review pending)
+# Handoff: 2026-12-17, after M7 review (ready for M8.1)
 
 ## State
-- Milestone: **M7 Game analysis and auto-annotation** (4/4 done — **M7.1**, **M7.2**, **M7.3**, and **M7.4** complete).
-- Last commit: `M7.4: Add clickable main-line evaluation graph under the move list`.
-- Build and tests: green (`./scripts/check.sh`, 231 offline tests passing, 2 `#[ignore]` live tests; `dev-mcp` check green).
+- Milestone: **M7 Game analysis and auto-annotation** complete and user-verified (4/4 done: **M7.1–M7.4** + M7.4 dynamic eval-graph polish).
+- Next milestone: **M8 Link import** (0/3 done; starting with **M8.1**).
+- Build and tests: green (`./scripts/check.sh`, 232 offline tests passing, 2 `#[ignore]` live tests; `dev-mcp` check green).
 
-## User Blockers (STOP and remind user before starting M8.1)
-- **M7 milestone gate review is still pending** — do NOT skip straight into coding M8.1; remind the user at session start to review and visually/functionally verify M7 first (or confirm they want to proceed to M8.1):
-  1. **Eval graph (`cargo run -p luft`, open `tests/fixtures/lichess_game.pgn`):** verify curve (`E` rising to `#2`, `#1`, terminal `7. Nd5#`), `?!`/`?`/`??` markers, hover readout, click/drag scrubbing, and variation branch-point cursor returning to main line on click.
-  2. **Whole-game analysis (`Ctrl+Shift+A` on a ~40-move game at `1s`/move + one manual comment/drawing):** verify dialog (Depth hidden for Lc0), live progress/tally/Follow/Cancel bar, live eval graph updates, annotated PGN output, and `Engine -> Remove Auto-Annotations` keeping manual annotations intact.
+## User Blockers
+- None. M7 milestone gate review (eval graph and whole-game analysis) is approved.
 
-## Done in M7.4
-- **Headless evaluation graph (`crates/app/src/eval_graph.rs`, re-exported from `crates/app/src/lib.rs`):**
-  - `project_eval_graph` plots White's `E` across `GameTree::main_line()` from `AnalysisCache` (preserving WDL/Q), PGN `[%eval]`, and terminal mate/draw fallback once an engine/PGN eval exists.
-  - Generates midline-split White/Black SVG fill polygons with exact `E = 0.5` crossings, curve stroke, error-NAG (`?!`/`?`/`??`) + isolated-point markers, collision-free move-number ticks, active/variation-ancestor cursor, hover readout, and click hit-testing.
-  - Added 5 unit tests in `eval_graph`.
-- **Slint UI & controller (`crates/app/ui/main.slint`, `crates/app/src/main.rs`):**
-  - Added auto-hiding `eval-graph-panel` under the move list with left-click/drag-scrub navigation via `Action::SelectNode`, O(1) hover updates, and live syncing on tree/engine/batch/strip events.
-  - Added headless Slint UI test (`headless_eval_graph_updates_live_hovers_and_clicks_to_navigate`) and batch-streaming graph assertions.
+## Done since M7.4
+- **Dynamic evaluation-graph Y-scale & headroom (`crates/app/src/eval_graph.rs`, `crates/app/ui/main.slint`, `crates/app/src/main.rs`):**
+  - Added `YScale::from_scores` auto-fitting the game's `[min_e, max_e]` (always including `50%`, minimum `0.28` span, and `14%` opposite-side cushion for one-sided games so the `50%` midline sits cleanly inside the plot).
+  - Increased vertical viewbox padding to `15%` (`PLOT_PAD_Y = 30.0`) and plot height to `60px` (`eval-graph-panel` `100px`) so `100%`/`0%` lines and the `7px` cursor dot never touch or clip the borders.
+  - Wired dynamic `midline_y`, `guide_75_y`, and `guide_25_y` into Slint and added unit tests covering one-sided and close-game scaling.
 
 ## Next
-1. Remind the user that the **M7 milestone gate review** is still pending (see User Blockers above) and confirm whether to review M7 now or proceed.
-2. Once approved, start **M8.1** (URL parser and classifier for lichess games/studies and chess.com live/daily/analysis URLs).
+- Start **M8.1** in `ROADMAP.md`: implement URL parser and classifier for lichess games (trimming 12-char player IDs to 8 chars), lichess studies, and chess.com live, daily, and analysis URLs, with unit tests.
+- Keep `M8.1` focused purely on offline URL parsing/classification (HTTP fetching is `M8.2`, Smart Paste / File menu wiring is `M8.3`).
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
+- Remember M8.2 later needs a `User-Agent` header with app + contact info for Chess.com PubAPI; confirm any contact string with the user when reaching M8.2 if needed.
 
 ## How to run
 - `./scripts/check.sh`

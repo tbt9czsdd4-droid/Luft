@@ -1011,14 +1011,24 @@ impl UiController {
             white_area_commands: SharedString::from(self.eval_graph.white_area_commands.as_str()),
             black_area_commands: SharedString::from(self.eval_graph.black_area_commands.as_str()),
             line_commands: SharedString::from(self.eval_graph.line_commands.as_str()),
+            midline_y: self.eval_graph.midline_y,
+            guide_75_visible: self.eval_graph.guide_75_y.is_some(),
+            guide_75_y: self.eval_graph.guide_75_y.unwrap_or(0.25),
+            guide_25_visible: self.eval_graph.guide_25_y.is_some(),
+            guide_25_y: self.eval_graph.guide_25_y.unwrap_or(0.75),
             cursor_x: self.eval_graph.cursor_x,
             cursor_has_y: self.eval_graph.cursor_y.is_some(),
-            cursor_y: self.eval_graph.cursor_y.unwrap_or(0.5),
+            cursor_y: self
+                .eval_graph
+                .cursor_y
+                .unwrap_or(self.eval_graph.midline_y),
             cursor_on_main_line: self.eval_graph.cursor_on_main_line,
             hover_active: hover_point.is_some(),
             hover_x: hover_point.map_or(0.0, |p| p.x),
             hover_has_y: hover_point.and_then(|p| p.y).is_some(),
-            hover_y: hover_point.and_then(|p| p.y).unwrap_or(0.5),
+            hover_y: hover_point
+                .and_then(|p| p.y)
+                .unwrap_or(self.eval_graph.midline_y),
             header_left: SharedString::from(readout.left),
             header_right: SharedString::from(readout.right),
         });

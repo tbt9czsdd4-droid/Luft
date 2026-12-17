@@ -22,9 +22,14 @@ use crate::arrows::{compact_score, winrate};
 pub const EVAL_GRAPH_VIEWBOX_WIDTH: f32 = 1000.0;
 /// Height of the evaluation graph SVG path viewbox.
 pub const EVAL_GRAPH_VIEWBOX_HEIGHT: f32 = 200.0;
-/// Vertical padding inside the viewbox so strokes at `E = 1.0` or `0.0` are never clipped.
-const PLOT_PAD_Y: f32 = 10.0;
-const MIDLINE_Y: f32 = EVAL_GRAPH_VIEWBOX_HEIGHT / 2.0;
+/// Vertical padding inside the viewbox (15%) so extreme scores (`E = 1.0` / `0.0`) and
+/// cursor/NAG markers have clean headroom from the plot borders.
+const PLOT_PAD_Y: f32 = 30.0;
+/// Minimum expected-score vertical span so near-equal games stay readable without over-zooming.
+const MIN_E_SPAN: f64 = 0.28;
+/// Opposite-side cushion fraction around `E = 0.5` for strictly one-sided games so the 50%
+/// midline sits comfortably inside the plot instead of hugging the edge.
+const ONE_SIDED_CUSHION_RATIO: f64 = 0.14;
 /// Minimum normalized horizontal separation between consecutive X-axis tick labels.
 const MIN_TICK_X_GAP: f32 = 0.14;
 
@@ -110,7 +115,7 @@ pub struct EvalGraphReadout {
 }
 
 /// Complete projected evaluation graph for the game's main line.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvalGraphView {
     /// `true` when the main line has at least one move and at least one engine or PGN evaluation.
     pub visible: bool,
@@ -122,6 +127,12 @@ pub struct EvalGraphView {
     pub black_area_commands: String,
     /// SVG path commands for the main evaluation curve stroke.
     pub line_commands: String,
+    /// Normalized Y (`0.0..=1.0`) of the `E = 0.5` equal midline under the dynamic vertical scale.
+    pub midline_y: f32,
+    /// Normalized Y (`0.0..=1.0`) of the `E = 0.75` guide line when inside the plotted scale.
+    pub guide_75_y: Option<f32>,
+    /// Normalized Y (`0.0..=1.0`) of the `E = 0.25` guide line when inside the plotted scale.
+    pub guide_25_y: Option<f32>,
     /// Highlight dots for error NAGs and isolated single-point evaluations.
     pub markers: Vec<EvalGraphMarker>,
     /// X-axis move-number tick labels.
@@ -134,6 +145,27 @@ pub struct EvalGraphView {
     pub cursor_on_main_line: bool,
     /// Index into `points` for the active node (or nearest main-line ancestor in a variation).
     pub active_index: usize,
+}
+
+impl Default for EvalGraphView {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            points: Vec::new(),
+            white_area_commands: String::new(),
+            black_area_commands: String::new(),
+            line_commands: String::new(),
+            midline_y: 0.5,
+            guide_75_y: None,
+            guide_25_y: None,
+            markers: Vec::new(),
+            ticks: Vec::new(),
+            cursor_x: 0.0,
+            cursor_y: None,
+            cursor_on_main_line: false,
+            active_index: 0,
+        }
+    }
 }
 
 impl EvalGraphView {
@@ -246,14 +278,28 @@ pub fn project_eval_graph(
         return EvalGraphView::default();
     }
 
+    let resolved_scores: Vec<Option<f64>> = raw_entries
+        .iter()
+        .map(|(_, real_eval, terminal_eval)| {
+            real_eval
+                .or(*terminal_eval)
+                .and_then(|e| e.expected_score())
+                .map(|e| e.clamp(0.0, 1.0))
+        })
+        .collect();
+    let y_scale = YScale::from_scores(resolved_scores.iter().copied().flatten());
+    let midline_vb = y_scale.y_vb(0.5);
+    let midline_y = y_scale.y_norm(0.5);
+    let guide_75_y = y_scale.guide_y_norm(0.75);
+    let guide_25_y = y_scale.guide_y_norm(0.25);
+
     let mut points = Vec::with_capacity(raw_entries.len());
-    for (idx, (node_id, real_eval, terminal_eval)) in raw_entries.into_iter().enumerate() {
+    for (idx, ((node_id, real_eval, terminal_eval), expected_score)) in
+        raw_entries.into_iter().zip(resolved_scores).enumerate()
+    {
         let x = idx as f32 / last_idx as f32;
         let eval = real_eval.or(terminal_eval);
-        let expected_score = eval
-            .and_then(|e| e.expected_score())
-            .map(|e| e.clamp(0.0, 1.0));
-        let y = expected_score.map(|e| y_for_e(e) / EVAL_GRAPH_VIEWBOX_HEIGHT);
+        let y = expected_score.map(|e| y_scale.y_norm(e));
         let move_label = format_main_line_move_label(tree, node_id);
         let eval_label = eval.map(format_graph_eval).unwrap_or_default();
         let error_kind = if idx == 0 {
@@ -276,7 +322,7 @@ pub fn project_eval_graph(
     }
 
     let (white_area_commands, black_area_commands, line_commands, isolated_indices) =
-        build_curve_paths(&points);
+        build_curve_paths(&points, midline_vb);
 
     let mut markers = Vec::new();
     for (idx, point) in points.iter().enumerate() {
@@ -320,6 +366,9 @@ pub fn project_eval_graph(
         white_area_commands,
         black_area_commands,
         line_commands,
+        midline_y,
+        guide_75_y,
+        guide_25_y,
         markers,
         ticks,
         cursor_x,
@@ -329,12 +378,78 @@ pub fn project_eval_graph(
     }
 }
 
-/// Viewbox Y coordinate for White's expected score `E` in `[0, 1]` (`1.0` at top, `0.0` at bottom).
-fn y_for_e(e: f64) -> f32 {
-    #[allow(clippy::cast_possible_truncation)]
-    let e = e.clamp(0.0, 1.0) as f32;
-    let usable = EVAL_GRAPH_VIEWBOX_HEIGHT - 2.0 * PLOT_PAD_Y;
-    PLOT_PAD_Y + (1.0 - e) * usable
+/// Dynamic vertical scale for expected score `E` in `[0, 1]`.
+///
+/// Auto-fits `[min_e, max_e]` around the game's evaluations (always including `E = 0.5` with a
+/// minimum span and a small opposite-side cushion for strictly one-sided games) and leaves
+/// [`PLOT_PAD_Y`] headroom at top and bottom so `100%`/`0%` lines and cursor dots never clip.
+#[derive(Debug, Clone, Copy)]
+struct YScale {
+    min_e: f64,
+    max_e: f64,
+}
+
+impl YScale {
+    fn from_scores(scores: impl IntoIterator<Item = f64>) -> Self {
+        let mut min_e = 0.5_f64;
+        let mut max_e = 0.5_f64;
+        for e in scores {
+            let e = e.clamp(0.0, 1.0);
+            min_e = min_e.min(e);
+            max_e = max_e.max(e);
+        }
+
+        let mut lo = min_e.min(0.5);
+        let mut hi = max_e.max(0.5);
+        let mut span = hi - lo;
+        if span < MIN_E_SPAN {
+            let extra = (MIN_E_SPAN - span) / 2.0;
+            lo -= extra;
+            hi += extra;
+            span = hi - lo;
+        }
+        if lo >= 0.5 - 1e-6 {
+            lo = 0.5 - ONE_SIDED_CUSHION_RATIO * span;
+        }
+        if hi <= 0.5 + 1e-6 {
+            hi = 0.5 + ONE_SIDED_CUSHION_RATIO * span;
+        }
+        lo = lo.clamp(0.0, 1.0);
+        hi = hi.clamp(0.0, 1.0);
+        if hi - lo < 1e-6 {
+            return Self {
+                min_e: 0.0,
+                max_e: 1.0,
+            };
+        }
+        Self {
+            min_e: lo,
+            max_e: hi,
+        }
+    }
+
+    /// Viewbox Y coordinate for White's expected score `E` (`max_e` at top pad, `min_e` at bottom pad).
+    fn y_vb(self, e: f64) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let t = ((e - self.min_e) / (self.max_e - self.min_e)).clamp(0.0, 1.0) as f32;
+        let usable = EVAL_GRAPH_VIEWBOX_HEIGHT - 2.0 * PLOT_PAD_Y;
+        PLOT_PAD_Y + (1.0 - t) * usable
+    }
+
+    /// Normalized Y coordinate in `0.0..=1.0`.
+    fn y_norm(self, e: f64) -> f32 {
+        self.y_vb(e) / EVAL_GRAPH_VIEWBOX_HEIGHT
+    }
+
+    /// Normalized Y coordinate for an optional reference guide (`0.75` or `0.25`) if it falls
+    /// cleanly inside the visible scale.
+    fn guide_y_norm(self, e: f64) -> Option<f32> {
+        if e <= self.min_e + 1e-4 || e >= self.max_e - 1e-4 {
+            return None;
+        }
+        let y = self.y_norm(e);
+        (y > 0.04 && y < 0.96).then_some(y)
+    }
 }
 
 /// Compact White-POV readout for the graph header: `"+1.4 (68%)"`, `"#3 (100%)"`, or `"55%"`.
@@ -375,7 +490,10 @@ struct VbPoint {
 
 /// Build SVG path strings for White advantage fill, Black advantage fill, curve stroke,
 /// and return the indices of isolated evaluated points (runs of length 1).
-fn build_curve_paths(points: &[EvalGraphPoint]) -> (String, String, String, Vec<usize>) {
+fn build_curve_paths(
+    points: &[EvalGraphPoint],
+    midline_y: f32,
+) -> (String, String, String, Vec<usize>) {
     let mut white_area = String::new();
     let mut black_area = String::new();
     let mut line = String::new();
@@ -395,6 +513,7 @@ fn build_curve_paths(points: &[EvalGraphPoint]) -> (String, String, String, Vec<
         } else if !run.is_empty() {
             flush_run(
                 &run,
+                midline_y,
                 &mut white_area,
                 &mut black_area,
                 &mut line,
@@ -406,6 +525,7 @@ fn build_curve_paths(points: &[EvalGraphPoint]) -> (String, String, String, Vec<
     if !run.is_empty() {
         flush_run(
             &run,
+            midline_y,
             &mut white_area,
             &mut black_area,
             &mut line,
@@ -418,6 +538,7 @@ fn build_curve_paths(points: &[EvalGraphPoint]) -> (String, String, String, Vec<
 
 fn flush_run(
     run: &[(usize, VbPoint)],
+    midline_y: f32,
     white_area: &mut String,
     black_area: &mut String,
     line: &mut String,
@@ -442,41 +563,41 @@ fn flush_run(
     let mut expanded: Vec<VbPoint> = Vec::with_capacity(run.len() * 2);
     for (_, pt) in run {
         if let Some(&prev) = expanded.last() {
-            let crosses = (prev.y < MIDLINE_Y && pt.y > MIDLINE_Y)
-                || (prev.y > MIDLINE_Y && pt.y < MIDLINE_Y);
+            let crosses = (prev.y < midline_y && pt.y > midline_y)
+                || (prev.y > midline_y && pt.y < midline_y);
             if crosses {
-                let t = (MIDLINE_Y - prev.y) / (pt.y - prev.y);
+                let t = (midline_y - prev.y) / (pt.y - prev.y);
                 let xm = prev.x + t * (pt.x - prev.x);
                 expanded.push(VbPoint {
                     x: xm,
-                    y: MIDLINE_Y,
+                    y: midline_y,
                 });
             }
         }
         expanded.push(*pt);
     }
 
-    // 3. Emit one closed polygon per maximal White excursion (y <= MIDLINE_Y, some y < MIDLINE_Y).
-    emit_side_polygons(&expanded, true, white_area);
-    // 4. Emit one closed polygon per maximal Black excursion (y >= MIDLINE_Y, some y > MIDLINE_Y).
-    emit_side_polygons(&expanded, false, black_area);
+    // 3. Emit one closed polygon per maximal White excursion (y <= midline_y, some y < midline_y).
+    emit_side_polygons(&expanded, midline_y, true, white_area);
+    // 4. Emit one closed polygon per maximal Black excursion (y >= midline_y, some y > midline_y).
+    emit_side_polygons(&expanded, midline_y, false, black_area);
 }
 
-fn emit_side_polygons(expanded: &[VbPoint], white_side: bool, out: &mut String) {
+fn emit_side_polygons(expanded: &[VbPoint], midline_y: f32, white_side: bool, out: &mut String) {
     let mut i = 0;
     while i < expanded.len() {
         let on_side = |p: VbPoint| {
             if white_side {
-                p.y <= MIDLINE_Y
+                p.y <= midline_y
             } else {
-                p.y >= MIDLINE_Y
+                p.y >= midline_y
             }
         };
         let strict_side = |p: VbPoint| {
             if white_side {
-                p.y < MIDLINE_Y - 0.05
+                p.y < midline_y - 0.05
             } else {
-                p.y > MIDLINE_Y + 0.05
+                p.y > midline_y + 0.05
             }
         };
 
@@ -497,11 +618,11 @@ fn emit_side_polygons(expanded: &[VbPoint], white_side: bool, out: &mut String) 
             let first = slice[0];
             let last = slice[slice.len() - 1];
             let prefix = if out.is_empty() { "M" } else { " M" };
-            let _ = write!(out, "{prefix} {:.1} {:.1}", first.x, MIDLINE_Y);
+            let _ = write!(out, "{prefix} {:.1} {:.1}", first.x, midline_y);
             for pt in slice {
                 let _ = write!(out, " L {:.1} {:.1}", pt.x, pt.y);
             }
-            let _ = write!(out, " L {:.1} {:.1} Z", last.x, MIDLINE_Y);
+            let _ = write!(out, " L {:.1} {:.1} Z", last.x, midline_y);
         }
     }
 }
@@ -755,17 +876,82 @@ mod tests {
         assert!(view.visible);
         assert!(!view.white_area_commands.is_empty());
         assert!(!view.black_area_commands.is_empty());
-        // Midline crossing between root (x=0, +200) and e4 (x=333.3, -200) sits symmetrically at ~166.7.
+        // Midline crossing between root (x=0, +200) and e4 (x=333.3, -200) sits symmetrically at
+        // x ~166.7 on the dynamically positioned midline.
+        let midline_vb = view.midline_y * EVAL_GRAPH_VIEWBOX_HEIGHT;
+        let crossing = format!("166.7 {midline_vb:.1}");
         assert!(
-            view.white_area_commands.contains("166.7 100.0"),
-            "white polygon should meet midline at 166.7: {}",
+            view.white_area_commands.contains(&crossing),
+            "white polygon should meet midline at {crossing}: {}",
             view.white_area_commands
         );
         assert!(
-            view.black_area_commands.contains("166.7 100.0"),
-            "black polygon should start at midline 166.7: {}",
+            view.black_area_commands.contains(&crossing),
+            "black polygon should start at midline {crossing}: {}",
             view.black_area_commands
         );
+    }
+
+    #[test]
+    fn dynamic_scale_shifts_midline_for_one_sided_games_and_preserves_top_bottom_headroom() {
+        // Strictly White-dominant game (`+0.20` -> `#1`, E in ~[0.52, 1.0]):
+        // midline shifts below center, 100% stays cleanly padded at `PLOT_PAD_Y` (y = 0.15).
+        let mut tree = GameTree::new();
+        let root = tree.root();
+        let e4 = tree.add_san_move(root, "e4").expect("e4");
+        let e5 = tree.add_san_move(e4, "e5").expect("e5");
+        let qh5 = tree.add_san_move(e5, "Qh5").expect("Qh5");
+
+        tree.annotations_mut(e4)
+            .expect("ann")
+            .set_eval(Some("0.20".to_owned()));
+        tree.annotations_mut(e5)
+            .expect("ann")
+            .set_eval(Some("1.50".to_owned()));
+        tree.annotations_mut(qh5)
+            .expect("ann")
+            .set_eval(Some("#1".to_owned()));
+
+        let cache = AnalysisCache::new();
+        let white_view = project_eval_graph(&tree, qh5, &cache);
+        assert!(white_view.visible);
+        assert!(
+            white_view.midline_y > 0.70 && white_view.midline_y < 0.84,
+            "midline should shift down with a small bottom cushion, got {}",
+            white_view.midline_y
+        );
+        let top_y = white_view.points[3].y.expect("mate y");
+        assert!(
+            (top_y - PLOT_PAD_Y / EVAL_GRAPH_VIEWBOX_HEIGHT).abs() < 1e-4,
+            "100% point should sit at top headroom pad (0.15), got {top_y}"
+        );
+        assert!(white_view.guide_75_y.is_some());
+        assert!(white_view.guide_25_y.is_none());
+
+        // Close positional game (`-0.80` to `+0.90`, E in ~[0.43, 0.58]):
+        // zooms in symmetrically around 0.5 with at least `MIN_E_SPAN` so swings remain legible.
+        let mut close = GameTree::new();
+        let r = close.root();
+        let m1 = close.add_san_move(r, "d4").expect("d4");
+        let m2 = close.add_san_move(m1, "d5").expect("d5");
+        close
+            .annotations_mut(m1)
+            .expect("ann")
+            .set_eval(Some("-0.80".to_owned()));
+        close
+            .annotations_mut(m2)
+            .expect("ann")
+            .set_eval(Some("0.90".to_owned()));
+        let close_view = project_eval_graph(&close, m2, &cache);
+        let y_low = close_view.points[1].y.expect("m1 y");
+        let y_high = close_view.points[2].y.expect("m2 y");
+        assert!(
+            y_low - y_high > 0.30,
+            "close game should dynamically zoom in so swings fill the plot (delta = {})",
+            y_low - y_high
+        );
+        assert!(close_view.guide_75_y.is_none());
+        assert!(close_view.guide_25_y.is_none());
     }
 
     #[test]
