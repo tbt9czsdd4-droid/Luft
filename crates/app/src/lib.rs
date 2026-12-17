@@ -15,6 +15,7 @@ pub mod eval_bar;
 pub mod eval_graph;
 pub mod file_io;
 pub mod keymap;
+pub mod link_import;
 pub mod menu;
 pub mod movelist;
 pub mod paste;
@@ -72,6 +73,7 @@ pub use file_io::{
     write_pgn_file,
 };
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
+pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
 pub use menu::{
     MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState, project_menu_state,
     project_move_context_menu,

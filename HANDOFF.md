@@ -1,26 +1,28 @@
-# Handoff: 2026-12-17, after M7 review (ready for M8.1)
+# Handoff: 2026-12-17, after M8.1 (ready for M8.2)
 
 ## State
-- Milestone: **M7 Game analysis and auto-annotation** complete and user-verified (4/4 done: **M7.1–M7.4** + M7.4 dynamic eval-graph polish).
-- Next milestone: **M8 Link import** (0/3 done; starting with **M8.1**).
-- Build and tests: green (`./scripts/check.sh`, 232 offline tests passing, 2 `#[ignore]` live tests; `dev-mcp` check green).
+- Milestone: **M8 Link import** (1/3 done: **M8.1** complete; next is **M8.2**).
+- Build and tests: green (`./scripts/check.sh`, 237 offline tests passing, 2 `#[ignore]` live tests).
 
 ## User Blockers
-- None. M7 milestone gate review (eval graph and whole-game analysis) is approved.
+- Confirm a `User-Agent` contact string for Chess.com PubAPI requests before finalizing **M8.2** (Chess.com requires `User-Agent` with app name and contact info, e.g. GitHub repo URL or email).
 
-## Done since M7.4
-- **Dynamic evaluation-graph Y-scale & headroom (`crates/app/src/eval_graph.rs`, `crates/app/ui/main.slint`, `crates/app/src/main.rs`):**
-  - Added `YScale::from_scores` auto-fitting the game's `[min_e, max_e]` (always including `50%`, minimum `0.28` span, and `14%` opposite-side cushion for one-sided games so the `50%` midline sits cleanly inside the plot).
-  - Increased vertical viewbox padding to `15%` (`PLOT_PAD_Y = 30.0`) and plot height to `60px` (`eval-graph-panel` `100px`) so `100%`/`0%` lines and the `7px` cursor dot never touch or clip the borders.
-  - Wired dynamic `midline_y`, `guide_75_y`, and `guide_25_y` into Slint and added unit tests covering one-sided and close-game scaling.
+## Done in M8.1
+- Added offline URL parser and classifier in `crates/app/src/link_import.rs` (exported from `crates/app/src/lib.rs`) with `ChessLink`, `ChessComGameKind`, `LinkParseError`, and `parse_chess_url`:
+  - **Lichess games:** `/{id}` (plus `/white`, `/black`), `/game/export/{id}[.pgn]`, `/embed/[game/]{id}`, scheme-less links, angle-bracket wrappers, and subdomains; trims 12-char player IDs to canonical 8-char IDs while preserving base62 case and rejecting reserved 8/12-char Lichess pages (`training`, `analysis`, `practice`, etc.).
+  - **Lichess studies:** `/study/{studyId}[/{chapterId}][.pgn]`, `/study/embed/{studyId}[/{chapterId}]`, and `/api/study/{studyId}[/{chapterId}][.pgn]`.
+  - **Chess.com games:** `/game/{live|daily}/{id}`, `/analysis/game/{live|daily}/{id}` (with optional `/review` or `/analysis` and query/fragment params), optional locale prefixes (`/es/`, `/pt-BR/`, etc.), legacy `/live/game/{id}`, `/daily/game/{id}`, `/live#g={id}` / `#a={id}`, `/callback/{live|daily}/game/{id}`, `/echess/game?id={id}`, and `/livechess/game?id={id}`.
+  - Added 5 offline unit test suites covering all supported variants, 12->8 ID trimming, display/canonical formatting, and specific errors suggesting PGN paste for unsupported/invalid URLs.
 
 ## Next
-- Start **M8.1** in `ROADMAP.md`: implement URL parser and classifier for lichess games (trimming 12-char player IDs to 8 chars), lichess studies, and chess.com live, daily, and analysis URLs, with unit tests.
-- Keep `M8.1` focused purely on offline URL parsing/classification (HTTP fetching is `M8.2`, Smart Paste / File menu wiring is `M8.3`).
+- Start **M8.2** in `ROADMAP.md`: add `ureq` (with `rustls` + JSON parsing, log crates in `AGENTS.md`) and implement the blocking HTTP fetcher on a worker thread with timeouts and custom `User-Agent`:
+  - Lichess game export (`GET https://lichess.org/game/export/{id}?clocks=true&evals=true`) and study PGN export (`GET https://lichess.org/api/study/{studyId}.pgn`, or chapter when specified — check preference if relevant).
+  - Chess.com: verify whether PubAPI now offers a single-game endpoint; otherwise resolve players & month via `/callback/{live|daily}/game/{id}`, fetch PubAPI monthly archive `https://api.chess.com/pub/player/{user}/games/{YYYY}/{MM}`, and match numeric game ID against both archive `url` and PGN `Link` tag.
+  - Add offline fixture tests for JSON parsing/matching and `#[ignore]` live smoke tests.
+- Keep Smart Paste and File menu UI wiring for **M8.3**.
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
-- Remember M8.2 later needs a `User-Agent` header with app + contact info for Chess.com PubAPI; confirm any contact string with the user when reaching M8.2 if needed.
 
 ## How to run
 - `./scripts/check.sh`
