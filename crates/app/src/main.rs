@@ -12,15 +12,16 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
-    BoardPointerController, BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET, DrainReport,
-    Effect, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent,
-    FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers,
-    MoveListView, MoveRowKind, PIECE_CODES, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
-    arrow_layer, eval_bar_view, format_loss, format_node_limit_input, format_progress,
-    format_visit_share_percent, hover_is_valid, hovered_preview, parse_node_limit,
-    piece_asset_code, project_analysis_rows, project_menu_state, project_move_list,
-    project_promotion_choices, project_shortcuts_overview, project_squares,
-    promotion_role_from_index, resolve_board_theme, resolve_piece_set,
+    AssetSource, BoardCoordinates, BoardPointerController, BoardPreview, BoardTheme, ConfigStore,
+    DEFAULT_PIECE_SET, DrainReport, Effect, EngineProfile, EngineSession, EvalBarPlacement,
+    EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover,
+    MenuCommand, Modifiers, MoveListView, MoveRowKind, PIECE_CODES, PieceSet, PointerMoveUpdate,
+    PreferenceUpdate, Rgb, ScorePov, arrow_layer, eval_bar_view, find_board_themes,
+    find_piece_sets, format_loss, format_node_limit_input, format_progress,
+    format_visit_share_percent, hover_is_valid, hovered_preview, outside_coordinate_labels,
+    parse_node_limit, piece_asset_code, piece_set_display_name, project_analysis_rows,
+    project_menu_state, project_move_list, project_promotion_choices, project_shortcuts_overview,
+    project_squares, promotion_role_from_index, resolve_board_theme, resolve_piece_set,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -36,8 +37,9 @@ mod ui {
 }
 
 use ui::{
-    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, EngineMenuItem, EvalBar, GamePickerItem,
-    MainWindow, MenuChoice, MoveListRow, MoveToken, PreferencesWindow, PromotionChoice, PvMove,
+    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, BoardThemeOption, BoardThemeRow,
+    EngineMenuItem, EvalBar, GamePickerItem, MainWindow, MenuChoice, MoveListRow, MoveToken,
+    PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare, PromotionChoice, PvMove,
     ShortcutItem,
 };
 
@@ -65,7 +67,67 @@ const LOSS_COARSE_STEP: f64 = 0.01;
 /// Step size for `arrow_min_visit_share` stepper in Preferences (0.5%).
 const VISIT_SHARE_STEP: f64 = 0.005;
 
+/// Columns per row in the Preferences -> Piece set grid.
+const PIECE_SET_GRID_COLS: usize = 4;
+/// Columns per row in the Preferences -> More themes grid.
+const MORE_THEME_GRID_COLS: usize = 4;
+/// Columns per row in the Preferences -> Featured themes row.
+const FEATURED_THEME_GRID_COLS: usize = 5;
+
 type PieceAtlas = HashMap<&'static str, Image>;
+
+/// Lazily loaded piece-set thumbnails and board-theme swatches for Preferences -> Board & Pieces.
+struct PieceSetEntry {
+    set: PieceSet,
+    preview_light: Image,
+    preview_dark: Image,
+}
+
+struct BoardThemeEntry {
+    theme: BoardTheme,
+    texture: Option<Image>,
+}
+
+struct AssetCatalog {
+    piece_sets: Vec<PieceSetEntry>,
+    board_themes: Vec<BoardThemeEntry>,
+}
+
+impl AssetCatalog {
+    fn discover(roots: &AssetRoots) -> Self {
+        let piece_sets = find_piece_sets(roots)
+            .into_iter()
+            .map(|set| {
+                let preview_light =
+                    Image::load_from_path(&set.dir.join("wN.svg")).unwrap_or_default();
+                let preview_dark =
+                    Image::load_from_path(&set.dir.join("bQ.svg")).unwrap_or_default();
+                PieceSetEntry {
+                    set,
+                    preview_light,
+                    preview_dark,
+                }
+            })
+            .collect();
+
+        let (themes, _warnings) = find_board_themes(roots);
+        let board_themes = themes
+            .into_iter()
+            .map(|theme| {
+                let texture = theme
+                    .texture
+                    .as_deref()
+                    .and_then(|path| Image::load_from_path(path).ok());
+                BoardThemeEntry { theme, texture }
+            })
+            .collect();
+
+        Self {
+            piece_sets,
+            board_themes,
+        }
+    }
+}
 
 /// Load the configured piece set, falling back to [`DEFAULT_PIECE_SET`] (with a warning) if it
 /// is missing or fails to load.
@@ -96,27 +158,35 @@ fn slint_color(rgb: Rgb) -> slint::Color {
     slint::Color::from_rgb_u8(rgb.r, rgb.g, rgb.b)
 }
 
-/// Show `theme` on the board; returns a warning if its texture cannot be loaded (the theme's
-/// colours are used then).
-fn apply_board_theme(window: &MainWindow, theme: &BoardTheme) -> Option<String> {
+/// Show `theme` on the board; returns the loaded texture image (if any) and a warning if its
+/// configured texture failed to load (the theme's colours are used then).
+fn apply_board_theme(
+    window: &MainWindow,
+    theme: &BoardTheme,
+    preloaded_texture: Option<Image>,
+) -> (Option<Image>, Option<String>) {
     window.set_light_square_color(slint_color(theme.light));
     window.set_dark_square_color(slint_color(theme.dark));
-    let texture = theme.texture.as_deref().map(|path| {
-        Image::load_from_path(path).map_err(|_| {
-            format!(
-                "could not load board texture `{}`; using the theme's colours",
-                path.display()
-            )
-        })
-    });
-    let (image, warning) = match texture {
-        Some(Ok(image)) => (Some(image), None),
-        Some(Err(warning)) => (None, Some(warning)),
-        None => (None, None),
+    let (image, warning) = if let Some(img) = preloaded_texture {
+        (Some(img), None)
+    } else {
+        match theme.texture.as_deref() {
+            Some(path) => match Image::load_from_path(path) {
+                Ok(img) => (Some(img), None),
+                Err(_) => (
+                    None,
+                    Some(format!(
+                        "could not load board texture `{}`; using the theme's colours",
+                        path.display()
+                    )),
+                ),
+            },
+            None => (None, None),
+        }
     };
     window.set_board_textured(image.is_some());
-    window.set_board_texture(image.unwrap_or_default());
-    warning
+    window.set_board_texture(image.clone().unwrap_or_default());
+    (image, warning)
 }
 
 /// Log startup asset warnings and add them to the status banner (after any config warning).
@@ -347,7 +417,11 @@ struct UiController {
     config: ConfigStore,
     pointer: BoardPointerController,
     keymap: Keymap,
+    asset_roots: AssetRoots,
     pieces: PieceAtlas,
+    active_theme: BoardTheme,
+    active_theme_texture: Option<Image>,
+    asset_catalog: Option<AssetCatalog>,
     move_list: MoveListView,
     clipboard: Box<dyn ClipboardSink>,
     file_io: Box<dyn FileIoSink>,
@@ -389,13 +463,19 @@ impl UiController {
     ) -> Self {
         let mut state = AppState::new();
         state.apply_config_defaults(config.config());
+        let asset_roots = AssetRoots::discover(config.path());
+        let (active_theme, _) = resolve_board_theme(&asset_roots, &config.config().board.theme);
         let move_list = project_move_list(&state);
         Self {
             state,
             config,
             pointer: BoardPointerController::new(),
             keymap: Keymap::default(),
+            asset_roots,
             pieces,
+            active_theme,
+            active_theme_texture: None,
+            asset_catalog: None,
             move_list,
             clipboard,
             file_io,
@@ -410,6 +490,17 @@ impl UiController {
             preview: None,
             preferences: None,
         }
+    }
+
+    fn set_active_theme(&mut self, theme: BoardTheme, texture: Option<Image>) {
+        self.active_theme = theme;
+        self.active_theme_texture = texture;
+    }
+
+    fn ensure_asset_catalog(&mut self) -> &AssetCatalog {
+        let roots = &self.asset_roots;
+        self.asset_catalog
+            .get_or_insert_with(|| AssetCatalog::discover(roots))
     }
 
     fn set_preferences_window(&mut self, pref: slint::Weak<PreferencesWindow>) {
@@ -789,7 +880,130 @@ impl UiController {
         }
     }
 
-    fn sync_preferences(&self, pref: &PreferencesWindow) {
+    fn build_preview_squares(&self) -> Vec<PreviewSquare> {
+        let show_inside = self.state.board_coordinates() == BoardCoordinates::Inside;
+        let last_move = self.state.highlight_last_move();
+        let check = self.state.highlight_check();
+        let legal = self.state.show_legal_moves();
+        let ranks = ['4', '3', '2', '1'];
+        let files = ['e', 'f', 'g', 'h'];
+
+        let mut out = Vec::with_capacity(16);
+        for row in 0..4_u8 {
+            for col in 0..4_u8 {
+                let is_light = (col + row).is_multiple_of(2);
+                let piece_code: Option<&'static str> = match (col, row) {
+                    (0, 0) => Some("wP"), // e4 (last move destination)
+                    (2, 0) => Some("bK"), // g4 (in check)
+                    (1, 1) => Some("wQ"), // f3 (selected)
+                    (3, 1) => Some("bN"), // h3 (legal capture target)
+                    (2, 3) => Some("wK"), // g1
+                    (3, 3) => Some("wR"), // h1
+                    _ => None,
+                };
+                let piece_img = piece_code.and_then(|code| self.pieces.get(code).cloned());
+                let is_last_move = last_move && matches!((col, row), (0, 0) | (0, 2));
+                let is_selected = (col, row) == (1, 1);
+                let is_check = check && (col, row) == (2, 0);
+                let is_legal_target = legal && matches!((col, row), (2, 1) | (1, 2) | (3, 1));
+                let rank_label = if show_inside && col == 0 {
+                    SharedString::from(ranks[usize::from(row)].to_string())
+                } else {
+                    SharedString::new()
+                };
+                let file_label = if show_inside && row == 3 {
+                    SharedString::from(files[usize::from(col)].to_string())
+                } else {
+                    SharedString::new()
+                };
+
+                out.push(PreviewSquare {
+                    col: i32::from(col),
+                    row: i32::from(row),
+                    is_light,
+                    is_last_move,
+                    is_selected,
+                    is_check,
+                    is_legal_target,
+                    has_piece: piece_img.is_some(),
+                    piece: piece_img.unwrap_or_default(),
+                    rank_label,
+                    file_label,
+                });
+            }
+        }
+        out
+    }
+
+    fn sync_board_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
+        let active_pieces_id = self.config.config().board.pieces.clone();
+        let active_theme_id = self.config.config().board.theme.clone();
+        let coords = self.config.config().board.coordinates;
+        let coords_idx = BoardCoordinates::ALL
+            .iter()
+            .position(|&c| c == coords)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+
+        pref.set_board_coordinates_index(coords_idx);
+        pref.set_highlight_last_move(self.config.config().board.highlight_last_move);
+        pref.set_highlight_check(self.config.config().board.highlight_check);
+        pref.set_show_legal_moves(self.config.config().board.show_legal_moves);
+
+        pref.set_current_pieces_name(SharedString::from(piece_set_display_name(
+            &active_pieces_id,
+        )));
+        pref.set_current_theme_name(SharedString::from(self.active_theme.name.as_str()));
+        pref.set_preview_light_color(slint_color(self.active_theme.light));
+        pref.set_preview_dark_color(slint_color(self.active_theme.dark));
+        pref.set_preview_textured(self.active_theme_texture.is_some());
+        pref.set_preview_texture(self.active_theme_texture.clone().unwrap_or_default());
+        pref.set_preview_squares(ModelRc::new(VecModel::from(self.build_preview_squares())));
+
+        let hint = self
+            .asset_roots
+            .user
+            .as_deref()
+            .map(|dir| {
+                format!(
+                    "Custom sets/themes (*) can be placed in {} (pieces/ and boards/).",
+                    dir.display()
+                )
+            })
+            .unwrap_or_default();
+        pref.set_user_assets_hint(SharedString::from(hint));
+
+        if !load_catalog && self.asset_catalog.is_none() {
+            return;
+        }
+        let catalog = self.ensure_asset_catalog();
+
+        let piece_rows = chunk_piece_sets(&catalog.piece_sets, &active_pieces_id);
+        pref.set_piece_set_rows(ModelRc::new(VecModel::from(piece_rows)));
+
+        let featured: Vec<&BoardThemeEntry> = catalog
+            .board_themes
+            .iter()
+            .filter(|entry| entry.theme.is_featured())
+            .collect();
+        let more: Vec<&BoardThemeEntry> = catalog
+            .board_themes
+            .iter()
+            .filter(|entry| !entry.theme.is_featured())
+            .collect();
+        pref.set_featured_theme_rows(ModelRc::new(VecModel::from(chunk_board_themes(
+            &featured,
+            &active_theme_id,
+            FEATURED_THEME_GRID_COLS,
+        ))));
+        pref.set_more_theme_rows(ModelRc::new(VecModel::from(chunk_board_themes(
+            &more,
+            &active_theme_id,
+            MORE_THEME_GRID_COLS,
+        ))));
+    }
+
+    fn sync_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
         let cfg = self.config.config();
         let pov_idx = ScorePov::ALL
             .iter()
@@ -806,8 +1020,6 @@ impl UiController {
         pref.set_eval_bar_index(eval_bar_idx);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
-        pref.set_current_pieces_id(SharedString::from(cfg.board.pieces.as_str()));
-        pref.set_current_theme_id(SharedString::from(cfg.board.theme.as_str()));
         let engines_summary = if cfg.engines.is_empty() {
             "No engines configured yet.".to_owned()
         } else {
@@ -858,14 +1070,16 @@ impl UiController {
                 })
                 .collect();
         pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+
+        self.sync_board_preferences(pref, load_catalog);
     }
 
-    fn open_preferences(&self) {
+    fn open_preferences(&mut self) {
         let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) else {
             return;
         };
         pref.set_save_error(SharedString::new());
-        self.sync_preferences(&pref);
+        self.sync_preferences(&pref, true);
         if let Err(err) = pref.show() {
             eprintln!("luft: failed to open Preferences window: {err}");
         } else {
@@ -874,35 +1088,112 @@ impl UiController {
     }
 
     fn persist_preference(&mut self, update: &PreferenceUpdate, window: &MainWindow) {
+        let mut save_err: Option<String> = None;
         let result = match update {
-            PreferenceUpdate::ScorePov(pov) => self.config.set_score_pov(*pov),
-            PreferenceUpdate::EvalBar(placement) => self.config.set_eval_bar(*placement),
-            PreferenceUpdate::ShowArrows(show) => self.config.set_show_arrows(*show),
-            PreferenceUpdate::ArrowLabel(label) => self.config.set_arrow_label(*label),
+            PreferenceUpdate::ScorePov(pov) => Some(self.config.set_score_pov(*pov)),
+            PreferenceUpdate::EvalBar(placement) => Some(self.config.set_eval_bar(*placement)),
+            PreferenceUpdate::BoardPieces(id) => {
+                let dir = self
+                    .asset_catalog
+                    .as_ref()
+                    .and_then(|c| c.piece_sets.iter().find(|e| e.set.id == *id))
+                    .map(|e| e.set.dir.clone())
+                    .or_else(|| {
+                        let (set, _) = resolve_piece_set(&self.asset_roots, id);
+                        set.filter(|s| s.id == *id).map(|s| s.dir)
+                    });
+                match dir {
+                    Some(dir) => match load_piece_images(&dir) {
+                        Ok(images) => {
+                            self.pieces = images;
+                            Some(self.config.set_board_pieces(id))
+                        }
+                        Err(err) => {
+                            let msg = format!("Failed to load piece set `{id}`: {err:#}");
+                            eprintln!("luft: {msg}");
+                            Self::set_status_banner(window, &msg, true);
+                            save_err = Some(msg);
+                            None
+                        }
+                    },
+                    None => {
+                        let msg = format!("Piece set `{id}` not found");
+                        eprintln!("luft: {msg}");
+                        Self::set_status_banner(window, &msg, true);
+                        save_err = Some(msg);
+                        None
+                    }
+                }
+            }
+            PreferenceUpdate::BoardTheme(id) => {
+                let cached = self
+                    .asset_catalog
+                    .as_ref()
+                    .and_then(|c| c.board_themes.iter().find(|e| e.theme.id == *id))
+                    .map(|e| (e.theme.clone(), e.texture.clone()));
+                let (theme, preloaded) = match cached {
+                    Some((theme, tex)) => (Some(theme), tex),
+                    None => {
+                        let (resolved, _) = resolve_board_theme(&self.asset_roots, id);
+                        if resolved.id == *id {
+                            (Some(resolved), None)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                };
+                match theme {
+                    Some(theme) => {
+                        let (applied_tex, warning) = apply_board_theme(window, &theme, preloaded);
+                        if let Some(warn) = warning {
+                            eprintln!("luft: {warn}");
+                            Self::set_status_banner(window, &warn, true);
+                        }
+                        self.set_active_theme(theme, applied_tex);
+                        Some(self.config.set_board_theme(id))
+                    }
+                    None => {
+                        let msg = format!("Board theme `{id}` not found");
+                        eprintln!("luft: {msg}");
+                        Self::set_status_banner(window, &msg, true);
+                        save_err = Some(msg);
+                        None
+                    }
+                }
+            }
+            PreferenceUpdate::BoardCoordinates(coords) => {
+                Some(self.config.set_board_coordinates(*coords))
+            }
+            PreferenceUpdate::HighlightLastMove(show) => {
+                Some(self.config.set_highlight_last_move(*show))
+            }
+            PreferenceUpdate::HighlightCheck(show) => Some(self.config.set_highlight_check(*show)),
+            PreferenceUpdate::ShowLegalMoves(show) => Some(self.config.set_show_legal_moves(*show)),
+            PreferenceUpdate::ShowArrows(show) => Some(self.config.set_show_arrows(*show)),
+            PreferenceUpdate::ArrowLabel(label) => Some(self.config.set_arrow_label(*label)),
             PreferenceUpdate::ShowNextMoveArrow(show) => {
-                self.config.set_show_next_move_arrow(*show)
+                Some(self.config.set_show_next_move_arrow(*show))
             }
-            PreferenceUpdate::ShowLc0Stats(show) => self.config.set_show_lc0_stats(*show),
-            PreferenceUpdate::ArrowGoodLoss(loss) => self.config.set_arrow_good_loss(*loss),
-            PreferenceUpdate::ArrowBadLoss(loss) => self.config.set_arrow_bad_loss(*loss),
-            PreferenceUpdate::ArrowMaxLoss(loss) => self.config.set_arrow_max_loss(*loss),
+            PreferenceUpdate::ShowLc0Stats(show) => Some(self.config.set_show_lc0_stats(*show)),
+            PreferenceUpdate::ArrowGoodLoss(loss) => Some(self.config.set_arrow_good_loss(*loss)),
+            PreferenceUpdate::ArrowBadLoss(loss) => Some(self.config.set_arrow_bad_loss(*loss)),
+            PreferenceUpdate::ArrowMaxLoss(loss) => Some(self.config.set_arrow_max_loss(*loss)),
             PreferenceUpdate::ArrowMinVisitShare(share) => {
-                self.config.set_arrow_min_visit_share(*share)
+                Some(self.config.set_arrow_min_visit_share(*share))
             }
-            PreferenceUpdate::DefaultNodeLimit(limit) => self.config.set_default_node_limit(*limit),
-            PreferenceUpdate::ResetAnalysisThresholds => self.config.reset_arrow_thresholds(),
-        };
-        let save_err = match result {
-            Ok(_) => None,
-            Err(err) => {
-                let msg = format!("Failed to save config: {err:#}");
-                eprintln!("luft: {msg}");
-                Self::set_status_banner(window, &msg, true);
-                Some(msg)
+            PreferenceUpdate::DefaultNodeLimit(limit) => {
+                Some(self.config.set_default_node_limit(*limit))
             }
+            PreferenceUpdate::ResetAnalysisThresholds => Some(self.config.reset_arrow_thresholds()),
         };
+        if let Some(Err(err)) = result {
+            let msg = format!("Failed to save config: {err:#}");
+            eprintln!("luft: {msg}");
+            Self::set_status_banner(window, &msg, true);
+            save_err = Some(msg);
+        }
         if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
-            self.sync_preferences(&pref);
+            self.sync_preferences(&pref, false);
             pref.set_save_error(save_err.map(SharedString::from).unwrap_or_default());
         }
     }
@@ -975,6 +1266,21 @@ impl UiController {
             &self.pieces,
         );
         window.set_squares(ModelRc::from(Rc::new(VecModel::from(squares))));
+        let show_outside = self.state.board_coordinates() == BoardCoordinates::Outside;
+        window.set_show_outside_coords(show_outside);
+        if show_outside {
+            let (ranks, files) = outside_coordinate_labels(self.state.board_flipped());
+            let rank_items: Vec<SharedString> = ranks
+                .into_iter()
+                .map(|c| SharedString::from(c.to_string()))
+                .collect();
+            let file_items: Vec<SharedString> = files
+                .into_iter()
+                .map(|c| SharedString::from(c.to_string()))
+                .collect();
+            window.set_outside_rank_labels(ModelRc::new(VecModel::from(rank_items)));
+            window.set_outside_file_labels(ModelRc::new(VecModel::from(file_items)));
+        }
         self.sync_drag_ghost(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
@@ -1559,6 +1865,80 @@ fn wire_ui_callbacks(
     }
 }
 
+fn chunk_piece_sets(entries: &[PieceSetEntry], active_id: &str) -> Vec<PieceSetRow> {
+    let mut rows = Vec::new();
+    for chunk in entries.chunks(PIECE_SET_GRID_COLS) {
+        let mut items: Vec<PieceSetOption> = chunk
+            .iter()
+            .map(|entry| PieceSetOption {
+                empty: false,
+                id: SharedString::from(entry.set.id.as_str()),
+                name: SharedString::from(piece_set_display_name(&entry.set.id)),
+                is_user: entry.set.source == AssetSource::User,
+                active: entry.set.id == active_id,
+                preview_light: entry.preview_light.clone(),
+                preview_dark: entry.preview_dark.clone(),
+            })
+            .collect();
+        while items.len() < PIECE_SET_GRID_COLS {
+            items.push(PieceSetOption {
+                empty: true,
+                id: SharedString::new(),
+                name: SharedString::new(),
+                is_user: false,
+                active: false,
+                preview_light: Image::default(),
+                preview_dark: Image::default(),
+            });
+        }
+        rows.push(PieceSetRow {
+            items: ModelRc::new(VecModel::from(items)),
+        });
+    }
+    rows
+}
+
+fn chunk_board_themes(
+    entries: &[&BoardThemeEntry],
+    active_id: &str,
+    cols: usize,
+) -> Vec<BoardThemeRow> {
+    let mut rows = Vec::new();
+    for chunk in entries.chunks(cols) {
+        let mut items: Vec<BoardThemeOption> = chunk
+            .iter()
+            .map(|entry| BoardThemeOption {
+                empty: false,
+                id: SharedString::from(entry.theme.id.as_str()),
+                name: SharedString::from(entry.theme.name.as_str()),
+                light: slint_color(entry.theme.light),
+                dark: slint_color(entry.theme.dark),
+                textured: entry.texture.is_some(),
+                texture: entry.texture.clone().unwrap_or_default(),
+                is_user: entry.theme.source == AssetSource::User,
+                active: entry.theme.id == active_id,
+            })
+            .collect();
+        while items.len() < cols {
+            items.push(BoardThemeOption {
+                empty: true,
+                id: SharedString::new(),
+                name: SharedString::new(),
+                light: slint::Color::default(),
+                dark: slint::Color::default(),
+                textured: false,
+                texture: Image::default(),
+                is_user: false,
+                active: false,
+            });
+        }
+        rows.push(BoardThemeRow {
+            items: ModelRc::new(VecModel::from(items)),
+        });
+    }
+    rows
+}
+
 fn wire_preferences_callbacks(
     main_window: &MainWindow,
     pref_window: &PreferencesWindow,
@@ -1567,7 +1947,7 @@ fn wire_preferences_callbacks(
     controller
         .borrow_mut()
         .set_preferences_window(pref_window.as_weak());
-    controller.borrow().sync_preferences(pref_window);
+    controller.borrow_mut().sync_preferences(pref_window, false);
 
     let dispatch_pref = |update: PreferenceUpdate,
                          main_weak: &slint::Weak<MainWindow>,
@@ -1603,6 +1983,83 @@ fn wire_preferences_callbacks(
                     &controller,
                 );
             }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_piece_set_selected(move |id| {
+            dispatch_pref(
+                PreferenceUpdate::BoardPieces(id.to_string()),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_board_theme_selected(move |id| {
+            dispatch_pref(
+                PreferenceUpdate::BoardTheme(id.to_string()),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_board_coordinates_selected(move |idx| {
+            if let Some(&coords) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| BoardCoordinates::ALL.get(i))
+            {
+                dispatch_pref(
+                    PreferenceUpdate::BoardCoordinates(coords),
+                    &main_weak,
+                    &controller,
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_highlight_last_move_toggled(move |show| {
+            dispatch_pref(
+                PreferenceUpdate::HighlightLastMove(show),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_highlight_check_toggled(move |show| {
+            dispatch_pref(
+                PreferenceUpdate::HighlightCheck(show),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_show_legal_moves_toggled(move |show| {
+            dispatch_pref(
+                PreferenceUpdate::ShowLegalMoves(show),
+                &main_weak,
+                &controller,
+            );
         });
     }
 
@@ -1800,7 +2257,11 @@ fn main() -> Result<()> {
     let pref_window =
         PreferencesWindow::new().context("failed to create Slint Preferences window")?;
     controller.borrow_mut().sync_all(&window);
-    asset_warnings.extend(apply_board_theme(&window, &theme));
+    let (theme_texture, theme_warn) = apply_board_theme(&window, &theme, None);
+    asset_warnings.extend(theme_warn);
+    controller
+        .borrow_mut()
+        .set_active_theme(theme, theme_texture);
     show_startup_warnings(&window, &asset_warnings);
 
     // Keep file I/O drain timer and temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
@@ -3153,6 +3614,130 @@ mod tests {
         );
         assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
         assert!(on_disk.contains("default_node_limit = 500000"), "{on_disk}");
+
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn board_and_pieces_preferences_switch_live_and_persist_board_section() {
+        use slint::Model;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m53_board_prefs_{}.toml", std::process::id()));
+        std::fs::write(
+            &config_path,
+            "# keep comment\nversion = 1\n\n[board]\npieces = \"cburnett\"\ntheme = \"brown\"\n",
+        )
+        .expect("write initial config");
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let config = ConfigStore::load_from_path(config_path.clone());
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            load_piece_images(&dir).expect("cburnett SVGs must load"),
+            config,
+            Box::new(RecordingClipboard {
+                writes: Rc::default(),
+                next_read: Rc::default(),
+                read_count: Rc::default(),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // Opening Preferences populates piece-set and board-theme swatch grids lazily.
+        controller.borrow_mut().open_preferences();
+        assert!(pref.get_piece_set_rows().row_count() >= 3);
+        assert_eq!(pref.get_featured_theme_rows().row_count(), 1);
+        assert!(pref.get_more_theme_rows().row_count() >= 4);
+        assert_eq!(pref.get_preview_squares().row_count(), 16);
+
+        // Select a different piece set (`merida`) and textured theme (`wood4`) live.
+        pref.invoke_piece_set_selected(SharedString::from("merida"));
+        assert_eq!(pref.get_current_pieces_name().as_str(), "Merida");
+        assert_eq!(pref.get_save_error().as_str(), "");
+
+        pref.invoke_board_theme_selected(SharedString::from("wood4"));
+        assert_eq!(pref.get_current_theme_name().as_str(), "Wood 4");
+        assert!(window.get_board_textured());
+        assert!(pref.get_preview_textured());
+
+        // Switching to a solid colour theme (`blue`) clears the texture flag live.
+        pref.invoke_board_theme_selected(SharedString::from("blue"));
+        assert_eq!(pref.get_current_theme_name().as_str(), "Blue");
+        assert!(!window.get_board_textured());
+        assert!(!pref.get_preview_textured());
+
+        // Coordinates: Outside updates both MainWindow rim and Preferences preview.
+        pref.invoke_board_coordinates_selected(1);
+        assert_eq!(pref.get_board_coordinates_index(), 1);
+        assert!(window.get_show_outside_coords());
+        assert!(
+            window
+                .get_squares()
+                .iter()
+                .all(|sq| sq.rank_label.is_empty() && sq.file_label.is_empty())
+        );
+        let ranks: Vec<String> = window
+            .get_outside_rank_labels()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(ranks, ["8", "7", "6", "5", "4", "3", "2", "1"]);
+
+        // Flipping the board flips outside coordinate labels live.
+        controller.borrow_mut().dispatch(&window, Action::FlipBoard);
+        let flipped_ranks: Vec<String> = window
+            .get_outside_rank_labels()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(flipped_ranks, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+
+        // Toggle highlights off and verify live reflection in preview and config.
+        pref.invoke_highlight_last_move_toggled(false);
+        pref.invoke_highlight_check_toggled(false);
+        pref.invoke_show_legal_moves_toggled(false);
+        assert!(
+            pref.get_preview_squares()
+                .iter()
+                .all(|sq| { !sq.is_last_move && !sq.is_check && !sq.is_legal_target })
+        );
+
+        // Unknown piece set reports an error without overwriting the valid config.
+        pref.invoke_piece_set_selected(SharedString::from("does-not-exist"));
+        assert!(pref.get_save_error().as_str().contains("does-not-exist"));
+        assert_eq!(controller.borrow().config.config().board.pieces, "merida");
+
+        let on_disk = std::fs::read_to_string(&config_path).expect("read config");
+        assert!(on_disk.contains("# keep comment"), "{on_disk}");
+        assert!(on_disk.contains("pieces = \"merida\""), "{on_disk}");
+        assert!(on_disk.contains("theme = \"blue\""), "{on_disk}");
+        assert!(on_disk.contains("coordinates = \"outside\""), "{on_disk}");
+        assert!(on_disk.contains("highlight_last_move = false"), "{on_disk}");
+        assert!(on_disk.contains("highlight_check = false"), "{on_disk}");
+        assert!(on_disk.contains("show_legal_moves = false"), "{on_disk}");
 
         let _ = std::fs::remove_file(&config_path);
     }

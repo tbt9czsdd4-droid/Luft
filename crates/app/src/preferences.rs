@@ -7,7 +7,7 @@ use luft_core::Nag;
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
-use crate::config::{EvalBarPlacement, ScorePov};
+use crate::config::{BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::keymap::Keymap;
 
 /// One preference edit triggered from the Preferences window.
@@ -18,6 +18,12 @@ use crate::keymap::Keymap;
 pub enum PreferenceUpdate {
     ScorePov(ScorePov),
     EvalBar(EvalBarPlacement),
+    BoardPieces(String),
+    BoardTheme(String),
+    BoardCoordinates(BoardCoordinates),
+    HighlightLastMove(bool),
+    HighlightCheck(bool),
+    ShowLegalMoves(bool),
     ShowArrows(bool),
     ArrowLabel(ArrowLabel),
     ShowNextMoveArrow(bool),
@@ -28,6 +34,32 @@ pub enum PreferenceUpdate {
     ArrowMinVisitShare(f64),
     DefaultNodeLimit(Option<u64>),
     ResetAnalysisThresholds,
+}
+
+/// Format a piece-set directory id (e.g. `"kiwen-suwi"`, `"cburnett"`) into a clean display label.
+#[must_use]
+pub fn piece_set_display_name(id: &str) -> String {
+    match id {
+        "cburnett" => "Cburnett".to_owned(),
+        "mpchess" => "MPChess".to_owned(),
+        "rhosgfx" => "RhosGFX".to_owned(),
+        _ => id
+            .split(['-', '_'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut out = first.to_uppercase().to_string();
+                        out.push_str(chars.as_str());
+                        out
+                    }
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 
 /// One row of the read-only Shortcuts tab in Preferences.
@@ -300,5 +332,14 @@ mod tests {
         assert_eq!(format_loss(0.10), "0.10");
         assert_eq!(format_visit_share_percent(0.01), "1.0%");
         assert_eq!(format_visit_share_percent(0.025), "2.5%");
+    }
+
+    #[test]
+    fn piece_set_display_names_are_formatted_cleanly() {
+        assert_eq!(piece_set_display_name("cburnett"), "Cburnett");
+        assert_eq!(piece_set_display_name("kiwen-suwi"), "Kiwen Suwi");
+        assert_eq!(piece_set_display_name("mpchess"), "MPChess");
+        assert_eq!(piece_set_display_name("rhosgfx"), "RhosGFX");
+        assert_eq!(piece_set_display_name("my_custom_set"), "My Custom Set");
     }
 }

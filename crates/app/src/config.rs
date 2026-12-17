@@ -327,13 +327,55 @@ impl AnalysisConfig {
     }
 }
 
-/// `[board]` section: ids of the piece set (`pieces/<id>/`) and board theme
-/// (`boards/<id>.toml`), see [`crate::themes`]. Unknown ids fall back at startup.
+/// Coordinate display mode for the chess board (`[board].coordinates`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardCoordinates {
+    /// Draw rank/file labels inside the edge squares (lichess default).
+    #[default]
+    Inside,
+    /// Draw rank/file labels in a slim rim outside the left and bottom board edges.
+    Outside,
+    /// Hide board coordinate labels.
+    None,
+}
+
+impl BoardCoordinates {
+    /// Every coordinate option in Preferences order.
+    pub const ALL: [Self; 3] = [Self::Inside, Self::Outside, Self::None];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Inside => "Inside",
+            Self::Outside => "Outside",
+            Self::None => "Hidden",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Inside => "inside",
+            Self::Outside => "outside",
+            Self::None => "none",
+        }
+    }
+}
+
+/// `[board]` section: piece set (`pieces/<id>/`), board theme (`boards/<id>.toml`),
+/// coordinate placement, and square highlight toggles. Unknown asset ids fall back at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
     pub pieces: String,
     pub theme: String,
+    pub coordinates: BoardCoordinates,
+    pub highlight_last_move: bool,
+    pub highlight_check: bool,
+    pub show_legal_moves: bool,
 }
 
 impl Default for BoardConfig {
@@ -341,6 +383,10 @@ impl Default for BoardConfig {
         Self {
             pieces: DEFAULT_PIECE_SET.to_owned(),
             theme: DEFAULT_BOARD_THEME.to_owned(),
+            coordinates: BoardCoordinates::default(),
+            highlight_last_move: true,
+            highlight_check: true,
+            show_legal_moves: true,
         }
     }
 }
@@ -627,6 +673,54 @@ impl ConfigStore {
         self.config.general.eval_bar = placement;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
+        })
+    }
+
+    /// Set `[board].pieces` and persist it in place.
+    pub fn set_board_pieces(&mut self, pieces_id: &str) -> Result<Option<PathBuf>> {
+        self.config.board.pieces = pieces_id.to_owned();
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "pieces", pieces_id);
+        })
+    }
+
+    /// Set `[board].theme` and persist it in place.
+    pub fn set_board_theme(&mut self, theme_id: &str) -> Result<Option<PathBuf>> {
+        self.config.board.theme = theme_id.to_owned();
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "theme", theme_id);
+        })
+    }
+
+    /// Set `[board].coordinates` and persist it in place.
+    pub fn set_board_coordinates(&mut self, coords: BoardCoordinates) -> Result<Option<PathBuf>> {
+        self.config.board.coordinates = coords;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "coordinates", coords.as_toml_str());
+        })
+    }
+
+    /// Set `[board].highlight_last_move` and persist it in place.
+    pub fn set_highlight_last_move(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.board.highlight_last_move = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "highlight_last_move", show);
+        })
+    }
+
+    /// Set `[board].highlight_check` and persist it in place.
+    pub fn set_highlight_check(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.board.highlight_check = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "highlight_check", show);
+        })
+    }
+
+    /// Set `[board].show_legal_moves` and persist it in place.
+    pub fn set_show_legal_moves(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.board.show_legal_moves = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "show_legal_moves", show);
         })
     }
 
@@ -1168,6 +1262,10 @@ mod tests {
             board: BoardConfig {
                 pieces: "merida".to_string(),
                 theme: "wood4".to_string(),
+                coordinates: BoardCoordinates::Outside,
+                highlight_last_move: false,
+                highlight_check: true,
+                show_legal_moves: false,
             },
             analysis: AnalysisConfig {
                 show_arrows: false,
@@ -1582,6 +1680,53 @@ some_setting = true
             loaded.config.effective_node_limit_for(&explicit_unlimited),
             None
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_patchers_preserve_comments_and_round_trip() {
+        let dir = unique_temp_dir("patch_board");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let original = "# keep me\nversion = 1\n\n[board]\npieces = \"cburnett\" # inline\n";
+        fs::write(&path, original).expect("write config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        store.set_board_pieces("merida").expect("set pieces");
+        store.set_board_theme("wood4").expect("set theme");
+        store
+            .set_board_coordinates(BoardCoordinates::Outside)
+            .expect("set coordinates");
+        store
+            .set_highlight_last_move(false)
+            .expect("set highlight_last_move");
+        store
+            .set_highlight_check(false)
+            .expect("set highlight_check");
+        store
+            .set_show_legal_moves(false)
+            .expect("set show_legal_moves");
+
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(on_disk.contains("# keep me"), "{on_disk}");
+        assert!(
+            on_disk.contains("pieces = \"merida\" # inline"),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("theme = \"wood4\""), "{on_disk}");
+        assert!(on_disk.contains("coordinates = \"outside\""), "{on_disk}");
+        assert!(on_disk.contains("highlight_last_move = false"), "{on_disk}");
+        assert!(on_disk.contains("highlight_check = false"), "{on_disk}");
+        assert!(on_disk.contains("show_legal_moves = false"), "{on_disk}");
+
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.board, store.config().board);
+        assert_eq!(reloaded.config.board.coordinates, BoardCoordinates::Outside);
+        assert!(!reloaded.config.board.highlight_last_move);
+        assert!(!reloaded.config.board.highlight_check);
+        assert!(!reloaded.config.board.show_legal_moves);
 
         let _ = fs::remove_dir_all(&dir);
     }

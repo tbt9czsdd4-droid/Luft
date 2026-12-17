@@ -6,6 +6,50 @@ export struct ShortcutItem {
     shortcut: string,
 }
 
+export struct PreviewSquare {
+    col: int,
+    row: int,
+    is-light: bool,
+    is-last-move: bool,
+    is-selected: bool,
+    is-check: bool,
+    is-legal-target: bool,
+    has-piece: bool,
+    piece: image,
+    rank-label: string,
+    file-label: string,
+}
+
+export struct PieceSetOption {
+    empty: bool,
+    id: string,
+    name: string,
+    is-user: bool,
+    active: bool,
+    preview-light: image,
+    preview-dark: image,
+}
+
+export struct PieceSetRow {
+    items: [PieceSetOption],
+}
+
+export struct BoardThemeOption {
+    empty: bool,
+    id: string,
+    name: string,
+    light: color,
+    dark: color,
+    textured: bool,
+    texture: image,
+    is-user: bool,
+    active: bool,
+}
+
+export struct BoardThemeRow {
+    items: [BoardThemeOption],
+}
+
 component PrefButton inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -207,6 +251,220 @@ component PrefCard inherits Rectangle {
     }
 }
 
+component CompactToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    height: 28px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: #e2e8f0;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 36px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: root.checked ? #2563eb : #39414e;
+            animate background { duration: 120ms; }
+
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                x: root.checked ? parent.width - self.width - 3px : 3px;
+                y: 3px;
+                border-radius: 7px;
+                background: #f8fafc;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.toggled(!root.checked);
+                }
+            }
+        }
+    }
+}
+
+component PieceSetTile inherits Rectangle {
+    in property <PieceSetOption> item;
+    in property <color> light-square-color;
+    in property <color> dark-square-color;
+    callback selected(string);
+
+    height: 76px;
+    border-radius: 6px;
+    background: item.empty ? transparent
+        : item.active ? #1e3a8a
+        : (touch.pressed ? #333b47 : (touch.has-hover ? #2d3440 : #1d2128));
+    border-width: item.empty ? 0px : (item.active ? 2px : 1px);
+    border-color: item.empty ? transparent : (item.active ? #3b82f6 : #333944);
+
+    if !item.empty : VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        alignment: center;
+
+        // 2-square preview strip showing a white knight and black queen on the active theme colours.
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 72px;
+                height: 36px;
+                border-radius: 4px;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 36px;
+                    height: 36px;
+                    background: root.dark-square-color;
+
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        x: 1px;
+                        y: 1px;
+                        source: item.preview-light;
+                        image-fit: contain;
+                    }
+                }
+
+                Rectangle {
+                    x: 36px;
+                    y: 0px;
+                    width: 36px;
+                    height: 36px;
+                    background: root.light-square-color;
+
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        x: 1px;
+                        y: 1px;
+                        source: item.preview-dark;
+                        image-fit: contain;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: item.is-user ? item.name + " *" : item.name;
+            color: item.active ? #ffffff : #cbd5e1;
+            font-size: 11px;
+            font-weight: item.active ? 700 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: !item.empty;
+        mouse-cursor: item.empty ? default : pointer;
+        clicked => {
+            root.selected(item.id);
+        }
+    }
+}
+
+component BoardThemeTile inherits Rectangle {
+    in property <BoardThemeOption> item;
+    callback selected(string);
+
+    height: 78px;
+    border-radius: 6px;
+    background: item.empty ? transparent
+        : item.active ? #1e3a8a
+        : (touch.pressed ? #333b47 : (touch.has-hover ? #2d3440 : #1d2128));
+    border-width: item.empty ? 0px : (item.active ? 2px : 1px);
+    border-color: item.empty ? transparent : (item.active ? #3b82f6 : #333944);
+
+    if !item.empty : VerticalLayout {
+        padding: 6px;
+        spacing: 5px;
+        alignment: center;
+
+        // 2x2 swatch with true 1:1 square proportions (cropped to top-left 2x2 squares for textures).
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 4px;
+                clip: true;
+                border-width: 1px;
+                border-color: #00000055;
+
+                if !item.textured : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: item.light;
+
+                    Rectangle {
+                        x: 22px;
+                        y: 0px;
+                        width: 22px;
+                        height: 22px;
+                        background: item.dark;
+                    }
+
+                    Rectangle {
+                        x: 0px;
+                        y: 22px;
+                        width: 22px;
+                        height: 22px;
+                        background: item.dark;
+                    }
+                }
+
+                if item.textured : Image {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * 4;
+                    height: parent.height * 4;
+                    source: item.texture;
+                    image-fit: fill;
+                }
+            }
+        }
+
+        Text {
+            text: item.is-user ? item.name + " *" : item.name;
+            color: item.active ? #ffffff : #cbd5e1;
+            font-size: 11px;
+            font-weight: item.active ? 700 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: !item.empty;
+        mouse-cursor: item.empty ? default : pointer;
+        clicked => {
+            root.selected(item.id);
+        }
+    }
+}
+
 component SidebarTab inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -256,9 +514,25 @@ export component PreferencesWindow inherits Window {
     in property <int> eval-bar-index: 0;
     in property <string> config-path: "";
 
-    // Placeholder summaries for M5.3 / M5.4 tabs.
-    in property <string> current-pieces-id: "cburnett";
-    in property <string> current-theme-id: "brown";
+    // Board & Pieces tab state.
+    in property <string> current-pieces-name: "Cburnett";
+    in property <string> current-theme-name: "Brown";
+    // 0 = Inside, 1 = Outside, 2 = Hidden.
+    in property <int> board-coordinates-index: 0;
+    in property <bool> highlight-last-move: true;
+    in property <bool> highlight-check: true;
+    in property <bool> show-legal-moves: true;
+    in property <color> preview-light-color: #f0d9b5;
+    in property <color> preview-dark-color: #b58863;
+    in property <bool> preview-textured: false;
+    in property <image> preview-texture;
+    in property <[PreviewSquare]> preview-squares;
+    in property <[PieceSetRow]> piece-set-rows;
+    in property <[BoardThemeRow]> featured-theme-rows;
+    in property <[BoardThemeRow]> more-theme-rows;
+    in property <string> user-assets-hint: "";
+
+    // Placeholder summary for M5.4 tab.
     in property <string> engines-summary: "No engines configured.";
 
     // Analysis tab state.
@@ -285,6 +559,12 @@ export component PreferencesWindow inherits Window {
     // Callbacks into Rust.
     callback score-pov-selected(int);
     callback eval-bar-selected(int);
+    callback piece-set-selected(string);
+    callback board-theme-selected(string);
+    callback board-coordinates-selected(int);
+    callback highlight-last-move-toggled(bool);
+    callback highlight-check-toggled(bool);
+    callback show-legal-moves-toggled(bool);
     callback show-arrows-toggled(bool);
     callback arrow-label-selected(int);
     callback show-next-move-arrow-toggled(bool);
@@ -550,7 +830,7 @@ export component PreferencesWindow inherits Window {
                                 }
                             }
 
-                            // === Tab 1: Board & Pieces (M5.3) ===
+                            // === Tab 1: Board & Pieces ===
                             if root.active-tab == 1 : VerticalLayout {
                                 spacing: 14px;
 
@@ -561,24 +841,337 @@ export component PreferencesWindow inherits Window {
                                     font-weight: 700;
                                 }
 
+                                // Live mini-board preview beside coordinates & highlight controls.
                                 PrefCard {
-                                    Text {
-                                        text: "Active appearance";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
+                                    HorizontalLayout {
+                                        spacing: 16px;
+
+                                        // Embedded 4x4 live preview (e4..h1) showing theme, pieces,
+                                        // coordinates, last-move, check, and legal-move indicators.
+                                        Rectangle {
+                                            property <length> mini-sq: 42px;
+                                            property <length> mini-board: mini-sq * 4;
+                                            property <bool> outside-coords: root.board-coordinates-index == 1;
+                                            property <length> board-x: outside-coords ? 18px : 12px;
+                                            property <length> board-y: outside-coords ? 6px : 12px;
+
+                                            width: 192px;
+                                            height: 192px;
+                                            border-radius: 6px;
+                                            background: #181b21;
+                                            border-width: 1px;
+                                            border-color: #333944;
+
+                                            if outside-coords : Rectangle {
+                                                x: 2px;
+                                                y: parent.board-y;
+                                                width: 13px;
+                                                height: parent.mini-board;
+
+                                                for label[idx] in ["4", "3", "2", "1"] : Text {
+                                                    x: 0px;
+                                                    y: idx * mini-sq;
+                                                    width: parent.width;
+                                                    height: mini-sq;
+                                                    text: label;
+                                                    color: #94a3b8;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: right;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            if outside-coords : Rectangle {
+                                                x: parent.board-x;
+                                                y: parent.board-y + parent.mini-board + 1px;
+                                                width: parent.mini-board;
+                                                height: 15px;
+
+                                                for label[idx] in ["e", "f", "g", "h"] : Text {
+                                                    x: idx * mini-sq;
+                                                    y: 0px;
+                                                    width: mini-sq;
+                                                    height: parent.height;
+                                                    text: label;
+                                                    color: #94a3b8;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                x: parent.board-x;
+                                                y: parent.board-y;
+                                                width: parent.mini-board;
+                                                height: parent.mini-board;
+                                                border-radius: 2px;
+                                                clip: true;
+
+                                                // Bottom-right 4x4 quadrant (e4..h1) of the 8x8 texture.
+                                                if root.preview-textured : Image {
+                                                    x: -parent.width;
+                                                    y: -parent.height;
+                                                    width: parent.width * 2;
+                                                    height: parent.height * 2;
+                                                    source: root.preview-texture;
+                                                    image-fit: fill;
+                                                }
+
+                                                for sq in root.preview-squares : Rectangle {
+                                                    x: sq.col * mini-sq;
+                                                    y: sq.row * mini-sq;
+                                                    width: mini-sq;
+                                                    height: mini-sq;
+                                                    background: root.preview-textured ? transparent
+                                                        : (sq.is-light ? root.preview-light-color : root.preview-dark-color);
+
+                                                    if sq.is-last-move : Rectangle {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        background: #9bc70068;
+                                                    }
+
+                                                    if sq.is-selected : Rectangle {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        background: #14551e75;
+                                                    }
+
+                                                    if sq.is-check : Rectangle {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        background: @radial-gradient(circle, #ff2020dd 0%, #d41414aa 55%, #b8000033 100%);
+                                                    }
+
+                                                    if sq.rank-label != "" : Text {
+                                                        x: 2px;
+                                                        y: 1px;
+                                                        text: sq.rank-label;
+                                                        font-size: 9px;
+                                                        font-weight: 700;
+                                                        color: sq.is-light ? root.preview-dark-color : root.preview-light-color;
+                                                    }
+
+                                                    if sq.file-label != "" : Text {
+                                                        x: parent.width - self.width - 3px;
+                                                        y: parent.height - self.height - 1px;
+                                                        text: sq.file-label;
+                                                        font-size: 9px;
+                                                        font-weight: 700;
+                                                        color: sq.is-light ? root.preview-dark-color : root.preview-light-color;
+                                                    }
+
+                                                    if sq.has-piece : Image {
+                                                        source: sq.piece;
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        image-fit: contain;
+                                                    }
+
+                                                    if sq.is-legal-target && !sq.has-piece : Rectangle {
+                                                        width: mini-sq * 0.30;
+                                                        height: mini-sq * 0.30;
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: self.width / 2;
+                                                        background: #14551e66;
+                                                    }
+
+                                                    if sq.is-legal-target && sq.has-piece : Rectangle {
+                                                        width: mini-sq * 0.92;
+                                                        height: mini-sq * 0.92;
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: self.width / 2;
+                                                        border-width: 3px;
+                                                        border-color: #14551e75;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Coordinates & highlight toggles.
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 8px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: "Coordinates";
+                                                color: #f1f5f9;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    height: 28px;
+                                                    label: "Inside";
+                                                    active: root.board-coordinates-index == 0;
+                                                    clicked => { root.board-coordinates-selected(0); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    height: 28px;
+                                                    label: "Outside";
+                                                    active: root.board-coordinates-index == 1;
+                                                    clicked => { root.board-coordinates-selected(1); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    height: 28px;
+                                                    label: "Hidden";
+                                                    active: root.board-coordinates-index == 2;
+                                                    clicked => { root.board-coordinates-selected(2); }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 1px;
+                                                background: #333944;
+                                            }
+
+                                            Text {
+                                                text: "Highlights";
+                                                color: #f1f5f9;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                            }
+
+                                            CompactToggleRow {
+                                                title: "Last move";
+                                                checked: root.highlight-last-move;
+                                                toggled(v) => { root.highlight-last-move-toggled(v); }
+                                            }
+
+                                            CompactToggleRow {
+                                                title: "King in check";
+                                                checked: root.highlight-check;
+                                                toggled(v) => { root.highlight-check-toggled(v); }
+                                            }
+
+                                            CompactToggleRow {
+                                                title: "Legal move dots";
+                                                checked: root.show-legal-moves;
+                                                toggled(v) => { root.show-legal-moves-toggled(v); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Piece sets swatch grid.
+                                PrefCard {
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: "Piece set";
+                                            color: #f1f5f9;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: root.current-pieces-name;
+                                            color: #93c5fd;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
                                     }
 
-                                    Text {
-                                        text: "Piece set: " + root.current-pieces-id + "  ·  Board theme: " + root.current-theme-id;
-                                        color: #cbd5e1;
-                                        font-size: 12px;
+                                    VerticalLayout {
+                                        spacing: 8px;
+
+                                        for row in root.piece-set-rows : HorizontalLayout {
+                                            spacing: 8px;
+
+                                            for item in row.items : PieceSetTile {
+                                                horizontal-stretch: 1;
+                                                item: item;
+                                                light-square-color: root.preview-light-color;
+                                                dark-square-color: root.preview-dark-color;
+                                                selected(id) => { root.piece-set-selected(id); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Board themes swatch grid (Featured first, then all others).
+                                PrefCard {
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: "Board theme";
+                                            color: #f1f5f9;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: root.current-theme-name;
+                                            color: #93c5fd;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
                                     }
 
-                                    Text {
-                                        text: "Live piece-set and board-theme pickers, coordinate options, and highlight toggles will be added in M5.3.";
+                                    if root.featured-theme-rows.length > 0 : Text {
+                                        text: "FEATURED";
                                         color: #8b949e;
-                                        font-size: 11px;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.6px;
+                                    }
+
+                                    if root.featured-theme-rows.length > 0 : VerticalLayout {
+                                        spacing: 8px;
+
+                                        for row in root.featured-theme-rows : HorizontalLayout {
+                                            spacing: 8px;
+
+                                            for item in row.items : BoardThemeTile {
+                                                horizontal-stretch: 1;
+                                                item: item;
+                                                selected(id) => { root.board-theme-selected(id); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.more-theme-rows.length > 0 : Text {
+                                        text: "MORE THEMES";
+                                        color: #8b949e;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.6px;
+                                    }
+
+                                    if root.more-theme-rows.length > 0 : VerticalLayout {
+                                        spacing: 8px;
+
+                                        for row in root.more-theme-rows : HorizontalLayout {
+                                            spacing: 8px;
+
+                                            for item in row.items : BoardThemeTile {
+                                                horizontal-stretch: 1;
+                                                item: item;
+                                                selected(id) => { root.board-theme-selected(id); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.user-assets-hint != "" : Text {
+                                        text: root.user-assets-hint;
+                                        color: #64748b;
+                                        font-size: 10px;
                                         wrap: word-wrap;
                                     }
                                 }

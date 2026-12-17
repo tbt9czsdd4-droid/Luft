@@ -33,14 +33,14 @@ pub use arrows::{
 };
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
-    SquareView, grid_to_square, normalized_to_square, piece_asset_code, project_promotion_choices,
-    project_squares, promotion_role_from_index, square_to_grid,
+    SquareView, grid_to_square, normalized_to_square, outside_coordinate_labels, piece_asset_code,
+    project_promotion_choices, project_squares, promotion_role_from_index, square_to_grid,
 };
 pub use config::{
-    AnalysisConfig, AppConfig, BoardConfig, CONFIG_PATH_ENV, CONFIG_SCHEMA_VERSION,
-    ConfigLoadResult, ConfigStore, EngineKindOverride, EngineProfile, EvalBarPlacement,
-    GeneralConfig, ScorePov, UciOptionValue, backup_path_for, load_config, load_config_from_path,
-    resolve_config_path, save_config_to_path,
+    AnalysisConfig, AppConfig, BoardConfig, BoardCoordinates, CONFIG_PATH_ENV,
+    CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore, EngineKindOverride, EngineProfile,
+    EvalBarPlacement, GeneralConfig, ScorePov, UciOptionValue, backup_path_for, load_config,
+    load_config_from_path, resolve_config_path, save_config_to_path,
 };
 pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
@@ -57,7 +57,8 @@ pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preferences::{
     PreferenceUpdate, ShortcutOverviewRow, format_loss, format_node_limit_input,
-    format_visit_share_percent, parse_node_limit, project_shortcuts_overview,
+    format_visit_share_percent, parse_node_limit, piece_set_display_name,
+    project_shortcuts_overview,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};

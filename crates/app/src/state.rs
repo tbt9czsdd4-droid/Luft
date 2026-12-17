@@ -13,7 +13,7 @@ use luft_core::{
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
-use crate::config::{AppConfig, EvalBarPlacement, ScorePov};
+use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
@@ -88,6 +88,10 @@ pub struct AppState {
     store: PgnStore,
     current: NodeId,
     board_flipped: bool,
+    board_coordinates: BoardCoordinates,
+    highlight_last_move: bool,
+    highlight_check: bool,
+    show_legal_moves: bool,
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
@@ -123,6 +127,10 @@ impl AppState {
             store,
             current,
             board_flipped: false,
+            board_coordinates: BoardCoordinates::default(),
+            highlight_last_move: true,
+            highlight_check: true,
+            show_legal_moves: true,
             selected_square: None,
             pending_promotion: None,
             show_engine_arrows: true,
@@ -139,12 +147,16 @@ impl AppState {
         }
     }
 
-    /// Apply startup view defaults from persisted [`AppConfig`] (`[general]` and `[analysis]`).
+    /// Apply startup view defaults from persisted [`AppConfig`] (`[general]`, `[board]`, `[analysis]`).
     pub fn apply_config_defaults(&mut self, config: &AppConfig) {
         self.score_pov = config.general.score_pov;
         let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
         self.show_eval_bar = show_eval_bar;
         self.eval_bar_side = eval_bar_side;
+        self.board_coordinates = config.board.coordinates;
+        self.highlight_last_move = config.board.highlight_last_move;
+        self.highlight_check = config.board.highlight_check;
+        self.show_legal_moves = config.board.show_legal_moves;
         self.show_engine_arrows = config.analysis.show_arrows;
         self.arrow_label = config.analysis.arrow_label;
         self.show_next_move_arrow = config.analysis.show_next_move_arrow;
@@ -219,6 +231,26 @@ impl AppState {
     /// True if Black is oriented at the bottom of the board.
     pub const fn board_flipped(&self) -> bool {
         self.board_flipped
+    }
+
+    /// Coordinate placement mode (`inside`, `outside`, or `none`).
+    pub const fn board_coordinates(&self) -> BoardCoordinates {
+        self.board_coordinates
+    }
+
+    /// Whether the last move's origin and destination squares are highlighted.
+    pub const fn highlight_last_move(&self) -> bool {
+        self.highlight_last_move
+    }
+
+    /// Whether a king in check receives the red check highlight.
+    pub const fn highlight_check(&self) -> bool {
+        self.highlight_check
+    }
+
+    /// Whether legal destination dots/rings are shown when a piece is selected.
+    pub const fn show_legal_moves(&self) -> bool {
+        self.show_legal_moves
     }
 
     /// Currently selected origin square for click-click move input, if any.
@@ -590,6 +622,25 @@ impl AppState {
                         self.show_eval_bar = false;
                     }
                 }
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::BoardPieces(_) | PreferenceUpdate::BoardTheme(_) => {
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::BoardCoordinates(coords) => {
+                self.board_coordinates = coords;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::HighlightLastMove(show) => {
+                self.highlight_last_move = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::HighlightCheck(show) => {
+                self.highlight_check = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ShowLegalMoves(show) => {
+                self.show_legal_moves = show;
                 effects.push(Effect::SyncBoard);
             }
             PreferenceUpdate::ShowArrows(show) => {

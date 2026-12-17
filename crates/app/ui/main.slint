@@ -1,5 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
-export { PreferencesWindow, ShortcutItem } from "preferences.slint";
+export {
+    BoardThemeOption,
+    BoardThemeRow,
+    PieceSetOption,
+    PieceSetRow,
+    PreferencesWindow,
+    PreviewSquare,
+    ShortcutItem,
+} from "preferences.slint";
 
 export struct BoardSquare {
     col: int,
@@ -158,6 +166,10 @@ export component MainWindow inherits Window {
     // Whole-board texture of the board theme; squares are transparent while it is shown.
     in property <bool> board-textured: false;
     in property <image> board-texture;
+    // Outside coordinate rim (ranks left of board, files below board).
+    in property <bool> show-outside-coords: false;
+    in property <[string]> outside-rank-labels: ["8", "7", "6", "5", "4", "3", "2", "1"];
+    in property <[string]> outside-file-labels: ["a", "b", "c", "d", "e", "f", "g", "h"];
 
     // Drag ghost overlay (updated directly as scalars for smooth dragging).
     in property <bool> drag-active: false;
@@ -260,17 +272,20 @@ export component MainWindow inherits Window {
     property <length> eval-bar-width: Math.round(Math.max(18px, Math.min(30px, content-height * 0.035)) / 1px) * 1px;
     property <length> eval-bar-gap: 6px;
     property <length> eval-bar-space: root.eval-bar.visible ? eval-bar-width + eval-bar-gap : 0px;
+    property <length> coord-gutter: root.show-outside-coords ? 18px : 0px;
     property <length> available-size: Math.max(
         0px,
         Math.min(
-            board-area-width - 2 * board-padding - eval-bar-space,
-            content-height - 2 * board-padding
+            board-area-width - 2 * board-padding - eval-bar-space - coord-gutter,
+            content-height - 2 * board-padding - coord-gutter
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     property <length> board-size: square-size * 8;
-    property <length> board-x: (board-area-width - board-size - eval-bar-space) / 2 + (root.eval-bar.left ? eval-bar-space : 0px);
-    property <length> board-y: (content-height - board-size) / 2;
+    property <length> board-x: (board-area-width - board-size - eval-bar-space - coord-gutter) / 2
+        + (root.eval-bar.left ? eval-bar-space : 0px)
+        + coord-gutter;
+    property <length> board-y: (content-height - board-size - coord-gutter) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     public function ensure-move-visible(row-y: float, row-h: float) {
@@ -712,7 +727,7 @@ export component MainWindow inherits Window {
             property <color> white-color: #f2f2f2;
             property <color> black-color: #403d39;
             property <length> text-inset: Math.max(2px, eval-bar-width * 0.15);
-            x: root.eval-bar.left ? board-x - eval-bar-gap - eval-bar-width : board-x + board-size + eval-bar-gap;
+            x: root.eval-bar.left ? board-x - coord-gutter - eval-bar-gap - eval-bar-width : board-x + board-size + eval-bar-gap;
             y: board-y;
             width: eval-bar-width;
             height: board-size;
@@ -748,6 +763,47 @@ export component MainWindow inherits Window {
                 overflow: clip;
                 // Dark text on White's segment, light text on Black's.
                 color: root.eval-bar.text-at-bottom == root.eval-bar.bottom-is-white ? #303030 : #e8e8e8;
+            }
+        }
+
+        // Outside board coordinates (ranks on the left rim, files on the bottom rim).
+        if root.show-outside-coords : Rectangle {
+            x: board-x - coord-gutter;
+            y: board-y;
+            width: coord-gutter - 3px;
+            height: board-size;
+
+            for rank[idx] in root.outside-rank-labels : Text {
+                x: 0px;
+                y: idx * square-size;
+                width: parent.width;
+                height: square-size;
+                text: rank;
+                color: #94a3b8;
+                font-size: Math.max(10px, Math.min(13px, coord-font-size));
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.show-outside-coords : Rectangle {
+            x: board-x;
+            y: board-y + board-size + 2px;
+            width: board-size;
+            height: coord-gutter - 2px;
+
+            for file[idx] in root.outside-file-labels : Text {
+                x: idx * square-size;
+                y: 0px;
+                width: square-size;
+                height: parent.height;
+                text: file;
+                color: #94a3b8;
+                font-size: Math.max(10px, Math.min(13px, coord-font-size));
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
 

@@ -7,6 +7,7 @@
 use luft_core::{Color, File, Piece, Rank, Role, Square};
 
 use crate::action::Action;
+use crate::config::BoardCoordinates;
 use crate::preview::BoardPreview;
 use crate::state::{AppState, Effect, PendingPromotion};
 
@@ -96,6 +97,22 @@ pub struct PromotionChoiceView {
     pub piece: Piece,
 }
 
+/// Rank (top-to-bottom) and file (left-to-right) labels for the outer board rim.
+#[must_use]
+pub const fn outside_coordinate_labels(flipped: bool) -> ([char; 8], [char; 8]) {
+    if flipped {
+        (
+            ['1', '2', '3', '4', '5', '6', '7', '8'],
+            ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a'],
+        )
+    } else {
+        (
+            ['8', '7', '6', '5', '4', '3', '2', '1'],
+            ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'],
+        )
+    }
+}
+
 /// Build the 64 display squares in row-major order (`row 0..8`, `col 0..8`) from [`AppState`]
 /// and the current [`BoardPointerController`] drag state.
 ///
@@ -107,6 +124,10 @@ pub fn project_squares(
     preview: Option<&BoardPreview>,
 ) -> Vec<SquareView> {
     let flipped = state.board_flipped();
+    let show_inside_coords = state.board_coordinates() == BoardCoordinates::Inside;
+    let highlight_last_move = state.highlight_last_move();
+    let highlight_check = state.highlight_check();
+    let show_legal_moves = state.show_legal_moves();
     let (position, last_move, selected, legal_targets, drag_origin, drag_hover) = match preview {
         Some(preview) => (
             &preview.position,
@@ -134,20 +155,21 @@ pub fn project_squares(
                 continue;
             };
             let is_light = (col + row).is_multiple_of(2);
-            let is_last_move = last_move.is_some_and(|(from, to)| square == from || square == to);
+            let is_last_move = highlight_last_move
+                && last_move.is_some_and(|(from, to)| square == from || square == to);
             let is_selected = selected == Some(square);
-            let is_check = checked_king == Some(square);
-            let is_legal_target = legal_targets.contains(&square);
+            let is_check = highlight_check && checked_king == Some(square);
+            let is_legal_target = show_legal_moves && legal_targets.contains(&square);
             let is_drag_target = drag_hover == Some(square) && drag_origin != Some(square);
             let piece = position.piece_at(square);
             let hide_piece = drag_origin == Some(square);
 
-            let rank_label = if col == 0 {
+            let rank_label = if show_inside_coords && col == 0 {
                 Some(square.rank().char())
             } else {
                 None
             };
-            let file_label = if row == 7 {
+            let file_label = if show_inside_coords && row == 7 {
                 Some(square.file().char())
             } else {
                 None
@@ -735,6 +757,76 @@ mod tests {
         assert_eq!(
             state.current_node().incoming().map(|m| m.san.as_str()),
             Some("a8=Q+")
+        );
+    }
+
+    #[test]
+    fn projection_respects_coordinate_mode_and_highlight_toggles() {
+        use crate::preferences::PreferenceUpdate;
+
+        let mut state = AppState::new();
+        let pointer = BoardPointerController::new();
+        // Play Fool's Mate (1. f3 e5 2. g4 Qh4#), then step back one ply to select a piece too.
+        for san in ["f3", "e5", "g4", "Qh4#"] {
+            state.apply(Action::PlaySanMove(san.to_string()));
+        }
+
+        // Outside & None hide inside square coordinate labels; outside labels flip with the board.
+        assert_eq!(
+            outside_coordinate_labels(false),
+            (
+                ['8', '7', '6', '5', '4', '3', '2', '1'],
+                ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+            )
+        );
+        assert_eq!(
+            outside_coordinate_labels(true),
+            (
+                ['1', '2', '3', '4', '5', '6', '7', '8'],
+                ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a']
+            )
+        );
+
+        for mode in [BoardCoordinates::Outside, BoardCoordinates::None] {
+            state.apply(Action::UpdatePreference(
+                PreferenceUpdate::BoardCoordinates(mode),
+            ));
+            let squares = project_squares(&state, &pointer, None);
+            assert!(
+                squares
+                    .iter()
+                    .all(|s| s.rank_label.is_none() && s.file_label.is_none()),
+                "inside labels must be hidden in {mode:?} mode"
+            );
+        }
+
+        // Disabling last-move and check highlights hides them on the projected squares.
+        state.apply(Action::UpdatePreference(
+            PreferenceUpdate::HighlightLastMove(false),
+        ));
+        state.apply(Action::UpdatePreference(PreferenceUpdate::HighlightCheck(
+            false,
+        )));
+        let squares = project_squares(&state, &pointer, None);
+        assert!(squares.iter().all(|s| !s.is_last_move && !s.is_check));
+
+        // Disabling legal-move indicators hides legal target dots/rings while keeping selection.
+        state.apply(Action::PrevMove);
+        state.apply(Action::ClickSquare(Square::D8));
+        assert!(
+            project_squares(&state, &pointer, None)
+                .iter()
+                .any(|s| s.is_legal_target)
+        );
+        state.apply(Action::UpdatePreference(PreferenceUpdate::ShowLegalMoves(
+            false,
+        )));
+        let squares = project_squares(&state, &pointer, None);
+        assert!(squares.iter().all(|s| !s.is_legal_target));
+        assert!(
+            squares
+                .iter()
+                .any(|s| s.square == Square::D8 && s.is_selected)
         );
     }
 }
