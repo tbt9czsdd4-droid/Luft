@@ -186,12 +186,95 @@ impl Eval {
             Color::Black => 1.0 - e,
         })
     }
+
+    /// Format this evaluation as a standard PGN `[%eval ...]` value (White POV, e.g.
+    /// `"0.18"`, `"-1.45"`, `"#2"`, `"#-3"`).
+    ///
+    /// Returns `None` when no evaluation source is present or for an already-checkmated
+    /// terminal position (`Mate { moves: 0 }`), matching standard PGN convention.
+    #[must_use]
+    pub fn to_pgn_eval(&self) -> Option<String> {
+        match self.score {
+            Some(Score::Mate { winner, moves }) => {
+                if moves == 0 {
+                    return None;
+                }
+                Some(match winner {
+                    Color::White => format!("#{moves}"),
+                    Color::Black => format!("#-{moves}"),
+                })
+            }
+            Some(Score::Cp(cp)) => Some(format_cp_as_pawns(cp)),
+            None => {
+                let e = self.expected_score()?;
+                Some(format_cp_as_pawns(expected_score_to_cp(e)))
+            }
+        }
+    }
+
+    /// Parse a standard PGN `[%eval ...]` value (White POV, e.g. `"0.18"`, `"+0.18"`,
+    /// `"-1.45"`, `"#2"`, `"#-3"`, or ChessBase/Scid `"0.35,24"`).
+    #[must_use]
+    pub fn from_pgn_eval(raw: &str) -> Option<Self> {
+        let token = raw.trim().split(',').next()?.trim();
+        if token.is_empty() {
+            return None;
+        }
+        if let Some(mate_str) = token.strip_prefix('#') {
+            let moves: i32 = mate_str.trim().parse().ok()?;
+            if moves == 0 {
+                return None;
+            }
+            let winner = if moves > 0 {
+                Color::White
+            } else {
+                Color::Black
+            };
+            return Some(Self {
+                score: Some(Score::Mate {
+                    winner,
+                    moves: moves.unsigned_abs(),
+                }),
+                ..Self::default()
+            });
+        }
+        let pawns: f64 = token.parse().ok()?;
+        if !pawns.is_finite() {
+            return None;
+        }
+        let cp = (pawns * 100.0)
+            .round()
+            .clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX)) as i32;
+        Some(Self {
+            score: Some(Score::Cp(cp)),
+            ..Self::default()
+        })
+    }
+}
+
+fn format_cp_as_pawns(cp: i32) -> String {
+    if cp == 0 {
+        "0.00".to_owned()
+    } else {
+        format!("{:.2}", f64::from(cp) / 100.0)
+    }
 }
 
 /// Maps White-POV centipawns to an expected score in `[0, 1]` via [`CP_LOGISTIC_SLOPE`].
 #[must_use]
 pub fn cp_to_expected_score(cp: i32) -> f64 {
     1.0 / (1.0 + (-CP_LOGISTIC_SLOPE * f64::from(cp)).exp())
+}
+
+/// Inverse of [`cp_to_expected_score`], clamped to `[-9999, 9999]` centipawns.
+#[must_use]
+pub fn expected_score_to_cp(e: f64) -> i32 {
+    if !e.is_finite() {
+        return 0;
+    }
+    let clamped = e.clamp(1e-6, 1.0 - 1e-6);
+    let cp = ((clamped / (1.0 - clamped)).ln() / CP_LOGISTIC_SLOPE).round();
+    cp.clamp(-9999.0, 9999.0) as i32
 }
 
 /// Search algorithm family of a UCI engine.
@@ -512,5 +595,94 @@ mod tests {
             detect_engine_kind("Lc0 v0.33", Some(EngineKind::AlphaBeta)),
             EngineKind::AlphaBeta
         );
+    }
+
+    #[test]
+    fn pgn_eval_formats_and_parses_cp_mate_wdl_and_edge_cases() {
+        let pos_cp = Eval {
+            score: Some(Score::Cp(18)),
+            ..Eval::default()
+        };
+        assert_eq!(pos_cp.to_pgn_eval().as_deref(), Some("0.18"));
+        assert_eq!(Eval::from_pgn_eval("0.18"), Some(pos_cp));
+        assert_eq!(Eval::from_pgn_eval("+0.18"), Some(pos_cp));
+        assert_eq!(Eval::from_pgn_eval("0.18,24"), Some(pos_cp));
+
+        let neg_cp = Eval {
+            score: Some(Score::Cp(-145)),
+            ..Eval::default()
+        };
+        assert_eq!(neg_cp.to_pgn_eval().as_deref(), Some("-1.45"));
+        assert_eq!(Eval::from_pgn_eval("-1.45"), Some(neg_cp));
+
+        let zero_cp = Eval {
+            score: Some(Score::Cp(0)),
+            ..Eval::default()
+        };
+        assert_eq!(zero_cp.to_pgn_eval().as_deref(), Some("0.00"));
+        assert_eq!(Eval::from_pgn_eval("-0.00"), Some(zero_cp));
+
+        let white_mate = Eval {
+            score: Some(Score::Mate {
+                winner: Color::White,
+                moves: 2,
+            }),
+            ..Eval::default()
+        };
+        assert_eq!(white_mate.to_pgn_eval().as_deref(), Some("#2"));
+        assert_eq!(Eval::from_pgn_eval("#2"), Some(white_mate));
+        assert_eq!(Eval::from_pgn_eval("#+2"), Some(white_mate));
+
+        let black_mate = Eval {
+            score: Some(Score::Mate {
+                winner: Color::Black,
+                moves: 3,
+            }),
+            ..Eval::default()
+        };
+        assert_eq!(black_mate.to_pgn_eval().as_deref(), Some("#-3"));
+        assert_eq!(Eval::from_pgn_eval("#-3"), Some(black_mate));
+
+        // Terminal mate-in-0 omits [%eval] and `#0` is ambiguous without board context.
+        let checkmated = Eval {
+            score: Some(Score::Mate {
+                winner: Color::White,
+                moves: 0,
+            }),
+            ..Eval::default()
+        };
+        assert_eq!(checkmated.to_pgn_eval(), None);
+        assert_eq!(Eval::from_pgn_eval("#0"), None);
+        assert_eq!(Eval::from_pgn_eval(""), None);
+        assert_eq!(Eval::from_pgn_eval("NaN"), None);
+        assert_eq!(Eval::from_pgn_eval("inf"), None);
+        assert_eq!(Eval::default().to_pgn_eval(), None);
+
+        // WDL-only and Q-only evaluations fall back to inverse-logistic centipawns.
+        let wdl_even = Eval {
+            wdl: Some(Wdl {
+                win: 250,
+                draw: 500,
+                loss: 250,
+            }),
+            ..Eval::default()
+        };
+        assert_eq!(wdl_even.to_pgn_eval().as_deref(), Some("0.00"));
+
+        let q_better = Eval {
+            q: Some(0.5),
+            ..Eval::default()
+        };
+        let q_str = q_better.to_pgn_eval().expect("q-only pgn eval");
+        let reparsed = Eval::from_pgn_eval(&q_str).expect("reparse q eval");
+        let e_orig = q_better.expected_score().expect("orig e");
+        let e_back = reparsed.expected_score().expect("reparsed e");
+        assert!((e_orig - e_back).abs() < 0.005);
+
+        assert_eq!(expected_score_to_cp(cp_to_expected_score(150)), 150);
+        assert_eq!(expected_score_to_cp(cp_to_expected_score(-275)), -275);
+        assert_eq!(expected_score_to_cp(f64::NAN), 0);
+        assert!(expected_score_to_cp(1.0) > 0);
+        assert!(expected_score_to_cp(0.0) < 0);
     }
 }

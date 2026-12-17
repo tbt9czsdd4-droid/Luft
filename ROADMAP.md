@@ -98,7 +98,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ## M7: Game analysis and auto-annotation
 
-- [ ] **M7.1** Implement move classification and auto-annotation in `crates/core`: classify moves by `E` lost (configurable thresholds, defaulting near 0.05 / 0.10 / 0.20 for `?!`, `?`, `??`), emit NAGs, `[%eval]` tags, short notes, and best-line variations, tagged so generated annotations can be stripped in one action without overwriting user annotations; unit tests.
+- [x] **M7.1** Implement move classification and auto-annotation in `crates/core`: classify moves by `E` lost (configurable thresholds, defaulting near 0.05 / 0.10 / 0.20 for `?!`, `?`, `??`), emit NAGs, `[%eval]` tags, short notes, and best-line variations, tagged so generated annotations can be stripped in one action without overwriting user annotations; unit tests.
 - [ ] **M7.2** Build batch game-analysis runner in `crates/engine`: iterate move range and selected sides in chosen direction (backwards default for alpha-beta, forwards for Lc0), apply per-move limit (`movetime`, `depth` for alpha-beta, or `nodes` for Lc0), report progress, and handle cancellation cleanly.
 - [ ] **M7.3** Build Whole-Game Analysis dialog (`Ctrl+Shift+A`) and progress/cancel controls: engine and limit pickers (hiding depth for MCTS), range/sides/direction options, live board following, per-node cache population, and "Remove auto-annotations" action.
 - [ ] **M7.4** Add a simple clickable move-number vs evaluation graph under the move list showing `E` across the main line.

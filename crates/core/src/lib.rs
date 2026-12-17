@@ -2,6 +2,7 @@
 //!
 //! This crate intentionally has no UI or threading dependencies.
 
+pub mod annotate;
 pub mod annotations;
 pub mod chess;
 pub mod error;
@@ -10,12 +11,19 @@ pub mod fen;
 pub mod pgn;
 pub mod tree;
 
+pub use annotate::{
+    AUTO_TAG_COMMAND, AutoAnnotateOptions, AutoAnnotateSummary, ClassificationThresholds,
+    DEFAULT_MAX_VARIATION_PLIES, MoveAnnotationOutcome, MoveAssessment, MoveClassification,
+    PositionAnalysis, StripAutoAnnotationsSummary, annotate_move, annotate_nodes, classify_loss,
+    classify_move, eval_for_terminal_position, expected_score_loss, format_auto_note,
+    has_auto_annotations, strip_auto_annotations,
+};
 pub use annotations::{BoardDrawing, CommentCommand, DrawingColor, Nag, NodeAnnotations};
 pub use chess::{MoveRecord, PositionState, standard_castle_king_dest};
 pub use error::CoreError;
 pub use eval::{
     CP_LOGISTIC_SLOPE, EngineKind, Eval, Score, ScoreBound, UciEval, UciScore, Wdl,
-    cp_to_expected_score, detect_engine_kind,
+    cp_to_expected_score, detect_engine_kind, expected_score_to_cp,
 };
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
 pub use pgn::{

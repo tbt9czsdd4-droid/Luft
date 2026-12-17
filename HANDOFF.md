@@ -1,23 +1,21 @@
-# Handoff: 2026-12-17, after M6.3 & M0 spike cleanup (M6 gate)
+# Handoff: 2026-12-17, after M7.1
 
 ## State
-- Milestone: **M6 Drawing and annotations** (3/3 done — ready for **M7.1** once user finishes any M6 visual check).
-- Last commit: `M6.3: Remove temporary M0 drawing and engine spike code`.
-- Build and tests: green (`./scripts/check.sh`, 194 offline tests passing, 2 `#[ignore]` live tests; `dev-mcp` feature builds cleanly).
+- Milestone: **M7 Game analysis and auto-annotation** (1/4 done — **M7.1** complete).
+- Last commit: `M7.1: Implement move classification and auto-annotation in core`.
+- Build and tests: green (`./scripts/check.sh`, 204 offline tests passing, 2 `#[ignore]` live tests).
 
-## Done in M6.3 (+ M6 cleanup)
-- `crates/core/src/annotations.rs`: added `NodeAnnotations::move_nag()` helper (returns active `$1`–`$6` move-assessment NAG).
-- `crates/app/src/movelist.rs`: projected per-node `has_comment` indicators (`white_has_comment`, `black_has_comment`, `MoveTokenView::has_comment`) plus active node `current_comment` and `current_move_nag` on `MoveListView`.
-- `crates/app/src/menu.rs`: added `MoveContextCommand` (`promote-variation`, `promote-to-main-line`, `edit-comment`, `nag-1`..`nag-6`, `nag-clear`, `delete-from-here`) and `project_move_context_menu(tree, target)` with unit tests.
-- `crates/app/ui/main.slint` & `crates/app/src/main.rs`:
-  - Added multi-line scrollable node comment editor under the move list (prose only via `Action::SetComment`, preserving `[%cal]`/`[%csl]`/`[%eval]`/`[%clk]` and other `[%...]` tags), with `Esc` returning focus to `key-handler`.
-  - Wired focus-aware shortcut suppression (`comment-focused` clears `NoTextInput` `MenuBar` shortcuts and passes `text_input_focused` to `Keymap::lookup`; `capture-key-pressed` handles `Esc` and `Global` `Alt+1`–`Alt+6` without inserting digits).
-  - Added compact clickable NAG toggle chips (`!`, `?`, `!!`, `??`, `!?`, `?!`) in the comment header and subtle comment-indicator dots on annotated moves in the move list.
-  - Added shared `ContextMenuArea` on move-list cells, variation chips, and the `Start` button (Promote Variation, Promote to Main Line, Edit Comment, Set NAG submenu with checkable `$1`–`$6` + Clear NAG, Delete From Here).
-  - Removed temporary M0 `--spike-draw` / `--spike-engine` CLI flags, HUD bars, and modules (`crates/app/src/spike_draw.rs`, `crates/app/src/spike_engine.rs`, `crates/engine/src/spike.rs`).
+## Done in M7.1
+- `crates/core/src/eval.rs`:
+  - Added `Eval::to_pgn_eval()` (White-POV cp like `"0.18"` / `"-1.45"`, mate `"#2"` / `"#-3"`, `None` on terminal `Mate { moves: 0 }`, inverse-logistic fallback via `expected_score_to_cp` when only WDL/Q exists) and `Eval::from_pgn_eval()` (accepting optional `,depth` suffix for M7.4 eval graph and PGN loading).
+- `crates/core/src/annotate.rs` (re-exported from `crates/core/src/lib.rs`):
+  - Added `ClassificationThresholds` (defaults `0.05` / `0.10` / `0.20` for `?!` / `?` / `??`, with `normalized()`), `MoveClassification`, `MoveAssessment`, `expected_score_loss`, `classify_loss` (with `1e-12` IEEE-754 decimal-delta tolerance), `classify_move` (`played_is_best` prevents false flags from horizon drift), `eval_for_terminal_position`, and `format_auto_note`.
+  - Added `PositionAnalysis`, `AutoAnnotateOptions`, `annotate_move` (supports incremental forwards & backwards streaming and idempotent re-annotation), `annotate_nodes`, `has_auto_annotations`, and `strip_auto_annotations`.
+  - Tagged generated `[%eval]`, NAGs, short notes, and variation lengths in `[%luft eval=...;nag=...;note=...;var=...]` (`extra_commands`), keeping user prose clean in the editor, surviving PGN save/reload, never overwriting existing user annotations/variations, and preserving post-annotation user edits, extensions, sub-variations, or promoted lines during stripping.
+  - Added 10 new unit tests across `eval.rs` and `annotate.rs` (classification, mates, terminal positions, full-game PGN round-trip + strip, user-annotation preservation, post-edit strip resilience, backwards streaming/re-annotation, Chess960 castling PV, option toggles).
 
 ## Next
-- Start **M7.1** (move classification and auto-annotation in `crates/core`: classify moves by `E` lost with configurable thresholds near 0.05 / 0.10 / 0.20 for `?!`, `?`, `??`, emit NAGs, `[%eval]`, short notes, and best-line variations tagged so generated annotations can be stripped in one action without overwriting user annotations, plus unit tests).
+- Start **M7.2**: build batch game-analysis runner in `crates/engine` (iterate move range and selected sides in chosen direction—backwards default for alpha-beta, forwards for Lc0—apply per-move limit `movetime` / `depth` for alpha-beta / `nodes` for Lc0, report progress, and handle cancellation cleanly, with deterministic unit tests).
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
