@@ -163,6 +163,54 @@ export struct MenuChoice {
     active: bool,
 }
 
+// Dynamic menu shortcut entry projected from Rust `Keymap`.
+export struct MenuShortcut {
+    keys: keys,
+    no-text-input: bool,
+}
+
+export struct MenuShortcuts {
+    new-game: MenuShortcut,
+    open-pgn: MenuShortcut,
+    import-link: MenuShortcut,
+    save-pgn: MenuShortcut,
+    save-pgn-as: MenuShortcut,
+    copy-fen: MenuShortcut,
+    copy-pgn: MenuShortcut,
+    smart-paste: MenuShortcut,
+    preferences: MenuShortcut,
+    flip-board: MenuShortcut,
+    clear-drawings: MenuShortcut,
+    show-engine-arrows: MenuShortcut,
+    show-eval-bar: MenuShortcut,
+    toggle-analysis: MenuShortcut,
+    whole-game-analysis: MenuShortcut,
+    remove-auto-annotations: MenuShortcut,
+    play-engine-line-1: MenuShortcut,
+    play-engine-line-2: MenuShortcut,
+    play-engine-line-3: MenuShortcut,
+    play-engine-line-4: MenuShortcut,
+    first-move: MenuShortcut,
+    prev-move: MenuShortcut,
+    next-move: MenuShortcut,
+    last-move: MenuShortcut,
+    prev-variation: MenuShortcut,
+    next-variation: MenuShortcut,
+    variation-branch-point: MenuShortcut,
+    return-to-main-line: MenuShortcut,
+    promote-variation: MenuShortcut,
+    promote-to-main-line: MenuShortcut,
+    delete-from-here: MenuShortcut,
+    shortcut-help: MenuShortcut,
+}
+
+// One row in the `?` keyboard shortcut cheat-sheet overlay.
+export struct ShortcutHelpRow {
+    is-header: bool,
+    label: string,
+    shortcut: string,
+}
+
 component NavButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -508,6 +556,9 @@ export component MainWindow inherits Window {
     in property <string> batch-tally: "";
     in property <bool> batch-follow-board: true;
 
+    // Dynamic MenuBar shortcuts projected from Rust `Keymap` (M9.1).
+    in property <MenuShortcuts> menu-shortcuts;
+
     // Import from Link dialog overlay & non-blocking progress banner state (M8.3).
     in property <bool> link-import-open: false;
     in-out property <string> link-import-url: "";
@@ -517,7 +568,13 @@ export component MainWindow inherits Window {
     in property <bool> link-import-running: false;
     in property <string> link-import-status: "";
 
-    property <bool> modal-open: root.game-picker-open || root.game-analysis-open || root.link-import-open;
+    // Keyboard shortcut cheat-sheet overlay (`?`, M9.1).
+    in property <bool> shortcut-help-open: false;
+    in property <[ShortcutHelpRow]> shortcut-help-left;
+    in property <[ShortcutHelpRow]> shortcut-help-right;
+    in property <string> shortcut-help-tip: "Press ? or Esc to close";
+
+    property <bool> modal-open: root.game-picker-open || root.game-analysis-open || root.link-import-open || root.shortcut-help-open;
 
     // Non-fatal status / error banner in the move panel.
     in property <string> status-banner-text: "";
@@ -548,6 +605,8 @@ export component MainWindow inherits Window {
     callback link-import-submitted();
     callback link-import-closed();
     callback link-import-cancelled();
+    callback shortcut-help-closed();
+    callback shortcut-help-open-preferences();
     callback game-analysis-closed();
     callback game-analysis-engine-selected(string);
     callback game-analysis-limit-kind-selected(int);
@@ -642,7 +701,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "New Game";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + N);
+                shortcut: (root.modal-open || (root.menu-shortcuts.new-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.new-game.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("new-game");
@@ -652,7 +711,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Open PGN...";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + O);
+                shortcut: (root.modal-open || (root.menu-shortcuts.open-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.open-pgn.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("open-pgn");
@@ -662,6 +721,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Import from Link...";
                 enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.import-link.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.import-link.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("import-link");
@@ -671,7 +731,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Save PGN";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + S);
+                shortcut: (root.modal-open || (root.menu-shortcuts.save-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.save-pgn.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("save-pgn");
@@ -681,6 +741,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Save PGN As...";
                 enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.save-pgn-as.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.save-pgn-as.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("save-pgn-as");
@@ -705,7 +766,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Copy FEN";
                 enabled: !root.modal-open;
-                shortcut: (root.comment-focused || root.modal-open) ? @keys() : @keys(Control + C);
+                shortcut: (root.modal-open || (root.menu-shortcuts.copy-fen.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.copy-fen.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("copy-fen");
@@ -715,7 +776,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Copy PGN";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + Shift + C);
+                shortcut: (root.modal-open || (root.menu-shortcuts.copy-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.copy-pgn.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("copy-pgn");
@@ -727,7 +788,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Smart Paste";
                 enabled: !root.modal-open;
-                shortcut: (root.comment-focused || root.modal-open) ? @keys() : @keys(Control + V);
+                shortcut: (root.modal-open || (root.menu-shortcuts.smart-paste.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.smart-paste.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("smart-paste");
@@ -739,7 +800,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Preferences...";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + ",");
+                shortcut: (root.modal-open || (root.menu-shortcuts.preferences.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.preferences.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("preferences");
@@ -755,7 +816,7 @@ export component MainWindow inherits Window {
                 enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-board-flipped;
-                shortcut: root.comment-focused ? @keys() : @keys(F);
+                shortcut: (root.modal-open || (root.menu-shortcuts.flip-board.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.flip-board.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("flip-board");
@@ -765,7 +826,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Clear Drawings";
                 enabled: !root.modal-open && root.menu-has-drawings;
-                shortcut: root.comment-focused ? @keys() : @keys(C);
+                shortcut: (root.modal-open || (root.menu-shortcuts.clear-drawings.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.clear-drawings.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("clear-drawings");
@@ -779,7 +840,7 @@ export component MainWindow inherits Window {
                 enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-engine-arrows;
-                shortcut: root.comment-focused ? @keys() : @keys(A);
+                shortcut: (root.modal-open || (root.menu-shortcuts.show-engine-arrows.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-engine-arrows.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-engine-arrows");
@@ -819,7 +880,7 @@ export component MainWindow inherits Window {
                 enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-eval-bar;
-                shortcut: root.comment-focused ? @keys() : @keys(B);
+                shortcut: (root.modal-open || (root.menu-shortcuts.show-eval-bar.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-eval-bar.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-eval-bar");
@@ -863,7 +924,7 @@ export component MainWindow inherits Window {
                 enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-analysis-enabled;
-                shortcut: root.comment-focused ? @keys() : @keys(Space);
+                shortcut: (root.modal-open || (root.menu-shortcuts.toggle-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.toggle-analysis.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("toggle-analysis");
@@ -873,7 +934,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Whole-Game Analysis...";
                 enabled: !root.modal-open;
-                shortcut: @keys(Control + Shift + A);
+                shortcut: (root.modal-open || (root.menu-shortcuts.whole-game-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.whole-game-analysis.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("whole-game-analysis");
@@ -883,6 +944,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Remove Auto-Annotations";
                 enabled: !root.modal-open && root.menu-has-auto-annotations;
+                shortcut: (root.modal-open || (root.menu-shortcuts.remove-auto-annotations.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.remove-auto-annotations.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("remove-auto-annotations");
@@ -894,7 +956,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play Best Move";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(F1);
+                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-1.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-1.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-1");
@@ -904,7 +966,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 2nd Line";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(F2);
+                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-2.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-2.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-2");
@@ -914,7 +976,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 3rd Line";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(F3);
+                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-3.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-3.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-3");
@@ -924,7 +986,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Play 4th Line";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(F4);
+                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-4.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-4.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-4");
@@ -956,7 +1018,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "First Move";
                 enabled: !root.modal-open && root.menu-can-go-back;
-                shortcut: root.comment-focused ? @keys() : @keys(Home);
+                shortcut: (root.modal-open || (root.menu-shortcuts.first-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.first-move.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("first-move");
@@ -966,7 +1028,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Previous Move";
                 enabled: !root.modal-open && root.menu-can-go-back;
-                shortcut: root.comment-focused ? @keys() : @keys(LeftArrow);
+                shortcut: (root.modal-open || (root.menu-shortcuts.prev-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-move.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("prev-move");
@@ -976,7 +1038,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Next Move";
                 enabled: !root.modal-open && root.menu-can-go-forward;
-                shortcut: root.comment-focused ? @keys() : @keys(RightArrow);
+                shortcut: (root.modal-open || (root.menu-shortcuts.next-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-move.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("next-move");
@@ -986,7 +1048,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Last Move";
                 enabled: !root.modal-open && root.menu-can-go-forward;
-                shortcut: root.comment-focused ? @keys() : @keys(End);
+                shortcut: (root.modal-open || (root.menu-shortcuts.last-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.last-move.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("last-move");
@@ -998,7 +1060,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Previous Variation";
                 enabled: !root.modal-open && root.menu-can-prev-variation;
-                shortcut: root.comment-focused ? @keys() : @keys(UpArrow);
+                shortcut: (root.modal-open || (root.menu-shortcuts.prev-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-variation.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("prev-variation");
@@ -1008,7 +1070,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Next Variation";
                 enabled: !root.modal-open && root.menu-can-next-variation;
-                shortcut: root.comment-focused ? @keys() : @keys(DownArrow);
+                shortcut: (root.modal-open || (root.menu-shortcuts.next-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-variation.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("next-variation");
@@ -1020,7 +1082,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Variation Branch Point";
                 enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: root.comment-focused ? @keys() : @keys(Backspace);
+                shortcut: (root.modal-open || (root.menu-shortcuts.variation-branch-point.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.variation-branch-point.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("variation-branch-point");
@@ -1030,7 +1092,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Return to Main Line";
                 enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: @keys(Control + R);
+                shortcut: (root.modal-open || (root.menu-shortcuts.return-to-main-line.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.return-to-main-line.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("return-to-main-line");
@@ -1044,7 +1106,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Promote Variation";
                 enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: @keys(Control + UpArrow);
+                shortcut: (root.modal-open || (root.menu-shortcuts.promote-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.promote-variation.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("promote-variation");
@@ -1054,7 +1116,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Promote to Main Line";
                 enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: @keys(Control + L);
+                shortcut: (root.modal-open || (root.menu-shortcuts.promote-to-main-line.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.promote-to-main-line.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("promote-to-main-line");
@@ -1066,10 +1128,24 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Delete From Here";
                 enabled: !root.modal-open && root.menu-can-delete-from-here;
-                shortcut: root.comment-focused ? @keys() : @keys(Control + Backspace);
+                shortcut: (root.modal-open || (root.menu-shortcuts.delete-from-here.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.delete-from-here.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("delete-from-here");
+                }
+            }
+        }
+
+        Menu {
+            title: "Help";
+
+            MenuItem {
+                title: "Keyboard Shortcuts";
+                enabled: !root.modal-open || root.shortcut-help-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.shortcut-help.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.shortcut-help.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("shortcut-help");
                 }
             }
         }
@@ -3902,6 +3978,263 @@ export component MainWindow inherits Window {
                                 clicked => {
                                     root.link-import-submitted();
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Keyboard shortcut cheat-sheet overlay (`?`, Help -> Keyboard Shortcuts).
+        if root.shortcut-help-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #00000090;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    key-handler.focus();
+                    root.shortcut-help-closed();
+                }
+            }
+
+            shortcut-help-card := Rectangle {
+                width: Math.min(720px, Math.max(360px, parent.width - 48px));
+                height: Math.min(540px, Math.max(280px, parent.height - 48px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: #39414e;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: #000000b0;
+                clip: true;
+
+                // Absorb clicks inside the card so they do not trigger the backdrop.
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 0px;
+
+                    // Overlay header.
+                    Rectangle {
+                        height: 54px;
+                        background: #161920;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Keyboard Shortcuts";
+                                    color: #f8fafc;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "Active bindings · Customize anytime in Preferences → Shortcuts";
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            NavButton {
+                                width: 96px;
+                                label: "Customize…";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.shortcut-help-open-preferences();
+                                }
+                            }
+
+                            NavButton {
+                                width: 64px;
+                                label: "Close";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.shortcut-help-closed();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+                    }
+
+                    // Two-column scrollable shortcut grid.
+                    ScrollView {
+                        vertical-stretch: 1;
+
+                        HorizontalLayout {
+                            padding: 16px;
+                            spacing: 20px;
+
+                            // Left column: Navigation, Variations, Engine & Analysis.
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+
+                                for row in root.shortcut-help-left : Rectangle {
+                                    height: row.is-header ? 24px : 24px;
+
+                                    if row.is-header : Text {
+                                        x: 0px;
+                                        y: 6px;
+                                        width: parent.width;
+                                        text: row.label;
+                                        color: #93c5fd;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                    }
+
+                                    if !row.is-header : HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: row.label;
+                                            color: #e2e8f0;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        Rectangle {
+                                            min-width: 28px;
+                                            height: 20px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: #14171c;
+                                            border-width: 1px;
+                                            border-color: #39414e;
+
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+
+                                                Text {
+                                                    text: row.shortcut;
+                                                    color: #f1f5f9;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Right column: Board & View, File/Clipboard/App, Annotations.
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+
+                                for row in root.shortcut-help-right : Rectangle {
+                                    height: row.is-header ? 24px : 24px;
+
+                                    if row.is-header : Text {
+                                        x: 0px;
+                                        y: 6px;
+                                        width: parent.width;
+                                        text: row.label;
+                                        color: #93c5fd;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                    }
+
+                                    if !row.is-header : HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: row.label;
+                                            color: #e2e8f0;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        Rectangle {
+                                            min-width: 28px;
+                                            height: 20px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: #14171c;
+                                            border-width: 1px;
+                                            border-color: #39414e;
+
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+
+                                                Text {
+                                                    text: row.shortcut;
+                                                    color: #f1f5f9;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Overlay footer.
+                    Rectangle {
+                        height: 40px;
+                        background: #161920;
+
+                        Rectangle {
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.shortcut-help-tip;
+                                color: #7c8798;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }

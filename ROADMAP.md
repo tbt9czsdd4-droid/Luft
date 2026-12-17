@@ -119,7 +119,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ## M9: Polish and release
 
-- [ ] **M9.1** Review and refine default keyboard shortcuts with the user (including `Home`, `End`, `Backspace`, and navigation/variation bindings), add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
+- [x] **M9.1** Review and refine default keyboard shortcuts with the user (including `Home`, `End`, `Backspace`, and navigation/variation bindings), add remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and the `?` shortcut cheat-sheet overlay.
 - [ ] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
 - [ ] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
 - [ ] **M9.4** Set up release packaging (binary + `assets/`) for Linux, macOS, and Windows, and write user-facing `README.md` with screenshots and setup guide.
@@ -168,13 +168,13 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 - **Chess.com:** Re-check PubAPI for a single-game endpoint first; otherwise resolve players & month via `https://www.chess.com/callback/live/game/{id}` (or daily variant), then fetch `https://api.chess.com/pub/player/{user}/games/{YYYY}/{MM}` and match by numeric game ID against both `url` and PGN `Link` tag. Always send a `User-Agent` with app + contact info.
 
 ### Default keyboard shortcuts
-(`Ctrl` = `Cmd` on macOS; single-key shortcuts fire only when no text field has focus; defaults such as `Home`, `End`, and `Backspace` are provisional and scheduled for user review/refinement in `M9.1`.)
+(`Ctrl` = `Cmd` on macOS; single-key and text-editing shortcuts fire only when no text field has focus; all shortcuts except fixed `Esc` are remappable in Preferences → Shortcuts and persisted as overrides under `[shortcuts]` in `config.toml`.)
 
 | Action | Default |
 | --- | --- |
 | Start / stop analysis | `Space` |
 | Previous / next move | `Left`, `Right` |
-| First / last move | `Home`, `End` |
+| First / last move | `Shift+Left`, `Shift+Right` |
 | Previous / next variation at move | `Up`, `Down` |
 | Back to variation branch point | `Backspace` |
 | Return to main line | `Ctrl+R` |
@@ -188,10 +188,10 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 | Copy FEN / Copy PGN | `Ctrl+C`, `Ctrl+Shift+C` |
 | Open PGN / Save PGN / New game | `Ctrl+O`, `Ctrl+S`, `Ctrl+N` |
 | Whole-game analysis dialog | `Ctrl+Shift+A` |
-| Set NAG `$1`–`$6` (`!`, `?`, `!!`, `??`, `!?`, `?!`) | `Alt+1`–`Alt+6` |
+| Set NAG `$1`–`$6` (`!`, `?`, `!!`, `??`, `!?`, `?!`) / clear NAG | `Alt+1`–`Alt+6`, `Alt+0` |
 | Preferences | `Ctrl+,` |
 | Shortcut cheat sheet | `?` |
-| Cancel selection / close dialog | `Esc` |
+| Cancel selection / close dialog (fixed) | `Esc` |
 
 ### External references (consult before M3, M4, M8)
 - Nibbler: [repo](https://github.com/rooklift/nibbler), [`90_engine.js`](https://github.com/rooklift/nibbler/blob/master/files/src/renderer/90_engine.js), [`10_globals.js`](https://github.com/rooklift/nibbler/blob/master/files/src/renderer/10_globals.js), [`52_sorted_moves.js`](https://github.com/rooklift/nibbler/blob/master/files/src/renderer/52_sorted_moves.js), [`81_arrows.js`](https://github.com/rooklift/nibbler/blob/master/files/src/renderer/81_arrows.js), [`config_io.js`](https://github.com/rooklift/nibbler/blob/master/files/src/modules/config_io.js), [`main.js`](https://github.com/rooklift/nibbler/blob/master/files/src/main.js)

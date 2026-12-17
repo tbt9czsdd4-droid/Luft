@@ -73,7 +73,10 @@ pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, read_and_parse_pgn_file,
     write_pgn_file,
 };
-pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
+pub use keymap::{
+    Key, KeyBinding, KeyChord, Keymap, Modifiers, RebindOutcome, ShortcutCategory, ShortcutScope,
+    ShortcutSpec, shortcut_catalog, shortcut_spec_by_id,
+};
 pub use link_fetch::{
     ChessComCallbackInfo, FetchedLink, HTTP_CONNECT_TIMEOUT, HTTP_REQUEST_TIMEOUT,
     LINK_IMPORT_USER_AGENT, LinkFetchError, LinkImportEvent, LinkImportWorker, MAX_RESPONSE_BYTES,
@@ -99,8 +102,8 @@ pub use preferences::{
     infer_engine_name_from_path, is_hidden_uci_option, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, parse_cli_args,
     parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
-    parse_visit_share_percent_input, piece_set_display_name, project_shortcuts_overview,
-    project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
+    parse_visit_share_percent_input, piece_set_display_name, project_shortcut_cheat_sheet,
+    project_shortcuts_overview, project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};

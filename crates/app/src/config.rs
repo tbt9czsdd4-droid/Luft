@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arrows::{ArrowLabel, ArrowOptions};
 use crate::eval_bar::EvalBarSide;
+use crate::keymap::Keymap;
 use crate::themes::{DEFAULT_BOARD_THEME, DEFAULT_PIECE_SET};
 
 /// Current persisted TOML configuration schema version.
@@ -432,6 +433,9 @@ pub struct AppConfig {
     pub board: BoardConfig,
     /// Analysis & arrow preferences (`[analysis]`).
     pub analysis: AnalysisConfig,
+    /// User shortcut overrides (`[shortcuts]`), storing only differences from defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, String>,
     /// Configured UCI engine profiles.
     #[serde(default)]
     pub engines: Vec<EngineProfile>,
@@ -445,6 +449,7 @@ impl Default for AppConfig {
             general: GeneralConfig::default(),
             board: BoardConfig::default(),
             analysis: AnalysisConfig::default(),
+            shortcuts: BTreeMap::new(),
             engines: Vec::new(),
         }
     }
@@ -599,6 +604,11 @@ impl AppConfig {
                 "`active_engine = \"{active}\"` does not match any configured engine"
             ));
             self.active_engine = self.engines.first().map(|e| e.id.clone());
+        }
+
+        if !self.shortcuts.is_empty() {
+            let (_, shortcut_warnings) = Keymap::from_overrides(&self.shortcuts);
+            warnings.extend(shortcut_warnings);
         }
 
         warnings
@@ -958,6 +968,42 @@ impl ConfigStore {
                     None => {
                         doc.remove("active_engine");
                     }
+                }
+            }
+        })
+    }
+
+    /// Replace `[shortcuts]` overrides in memory and patch `config.toml` in place.
+    ///
+    /// Keeps existing comments/formatting on unchanged keys, removes keys that returned to their
+    /// default binding, and removes the `[shortcuts]` table altogether when no overrides remain.
+    pub fn set_shortcut_overrides(
+        &mut self,
+        overrides: BTreeMap<String, String>,
+    ) -> Result<Option<PathBuf>> {
+        self.config.shortcuts = overrides.clone();
+        self.patch(|doc| {
+            if overrides.is_empty() {
+                doc.remove("shortcuts");
+                return;
+            }
+            if !doc.get("shortcuts").is_some_and(toml_edit::Item::is_table) {
+                doc["shortcuts"] = toml_edit::Item::Table(toml_edit::Table::new());
+            }
+            if let Some(tbl) = doc
+                .get_mut("shortcuts")
+                .and_then(toml_edit::Item::as_table_mut)
+            {
+                let stale_keys: Vec<String> = tbl
+                    .iter()
+                    .map(|(k, _)| k.to_owned())
+                    .filter(|k| !overrides.contains_key(k))
+                    .collect();
+                for key in stale_keys {
+                    tbl.remove(&key);
+                }
+                for (key, value) in &overrides {
+                    set_entry_keeping_decor(tbl, key, value.as_str());
                 }
             }
         })
@@ -1489,6 +1535,7 @@ mod tests {
                 arrow_min_visit_share: 0.02,
                 default_node_limit: Some(5_000_000),
             },
+            shortcuts: BTreeMap::new(),
             engines: vec![
                 EngineProfile {
                     id: "stockfish".to_string(),
@@ -2019,6 +2066,53 @@ some_setting = true
         assert_eq!(reloaded.warning, None);
         assert!(reloaded.config.engines.is_empty());
         assert_eq!(reloaded.config.active_engine, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shortcuts_overrides_patch_in_place_and_clean_up_when_reset() {
+        let dir = unique_temp_dir("shortcuts-patch");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "# keep user comment\nversion = 1\n\n[board]\ntheme = \"brown\"\n",
+        )
+        .expect("seed config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        let mut overrides = BTreeMap::new();
+        overrides.insert("first_move".to_owned(), "Home".to_owned());
+        overrides.insert("toggle_arrows".to_owned(), String::new());
+        overrides.insert("import_link".to_owned(), "Primary+U".to_owned());
+
+        store
+            .set_shortcut_overrides(overrides.clone())
+            .expect("write shortcuts");
+
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(on_disk.contains("# keep user comment"), "{on_disk}");
+        assert!(on_disk.contains("[shortcuts]"), "{on_disk}");
+        assert!(on_disk.contains("first_move = \"Home\""), "{on_disk}");
+        assert!(on_disk.contains("toggle_arrows = \"\""), "{on_disk}");
+        assert!(on_disk.contains("import_link = \"Primary+U\""), "{on_disk}");
+
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.shortcuts, overrides);
+
+        // Clearing overrides removes the `[shortcuts]` table while preserving user comments.
+        store
+            .set_shortcut_overrides(BTreeMap::new())
+            .expect("clear shortcuts");
+        let cleared = fs::read_to_string(&path).expect("read cleared config");
+        assert!(cleared.contains("# keep user comment"), "{cleared}");
+        assert!(!cleared.contains("[shortcuts]"), "{cleared}");
+
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert!(reloaded.config.shortcuts.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

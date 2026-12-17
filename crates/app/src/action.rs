@@ -92,9 +92,9 @@ pub enum Action {
     PrevMove,
     /// Step forward along the main continuation `children[0]` (`Right`).
     NextMove,
-    /// Jump to the game's root position (`Home`).
+    /// Jump to the game's root position (`Shift+Left`).
     FirstMove,
-    /// Jump to the end of the current line following `children[0]` (`End`).
+    /// Jump to the end of the current line following `children[0]` (`Shift+Right`).
     LastMove,
     /// Switch to the previous sibling variation at the current ply (`Up`).
     PrevVariation,
@@ -161,9 +161,11 @@ pub enum Action {
     /// Strip all Luft-generated auto-annotations from the current game without touching user edits.
     RemoveAutoAnnotations,
 
-    // --- Preferences ---
+    // --- Preferences & help ---
     /// Open or focus the Preferences window (`Ctrl+,`).
     OpenPreferences,
+    /// Toggle the keyboard shortcut cheat-sheet overlay (`?`).
+    ToggleShortcutHelp,
     /// Apply and persist a setting changed in the Preferences window.
     UpdatePreference(PreferenceUpdate),
     /// Open a non-blocking OS file or folder chooser for an engine profile field.

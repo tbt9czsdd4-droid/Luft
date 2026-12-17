@@ -55,11 +55,13 @@ pub enum MenuCommand {
     PromoteVariation,
     PromoteToMainLine,
     DeleteFromHere,
+    // Help
+    ShortcutHelp,
 }
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::ImportLink,
@@ -102,6 +104,7 @@ impl MenuCommand {
         Self::PromoteVariation,
         Self::PromoteToMainLine,
         Self::DeleteFromHere,
+        Self::ShortcutHelp,
     ];
 
     /// Stable string identifier passed from Slint `MenuItem.activated` callbacks.
@@ -155,6 +158,7 @@ impl MenuCommand {
             Self::PromoteVariation => "promote-variation",
             Self::PromoteToMainLine => "promote-to-main-line",
             Self::DeleteFromHere => "delete-from-here",
+            Self::ShortcutHelp => "shortcut-help",
         }
     }
 
@@ -203,6 +207,7 @@ impl MenuCommand {
             "promote-variation" => Some(Self::PromoteVariation),
             "promote-to-main-line" => Some(Self::PromoteToMainLine),
             "delete-from-here" => Some(Self::DeleteFromHere),
+            "shortcut-help" => Some(Self::ShortcutHelp),
             _ => None,
         }
     }
@@ -243,6 +248,7 @@ impl MenuCommand {
             Self::PromoteVariation => Action::PromoteVariation,
             Self::PromoteToMainLine => Action::PromoteToMainLine,
             Self::DeleteFromHere => Action::DeleteFromHere,
+            Self::ShortcutHelp => Action::ToggleShortcutHelp,
         }
     }
 
@@ -287,6 +293,7 @@ impl MenuCommand {
             Self::PromoteVariation => "Promote Variation",
             Self::PromoteToMainLine => "Promote to Main Line",
             Self::DeleteFromHere => "Delete From Here",
+            Self::ShortcutHelp => "Keyboard Shortcuts",
         }
     }
 
@@ -319,7 +326,8 @@ impl MenuCommand {
             | Self::ShowEngineStats
             | Self::ToggleAnalysis
             | Self::WholeGameAnalysis
-            | Self::PlayEngineLine(_) => true,
+            | Self::PlayEngineLine(_)
+            | Self::ShortcutHelp => true,
             Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::ClearDrawings => menu_state.has_drawings,

@@ -91,6 +91,8 @@ pub enum Effect {
     SyncAnalysisView,
     /// Open or focus the Preferences window.
     OpenPreferences,
+    /// Refresh the keyboard shortcut cheat-sheet overlay visibility.
+    SyncShortcutHelp,
     /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
     PersistPreference(PreferenceUpdate),
     /// Open an OS file or folder picker off the UI thread for an engine setting.
@@ -129,6 +131,7 @@ pub struct AppState {
     game_picker_open: bool,
     game_analysis_open: bool,
     link_import_open: bool,
+    shortcut_help_open: bool,
     dirty: bool,
     edit_revision: u64,
 }
@@ -170,6 +173,7 @@ impl AppState {
             game_picker_open: false,
             game_analysis_open: false,
             link_import_open: false,
+            shortcut_help_open: false,
             dirty: false,
             edit_revision: 0,
         }
@@ -231,9 +235,17 @@ impl AppState {
         self.link_import_open
     }
 
+    /// True if the `?` keyboard shortcut cheat-sheet overlay is currently open.
+    pub const fn shortcut_help_open(&self) -> bool {
+        self.shortcut_help_open
+    }
+
     /// True if any modal overlay dialog is currently open in the main window.
     pub const fn modal_open(&self) -> bool {
-        self.game_picker_open || self.game_analysis_open || self.link_import_open
+        self.game_picker_open
+            || self.game_analysis_open
+            || self.link_import_open
+            || self.shortcut_help_open
     }
 
     /// True if the active game tree contains any Luft-generated auto-annotations (`[%luft ...]`).
@@ -751,6 +763,7 @@ impl AppState {
             Action::CancelGameAnalysis => vec![Effect::CancelGameAnalysis],
             Action::RemoveAutoAnnotations => self.remove_auto_annotations(),
             Action::OpenPreferences => vec![Effect::OpenPreferences],
+            Action::ToggleShortcutHelp => self.toggle_shortcut_help(),
             Action::UpdatePreference(update) => self.apply_preference(update),
             Action::PickEnginePath {
                 target,
@@ -838,7 +851,10 @@ impl AppState {
             | PreferenceUpdate::RemoveEngineProfile(_)
             | PreferenceUpdate::UpdateEngineProfile(_)
             | PreferenceUpdate::SetEngineUciOption { .. }
-            | PreferenceUpdate::ResetEngineUciOptions(_) => {}
+            | PreferenceUpdate::ResetEngineUciOptions(_)
+            | PreferenceUpdate::SetShortcut { .. }
+            | PreferenceUpdate::ResetShortcut(_)
+            | PreferenceUpdate::ResetAllShortcuts => {}
         }
         effects
     }
@@ -863,7 +879,24 @@ impl AppState {
         had_interaction
     }
 
+    fn toggle_shortcut_help(&mut self) -> Vec<Effect> {
+        if self.shortcut_help_open {
+            self.shortcut_help_open = false;
+            return vec![Effect::SyncShortcutHelp];
+        }
+        if self.modal_open() {
+            return Vec::new();
+        }
+        self.clear_interaction_state();
+        self.shortcut_help_open = true;
+        vec![Effect::SyncShortcutHelp]
+    }
+
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.shortcut_help_open {
+            self.shortcut_help_open = false;
+            return vec![Effect::SyncShortcutHelp];
+        }
         if self.link_import_open {
             self.link_import_open = false;
             return vec![Effect::SyncLinkImportDialog];
@@ -1657,13 +1690,13 @@ mod tests {
         state.apply(Action::PlaySanMove("d4".to_string()));
         let d4_fr = state.current_node_id();
 
-        // Home / End / Left / Right navigation.
-        dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::Home));
+        // Shift+Left / Shift+Right / Left / Right navigation.
+        dispatch_key(&mut state, &keymap, KeyChord::shift(Key::Left));
         assert_eq!(state.current_node_id(), root);
         // Left at root is a no-op.
         assert!(dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::Left)).is_empty());
 
-        dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::End));
+        dispatch_key(&mut state, &keymap, KeyChord::shift(Key::Right));
         assert_eq!(state.current_node_id(), nc6_main);
         // Right at leaf is a no-op; Backspace and Ctrl+R on main line are no-ops.
         assert!(dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::Right)).is_empty());
@@ -1728,7 +1761,7 @@ mod tests {
         assert_eq!(state.current_node_id(), e5);
 
         // Ctrl+Backspace at root is a safe no-op.
-        dispatch_key(&mut state, &keymap, KeyChord::unmodified(Key::Home));
+        dispatch_key(&mut state, &keymap, KeyChord::shift(Key::Left));
         assert!(dispatch_key(&mut state, &keymap, KeyChord::primary(Key::Backspace)).is_empty());
         assert_eq!(state.current_node_id(), root);
     }

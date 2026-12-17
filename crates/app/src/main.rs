@@ -19,17 +19,18 @@ use luft::{
     FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord, Keymap, LineHover,
     LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN, MOVETIME_PRESETS, MenuCommand,
     Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES,
-    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue,
-    arrow_layer, direction_from_index, direction_to_index, effective_identity_for_profile,
-    eval_bar_view, find_board_themes, find_piece_sets, format_batch_outcome_message,
-    format_cli_args, format_engine_node_limit, format_error_tally, format_loss,
-    format_node_limit_input, format_progress, format_visit_share_percent, hover_is_valid,
-    hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
-    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
-    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
-    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
-    project_analysis_rows, project_eval_graph, project_menu_state, project_move_context_menu,
-    project_move_list, project_promotion_choices, project_shortcuts_overview, project_squares,
+    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory,
+    ShortcutScope, UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
+    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
+    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
+    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
+    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
+    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
+    outside_coordinate_labels, parse_chess_url, parse_cli_args, parse_engine_node_limit,
+    parse_loss_input, parse_node_limit, parse_spin_input, parse_visit_share_percent_input,
+    piece_asset_code, piece_set_display_name, project_analysis_rows, project_eval_graph,
+    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
+    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
     project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
     resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
@@ -39,7 +40,9 @@ use luft_engine::{
     EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
 };
 use slint::platform::Key as SlintKey;
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, Keys, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ui {
@@ -49,9 +52,9 @@ mod ui {
 use ui::{
     AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardSquare, BoardThemeOption,
     BoardThemeRow, EngineMenuItem, EngineProfileItem, EvalBar, EvalGraph, EvalGraphMarkerItem,
-    EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice, MoveListRow, MoveToken,
-    PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare, PromotionChoice, PvMove,
-    ShortcutItem, UciOptionRow,
+    EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice, MenuShortcut, MenuShortcuts,
+    MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
+    PromotionChoice, PvMove, ShortcutHelpRow, ShortcutItem, UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -580,6 +583,10 @@ struct UiController {
     uci_option_modified_only: bool,
     uci_option_sync_gen: i32,
     uci_option_rows_model: Rc<VecModel<UciOptionRow>>,
+    /// Action id currently listening for a keypress in Preferences -> Shortcuts.
+    shortcut_recording_id: Option<String>,
+    /// Last inline status or error message shown in Preferences -> Shortcuts (`(message, is_error)`).
+    shortcut_notice: Option<(String, bool)>,
 }
 
 impl UiController {
@@ -600,6 +607,7 @@ impl UiController {
     ) -> Self {
         let mut state = AppState::new();
         state.apply_config_defaults(config.config());
+        let (keymap, _) = Keymap::from_overrides(&config.config().shortcuts);
         let asset_roots = AssetRoots::discover(config.path());
         let (active_theme, _) = resolve_board_theme(&asset_roots, &config.config().board.theme);
         let move_list = project_move_list(&state);
@@ -607,7 +615,7 @@ impl UiController {
             state,
             config,
             pointer: BoardPointerController::new(),
-            keymap: Keymap::default(),
+            keymap,
             asset_roots,
             pieces,
             active_theme,
@@ -643,6 +651,8 @@ impl UiController {
             uci_option_modified_only: false,
             uci_option_sync_gen: 0,
             uci_option_rows_model: Rc::new(VecModel::default()),
+            shortcut_recording_id: None,
+            shortcut_notice: None,
         }
     }
 
@@ -683,6 +693,8 @@ impl UiController {
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
+        self.sync_menu_shortcuts(window);
+        self.sync_shortcut_help(window);
         self.sync_game_picker(window);
         self.sync_link_import_dialog(window, false);
         self.sync_link_import_progress(window);
@@ -695,6 +707,82 @@ impl UiController {
             eprintln!("luft: {warning}");
             Self::set_status_banner(window, warning, true);
         }
+    }
+
+    fn sync_menu_shortcuts(&self, window: &MainWindow) {
+        let bind = |action: Action| menu_shortcut_for(&self.keymap, &action);
+        window.set_menu_shortcuts(MenuShortcuts {
+            new_game: bind(Action::NewGame),
+            open_pgn: bind(Action::OpenPgn),
+            import_link: bind(Action::OpenLinkImport),
+            save_pgn: bind(Action::SavePgn),
+            save_pgn_as: bind(Action::SavePgnAs),
+            copy_fen: bind(Action::CopyFen),
+            copy_pgn: bind(Action::CopyPgn),
+            smart_paste: bind(Action::SmartPaste),
+            preferences: bind(Action::OpenPreferences),
+            flip_board: bind(Action::FlipBoard),
+            clear_drawings: bind(Action::ClearDrawings),
+            show_engine_arrows: bind(Action::ToggleArrows),
+            show_eval_bar: bind(Action::ToggleEvalBar),
+            toggle_analysis: bind(Action::ToggleAnalysis),
+            whole_game_analysis: bind(Action::OpenGameAnalysis),
+            remove_auto_annotations: bind(Action::RemoveAutoAnnotations),
+            play_engine_line_1: bind(Action::PlayEngineLine(0)),
+            play_engine_line_2: bind(Action::PlayEngineLine(1)),
+            play_engine_line_3: bind(Action::PlayEngineLine(2)),
+            play_engine_line_4: bind(Action::PlayEngineLine(3)),
+            first_move: bind(Action::FirstMove),
+            prev_move: bind(Action::PrevMove),
+            next_move: bind(Action::NextMove),
+            last_move: bind(Action::LastMove),
+            prev_variation: bind(Action::PrevVariation),
+            next_variation: bind(Action::NextVariation),
+            variation_branch_point: bind(Action::VariationBranchPoint),
+            return_to_main_line: bind(Action::ReturnToMainLine),
+            promote_variation: bind(Action::PromoteVariation),
+            promote_to_main_line: bind(Action::PromoteToMainLine),
+            delete_from_here: bind(Action::DeleteFromHere),
+            shortcut_help: bind(Action::ToggleShortcutHelp),
+        });
+    }
+
+    fn sync_shortcut_help(&self, window: &MainWindow) {
+        let is_macos = cfg!(target_os = "macos");
+        let open = self.state.shortcut_help_open();
+        window.set_shortcut_help_open(open);
+
+        let all_rows = project_shortcut_cheat_sheet(&self.keymap, is_macos);
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut in_right = false;
+        for row in all_rows {
+            if row.is_header
+                && (row.label == ShortcutCategory::BoardAndView.title()
+                    || row.label == ShortcutCategory::FileAndEdit.title()
+                    || row.label == ShortcutCategory::Annotations.title())
+            {
+                in_right = true;
+            }
+            let item = ShortcutHelpRow {
+                is_header: row.is_header,
+                label: SharedString::from(row.label),
+                shortcut: SharedString::from(row.shortcut),
+            };
+            if in_right {
+                right.push(item);
+            } else {
+                left.push(item);
+            }
+        }
+        window.set_shortcut_help_left(ModelRc::new(VecModel::from(left)));
+        window.set_shortcut_help_right(ModelRc::new(VecModel::from(right)));
+
+        let tip = match self.keymap.chord_for(&Action::ToggleShortcutHelp) {
+            Some(chord) => format!("Press {} or Esc to close", chord.display_label(is_macos)),
+            None => "Press Esc to close".to_owned(),
+        };
+        window.set_shortcut_help_tip(SharedString::from(tip));
     }
 
     fn sync_window_title(&self, window: &MainWindow) {
@@ -2337,32 +2425,70 @@ impl UiController {
         pref.set_node_limit_preset(preset_idx);
         pref.set_node_limit_error(SharedString::new());
 
-        let shortcuts: Vec<ShortcutItem> =
-            project_shortcuts_overview(&self.keymap, cfg!(target_os = "macos"))
-                .into_iter()
-                .map(|row| ShortcutItem {
-                    is_header: row.is_header,
-                    label: SharedString::from(row.label),
-                    shortcut: SharedString::from(row.shortcut),
-                })
-                .collect();
-        pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+        self.sync_shortcuts_preferences(pref);
 
         self.sync_board_preferences(pref, load_catalog);
         self.sync_engine_preferences(pref, trigger_probe);
     }
 
-    fn open_preferences(&mut self) {
+    fn sync_shortcuts_preferences(&self, pref: &PreferencesWindow) {
+        let shortcuts: Vec<ShortcutItem> = project_shortcuts_overview(
+            &self.keymap,
+            cfg!(target_os = "macos"),
+            self.shortcut_recording_id.as_deref(),
+        )
+        .into_iter()
+        .map(|row| ShortcutItem {
+            is_header: row.is_header,
+            action_id: SharedString::from(row.action_id),
+            label: SharedString::from(row.label),
+            shortcut: SharedString::from(row.shortcut),
+            editable: row.editable,
+            modified: row.modified,
+            unbound: row.unbound,
+            recording: row.recording,
+        })
+        .collect();
+        pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+        pref.set_shortcuts_has_overrides(self.keymap.has_overrides());
+        pref.set_shortcut_recording_id(
+            self.shortcut_recording_id
+                .as_deref()
+                .map(SharedString::from)
+                .unwrap_or_default(),
+        );
+        match &self.shortcut_notice {
+            Some((msg, is_error)) => {
+                pref.set_shortcut_notice(SharedString::from(msg.as_str()));
+                pref.set_shortcut_notice_is_error(*is_error);
+            }
+            None => {
+                pref.set_shortcut_notice(SharedString::new());
+                pref.set_shortcut_notice_is_error(false);
+            }
+        }
+    }
+
+    fn open_preferences_on_tab(&mut self, tab: Option<i32>) {
         let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) else {
             return;
         };
+        self.shortcut_recording_id = None;
+        self.shortcut_notice = None;
         pref.set_save_error(SharedString::new());
+        if let Some(tab_index) = tab {
+            pref.set_active_tab(tab_index);
+        }
         self.sync_preferences(&pref, true, true);
         if let Err(err) = pref.show() {
             eprintln!("luft: failed to open Preferences window: {err}");
         } else {
             pref.invoke_focus_window();
         }
+    }
+
+    fn open_preferences(&mut self) {
+        self.open_preferences_on_tab(None);
     }
 
     fn persist_preference(&mut self, update: &PreferenceUpdate, window: &MainWindow) {
@@ -2613,6 +2739,75 @@ impl UiController {
                 } else {
                     None
                 }
+            }
+            PreferenceUpdate::SetShortcut { action_id, chord } => {
+                self.shortcut_recording_id = None;
+                let is_macos = cfg!(target_os = "macos");
+                match self.keymap.set_action_chord(action_id, *chord) {
+                    Ok(outcome) => {
+                        let notice = match (chord, outcome.displaced_action_label) {
+                            (Some(c), Some(displaced)) => format!(
+                                "Bound \"{}\" to {} (unbound \"{}\").",
+                                outcome.action_label,
+                                c.display_label(is_macos),
+                                displaced
+                            ),
+                            (Some(c), None) => format!(
+                                "Bound \"{}\" to {}.",
+                                outcome.action_label,
+                                c.display_label(is_macos)
+                            ),
+                            (None, _) => format!("Unbound \"{}\".", outcome.action_label),
+                        };
+                        self.shortcut_notice = Some((notice, false));
+                        let res = self
+                            .config
+                            .set_shortcut_overrides(self.keymap.to_overrides());
+                        self.sync_menu_shortcuts(window);
+                        self.sync_shortcut_help(window);
+                        Some(res)
+                    }
+                    Err(err) => {
+                        self.shortcut_notice = Some((err, true));
+                        None
+                    }
+                }
+            }
+            PreferenceUpdate::ResetShortcut(action_id) => {
+                self.shortcut_recording_id = None;
+                match self.keymap.reset_action(action_id) {
+                    Ok(outcome) => {
+                        let notice = match outcome.displaced_action_label {
+                            Some(displaced) => format!(
+                                "Reset \"{}\" to default (unbound \"{}\").",
+                                outcome.action_label, displaced
+                            ),
+                            None => format!("Reset \"{}\" to default.", outcome.action_label),
+                        };
+                        self.shortcut_notice = Some((notice, false));
+                        let res = self
+                            .config
+                            .set_shortcut_overrides(self.keymap.to_overrides());
+                        self.sync_menu_shortcuts(window);
+                        self.sync_shortcut_help(window);
+                        Some(res)
+                    }
+                    Err(err) => {
+                        self.shortcut_notice = Some((err, true));
+                        None
+                    }
+                }
+            }
+            PreferenceUpdate::ResetAllShortcuts => {
+                self.shortcut_recording_id = None;
+                self.keymap.reset_all();
+                self.shortcut_notice = Some(("Reset all shortcuts to defaults.".to_owned(), false));
+                let res = self
+                    .config
+                    .set_shortcut_overrides(self.keymap.to_overrides());
+                self.sync_menu_shortcuts(window);
+                self.sync_shortcut_help(window);
+                Some(res)
             }
         };
         let trigger_probe = matches!(update, PreferenceUpdate::UpdateEngineProfile(_));
@@ -3048,6 +3243,7 @@ impl UiController {
                 Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::OpenPreferences => self.open_preferences(),
+                Effect::SyncShortcutHelp => self.sync_shortcut_help(window),
                 Effect::PersistPreference(update) => self.persist_preference(update, window),
                 Effect::PickEnginePath {
                     target,
@@ -3269,8 +3465,16 @@ fn slint_text_to_key(text: &str, ctrl_or_meta: bool) -> Option<Key> {
         Some(Key::Home)
     } else if ch == char::from(SlintKey::End) {
         Some(Key::End)
+    } else if ch == char::from(SlintKey::PageUp) {
+        Some(Key::PageUp)
+    } else if ch == char::from(SlintKey::PageDown) {
+        Some(Key::PageDown)
     } else if ch == char::from(SlintKey::Backspace) {
         Some(Key::Backspace)
+    } else if ch == char::from(SlintKey::Delete) {
+        Some(Key::Delete)
+    } else if ch == char::from(SlintKey::Tab) || ch == char::from(SlintKey::Backtab) {
+        Some(Key::Tab)
     } else if ch == char::from(SlintKey::Return) {
         Some(Key::Enter)
     } else if ch == char::from(SlintKey::Escape) {
@@ -3301,12 +3505,66 @@ fn slint_text_to_key(text: &str, ctrl_or_meta: bool) -> Option<Key> {
         Some(Key::F(11))
     } else if ch == char::from(SlintKey::F12) {
         Some(Key::F(12))
-    } else if !ch.is_control() {
+    } else if !ch.is_control() && !('\u{E000}'..='\u{F8FF}').contains(&ch) {
         Some(Key::char(ch))
     } else if ctrl_or_meta && (1..=26).contains(&(ch as u32)) {
         Some(Key::char((b'a' + (ch as u8) - 1) as char))
     } else {
         None
+    }
+}
+
+fn key_chord_to_slint_keys(chord: Option<KeyChord>) -> Keys {
+    let Some(chord) = chord else {
+        return Keys::default();
+    };
+    let mut parts: Vec<String> = Vec::with_capacity(4);
+    if chord.modifiers.primary {
+        parts.push(if cfg!(target_os = "macos") {
+            "Meta".to_owned()
+        } else {
+            "Control".to_owned()
+        });
+    }
+    if chord.modifiers.alt {
+        parts.push("Alt".to_owned());
+    }
+    if chord.modifiers.shift {
+        parts.push("Shift".to_owned());
+    }
+    let key_part = match chord.key {
+        Key::Left => "LeftArrow".to_owned(),
+        Key::Right => "RightArrow".to_owned(),
+        Key::Up => "UpArrow".to_owned(),
+        Key::Down => "DownArrow".to_owned(),
+        Key::Home => "Home".to_owned(),
+        Key::End => "End".to_owned(),
+        Key::PageUp => "PageUp".to_owned(),
+        Key::PageDown => "PageDown".to_owned(),
+        Key::Backspace => "Backspace".to_owned(),
+        Key::Delete => "Delete".to_owned(),
+        Key::Tab => "Tab".to_owned(),
+        Key::Enter => "Return".to_owned(),
+        Key::Escape => "Escape".to_owned(),
+        Key::Space => "Space".to_owned(),
+        Key::F(n) => format!("F{n}"),
+        Key::Char(ch) if ch.is_ascii_alphabetic() => ch.to_ascii_uppercase().to_string(),
+        Key::Char(ch) => ch.to_lowercase().to_string(),
+    };
+    parts.push(key_part);
+    Keys::from_parts(parts.iter().map(String::as_str)).unwrap_or_default()
+}
+
+fn menu_shortcut_for(keymap: &Keymap, action: &Action) -> MenuShortcut {
+    match keymap.binding_for(action) {
+        Some(binding) => MenuShortcut {
+            keys: key_chord_to_slint_keys(Some(binding.chord)),
+            no_text_input: binding.scope == ShortcutScope::NoTextInput,
+        },
+        None => MenuShortcut {
+            keys: Keys::default(),
+            no_text_input: false,
+        },
     }
 }
 
@@ -4086,6 +4344,33 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_shortcut_help_closed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                let mut ctrl = controller.borrow_mut();
+                if ctrl.state.shortcut_help_open() {
+                    ctrl.dispatch(&win, Action::CancelInteraction);
+                }
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_shortcut_help_open_preferences(move || {
+            if let Some(win) = win_weak.upgrade() {
+                let mut ctrl = controller.borrow_mut();
+                if ctrl.state.shortcut_help_open() {
+                    ctrl.dispatch(&win, Action::CancelInteraction);
+                }
+                ctrl.open_preferences_on_tab(Some(4));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_key_pressed_event(
             move |text, ctrl_mod, meta, alt, shift, text_input_focused| {
                 let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
@@ -4097,7 +4382,9 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 let Some(action) = ctrl.keymap.lookup(chord, text_input_focused).cloned() else {
                     return false;
                 };
-                if ctrl.state.modal_open() && action != Action::CancelInteraction {
+                let allowed_in_modal = action == Action::CancelInteraction
+                    || (ctrl.state.shortcut_help_open() && action == Action::ToggleShortcutHelp);
+                if ctrl.state.modal_open() && !allowed_in_modal {
                     return true;
                 }
                 let Some(win) = win_weak.upgrade() else {
@@ -5593,8 +5880,96 @@ fn wire_preferences_callbacks(
 
     {
         let pref_weak = pref_window.as_weak();
-        pref_window.on_close_requested(move || {
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcut_record_toggled(move |action_id| {
+            let mut ctrl = controller.borrow_mut();
+            let id = action_id.to_string();
+            if ctrl.shortcut_recording_id.as_deref() == Some(id.as_str()) {
+                ctrl.shortcut_recording_id = None;
+            } else {
+                ctrl.shortcut_recording_id = Some(id);
+                ctrl.shortcut_notice = None;
+            }
             if let Some(pref) = pref_weak.upgrade() {
+                ctrl.sync_shortcuts_preferences(&pref);
+            }
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcut_record_cancelled(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.shortcut_recording_id = None;
+            if let Some(pref) = pref_weak.upgrade() {
+                ctrl.sync_shortcuts_preferences(&pref);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcut_key_recorded(move |action_id, text, ctrl_mod, meta, alt, shift| {
+            let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
+                return;
+            };
+            let chord = KeyChord::new(Modifiers::from_host_raw(ctrl_mod, meta, alt, shift), key);
+            dispatch_pref(
+                PreferenceUpdate::SetShortcut {
+                    action_id: action_id.to_string(),
+                    chord: Some(chord),
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcut_cleared(move |action_id| {
+            dispatch_pref(
+                PreferenceUpdate::SetShortcut {
+                    action_id: action_id.to_string(),
+                    chord: None,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcut_reset(move |action_id| {
+            dispatch_pref(
+                PreferenceUpdate::ResetShortcut(action_id.to_string()),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_shortcuts_reset_all(move || {
+            dispatch_pref(PreferenceUpdate::ResetAllShortcuts, &main_weak, &controller);
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_close_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.shortcut_recording_id = None;
+            if let Some(pref) = pref_weak.upgrade() {
+                ctrl.sync_shortcuts_preferences(&pref);
                 let _ = pref.hide();
             }
         });
@@ -8864,5 +9239,278 @@ mod tests {
                 .as_str()
                 .contains("paste the PGN instead")
         );
+    }
+
+    #[test]
+    fn slint_keys_conversion_covers_every_default_binding_and_special_key() {
+        let keymap = Keymap::default();
+        for binding in keymap.bindings() {
+            let keys = key_chord_to_slint_keys(Some(binding.chord));
+            assert_ne!(
+                keys,
+                Keys::default(),
+                "expected non-empty slint::Keys for {:?}",
+                binding.chord
+            );
+        }
+
+        let extra_chords = [
+            KeyChord::unmodified(Key::Home),
+            KeyChord::unmodified(Key::End),
+            KeyChord::unmodified(Key::PageUp),
+            KeyChord::unmodified(Key::PageDown),
+            KeyChord::unmodified(Key::Delete),
+            KeyChord::unmodified(Key::Tab),
+            KeyChord::unmodified(Key::Enter),
+            KeyChord::unmodified(Key::F(12)),
+            KeyChord::unmodified(Key::char('?')),
+            KeyChord::unmodified(Key::char(',')),
+            KeyChord::primary(Key::char('+')),
+            KeyChord::shift(Key::Left),
+            KeyChord::shift(Key::Right),
+        ];
+        for chord in extra_chords {
+            assert_ne!(
+                key_chord_to_slint_keys(Some(chord)),
+                Keys::default(),
+                "expected non-empty slint::Keys for {chord:?}"
+            );
+        }
+
+        assert_eq!(key_chord_to_slint_keys(None), Keys::default());
+        assert_eq!(
+            slint_text_to_key(&char::from(SlintKey::Shift).to_string(), false),
+            None
+        );
+        assert_eq!(
+            slint_text_to_key(&char::from(SlintKey::Delete).to_string(), false),
+            Some(Key::Delete)
+        );
+        assert_eq!(
+            slint_text_to_key(&char::from(SlintKey::PageUp).to_string(), false),
+            Some(Key::PageUp)
+        );
+    }
+
+    #[test]
+    fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-m91-shortcuts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let config = ConfigStore::load_from_path(cfg_path.clone());
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            PieceAtlas::new(),
+            config,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        let window = MainWindow::new().expect("headless MainWindow");
+        let pref = PreferencesWindow::new().expect("headless PreferencesWindow");
+        controller
+            .borrow_mut()
+            .set_preferences_window(pref.as_weak());
+        controller.borrow_mut().sync_all(&window);
+        controller
+            .borrow_mut()
+            .sync_preferences(&pref, false, false);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // 1. Seed two moves and verify new default Shift+Left / Shift+Right navigation.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e5".to_owned()));
+        let end_node = controller.borrow().state.current_node_id();
+        let root_node = controller.borrow().state.tree().root();
+
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from(char::from(SlintKey::LeftArrow).to_string()),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert_eq!(controller.borrow().state.current_node_id(), root_node);
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from(char::from(SlintKey::RightArrow).to_string()),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert_eq!(controller.borrow().state.current_node_id(), end_node);
+
+        // 2. Pressing `?` (including with Shift=true as sent on US/DE keyboards) toggles the cheat sheet.
+        assert!(!window.get_shortcut_help_open());
+        assert!(!window.invoke_key_pressed_event(
+            SharedString::from("?"),
+            false,
+            false,
+            false,
+            true,
+            true, // suppressed while typing in text input
+        ));
+        assert!(!window.get_shortcut_help_open());
+
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("?"),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(window.get_shortcut_help_open());
+        assert!(window.get_shortcut_help_left().row_count() > 0);
+        assert!(window.get_shortcut_help_right().row_count() > 0);
+
+        // Pressing `?` again closes it.
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("?"),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(!window.get_shortcut_help_open());
+
+        // Help -> Keyboard Shortcuts opens it, and "Customize…" closes it & switches Preferences to tab 4.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShortcutHelp.as_id()));
+        assert!(window.get_shortcut_help_open());
+        window.invoke_shortcut_help_open_preferences();
+        assert!(!window.get_shortcut_help_open());
+        assert_eq!(pref.get_active_tab(), 4);
+
+        // 3. Interactive key recording in Preferences -> Shortcuts + conflict resolution (Option A).
+        pref.invoke_shortcut_record_toggled(SharedString::from("first_move"));
+        assert_eq!(pref.get_shortcut_recording_id().as_str(), "first_move");
+        // Bare Shift key press is ignored and keeps recording active.
+        pref.invoke_shortcut_key_recorded(
+            SharedString::from("first_move"),
+            SharedString::from(char::from(SlintKey::Shift).to_string()),
+            false,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(pref.get_shortcut_recording_id().as_str(), "first_move");
+        // Recording `Home` rebinds `first_move`, saves `[shortcuts]` to config.toml, and updates menu keys.
+        pref.invoke_shortcut_key_recorded(
+            SharedString::from("first_move"),
+            SharedString::from(char::from(SlintKey::Home).to_string()),
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(pref.get_shortcut_recording_id().as_str(), "");
+        assert!(pref.get_shortcuts_has_overrides());
+        assert_eq!(
+            window.get_menu_shortcuts().first_move.keys,
+            key_chord_to_slint_keys(Some(KeyChord::unmodified(Key::Home)))
+        );
+
+        // Old `Shift+Left` no longer fires; new `Home` jumps to root.
+        assert!(!window.invoke_key_pressed_event(
+            SharedString::from(char::from(SlintKey::LeftArrow).to_string()),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from(char::from(SlintKey::Home).to_string()),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert_eq!(controller.borrow().state.current_node_id(), root_node);
+
+        // Rebinding `flip_board` to `A` displaces `toggle_arrows` and shows an inline notice.
+        pref.invoke_shortcut_key_recorded(
+            SharedString::from("flip_board"),
+            SharedString::from("a"),
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(
+            pref.get_shortcut_notice()
+                .as_str()
+                .contains("Toggle engine arrows")
+        );
+        assert!(!pref.get_shortcut_notice_is_error());
+        assert_eq!(
+            controller.borrow().keymap.chord_for(&Action::FlipBoard),
+            Some(KeyChord::unmodified(Key::char('a')))
+        );
+        assert_eq!(
+            controller.borrow().keymap.chord_for(&Action::ToggleArrows),
+            None
+        );
+        assert_eq!(
+            window.get_menu_shortcuts().show_engine_arrows.keys,
+            Keys::default()
+        );
+
+        // Reloading config from disk preserves overrides cleanly.
+        let reloaded_cfg = ConfigStore::load_from_path(cfg_path.clone());
+        let (reloaded_keymap, warnings) = Keymap::from_overrides(&reloaded_cfg.config().shortcuts);
+        assert!(warnings.is_empty());
+        assert_eq!(
+            reloaded_keymap.chord_for(&Action::FirstMove),
+            Some(KeyChord::unmodified(Key::Home))
+        );
+        assert_eq!(
+            reloaded_keymap.chord_for(&Action::FlipBoard),
+            Some(KeyChord::unmodified(Key::char('a')))
+        );
+        assert_eq!(reloaded_keymap.chord_for(&Action::ToggleArrows), None);
+
+        // Reset All Defaults clears `[shortcuts]` from disk and restores defaults.
+        pref.invoke_shortcuts_reset_all();
+        assert!(!pref.get_shortcuts_has_overrides());
+        assert_eq!(
+            controller.borrow().keymap.chord_for(&Action::FirstMove),
+            Some(KeyChord::shift(Key::Left))
+        );
+        let on_disk = std::fs::read_to_string(&cfg_path).expect("read config");
+        assert!(!on_disk.contains("[shortcuts]"), "{on_disk}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

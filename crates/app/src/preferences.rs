@@ -1,17 +1,16 @@
-//! Preferences state updates, input parsers/formatters, and read-only Shortcuts projection.
+//! Preferences state updates, input parsers/formatters, and Shortcuts projections.
 //!
 //! Kept headless (no Slint types) so every preference edit, threshold parser, node-limit parser,
-//! and shortcut overview row is unit-testable without opening a window.
+//! and shortcut editor / cheat-sheet row is unit-testable without opening a window.
 
 use std::path::Path;
 
-use luft_core::{Nag, detect_engine_kind};
+use luft_core::detect_engine_kind;
 use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_options};
 
-use crate::action::Action;
 use crate::arrows::ArrowLabel;
 use crate::config::{BoardCoordinates, EngineProfile, EvalBarPlacement, ScorePov, UciOptionValue};
-use crate::keymap::Keymap;
+use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
 /// One preference edit triggered from the Preferences window.
 ///
@@ -46,6 +45,12 @@ pub enum PreferenceUpdate {
         value: Option<UciOptionValue>,
     },
     ResetEngineUciOptions(String),
+    SetShortcut {
+        action_id: String,
+        chord: Option<KeyChord>,
+    },
+    ResetShortcut(String),
+    ResetAllShortcuts,
 }
 
 /// Format a piece-set directory id (e.g. `"kiwen-suwi"`, `"cburnett"`) into a clean display label.
@@ -74,119 +79,105 @@ pub fn piece_set_display_name(id: &str) -> String {
     }
 }
 
-/// One row of the read-only Shortcuts tab in Preferences.
+/// One row of the Shortcuts tab in Preferences (or the `?` shortcut cheat-sheet overlay).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutOverviewRow {
     pub is_header: bool,
+    pub action_id: String,
     pub label: String,
     pub shortcut: String,
+    pub editable: bool,
+    pub modified: bool,
+    pub unbound: bool,
+    pub recording: bool,
 }
 
-/// Section order in the read-only Shortcuts overview.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ShortcutCategory {
-    Navigation,
-    Variations,
-    Engine,
-    BoardAndView,
-    FileAndEdit,
-    Annotations,
-}
-
-impl ShortcutCategory {
-    const ALL: [Self; 6] = [
-        Self::Navigation,
-        Self::Variations,
-        Self::Engine,
-        Self::BoardAndView,
-        Self::FileAndEdit,
-        Self::Annotations,
-    ];
-
-    const fn title(self) -> &'static str {
-        match self {
-            Self::Navigation => "Navigation",
-            Self::Variations => "Variations",
-            Self::Engine => "Engine & Analysis",
-            Self::BoardAndView => "Board & View",
-            Self::FileAndEdit => "File, Clipboard & App",
-            Self::Annotations => "Annotations",
-        }
-    }
-}
-
-fn describe_action(action: &Action) -> Option<(ShortcutCategory, &'static str)> {
-    use ShortcutCategory::*;
-    Some(match action {
-        Action::PrevMove => (Navigation, "Previous move"),
-        Action::NextMove => (Navigation, "Next move"),
-        Action::FirstMove => (Navigation, "First move"),
-        Action::LastMove => (Navigation, "Last move"),
-        Action::PrevVariation => (Navigation, "Previous variation"),
-        Action::NextVariation => (Navigation, "Next variation"),
-        Action::VariationBranchPoint => (Navigation, "Variation branch point"),
-        Action::ReturnToMainLine => (Navigation, "Return to main line"),
-
-        Action::PromoteVariation => (Variations, "Promote variation"),
-        Action::PromoteToMainLine => (Variations, "Promote to main line"),
-        Action::DeleteFromHere => (Variations, "Delete from here"),
-
-        Action::ToggleAnalysis => (Engine, "Start / stop analysis"),
-        Action::OpenGameAnalysis => (Engine, "Whole-game analysis"),
-        Action::PlayEngineLine(0) => (Engine, "Play best engine move"),
-        Action::PlayEngineLine(1) => (Engine, "Play 2nd engine line"),
-        Action::PlayEngineLine(2) => (Engine, "Play 3rd engine line"),
-        Action::PlayEngineLine(3) => (Engine, "Play 4th engine line"),
-
-        Action::FlipBoard => (BoardAndView, "Flip board"),
-        Action::ToggleArrows => (BoardAndView, "Toggle engine arrows"),
-        Action::ToggleEvalBar => (BoardAndView, "Toggle evaluation bar"),
-        Action::ClearDrawings => (BoardAndView, "Clear board drawings"),
-        Action::CancelInteraction => (BoardAndView, "Cancel selection / close dialog"),
-
-        Action::NewGame => (FileAndEdit, "New game"),
-        Action::OpenPgn => (FileAndEdit, "Open PGN"),
-        Action::SavePgn => (FileAndEdit, "Save PGN"),
-        Action::CopyFen => (FileAndEdit, "Copy FEN"),
-        Action::CopyPgn => (FileAndEdit, "Copy PGN"),
-        Action::SmartPaste => (FileAndEdit, "Smart paste (FEN / PGN)"),
-        Action::OpenPreferences => (FileAndEdit, "Preferences"),
-
-        Action::SetMoveNag(Some(Nag::GOOD)) => (Annotations, "Mark good move (!)"),
-        Action::SetMoveNag(Some(Nag::MISTAKE)) => (Annotations, "Mark mistake (?)"),
-        Action::SetMoveNag(Some(Nag::BRILLIANT)) => (Annotations, "Mark brilliant move (!!)"),
-        Action::SetMoveNag(Some(Nag::BLUNDER)) => (Annotations, "Mark blunder (??)"),
-        Action::SetMoveNag(Some(Nag::INTERESTING)) => (Annotations, "Mark interesting move (!?)"),
-        Action::SetMoveNag(Some(Nag::DUBIOUS)) => (Annotations, "Mark dubious move (?!)"),
-        _ => return None,
-    })
-}
-
-/// Project every binding in `keymap` into section headers and action rows for Preferences.
+/// Project every catalog shortcut into section headers and editable action rows for Preferences.
 #[must_use]
-pub fn project_shortcuts_overview(keymap: &Keymap, is_macos: bool) -> Vec<ShortcutOverviewRow> {
+pub fn project_shortcuts_overview(
+    keymap: &Keymap,
+    is_macos: bool,
+    recording_action_id: Option<&str>,
+) -> Vec<ShortcutOverviewRow> {
+    let catalog = shortcut_catalog();
     let mut rows = Vec::new();
     for category in ShortcutCategory::ALL {
-        let mut entries: Vec<ShortcutOverviewRow> = keymap
-            .bindings()
+        let mut entries: Vec<ShortcutOverviewRow> = catalog
             .iter()
-            .filter_map(|binding| {
-                let (cat, title) = describe_action(&binding.action)?;
-                if cat != category {
-                    return None;
+            .filter(|spec| spec.category == category)
+            .map(|spec| {
+                let current = keymap.chord_for(&spec.action);
+                let is_recording = recording_action_id == Some(spec.id);
+                let shortcut = if is_recording {
+                    "Press key…".to_owned()
+                } else {
+                    match current {
+                        Some(chord) => chord.display_label(is_macos),
+                        None => "Unbound".to_owned(),
+                    }
+                };
+                ShortcutOverviewRow {
+                    is_header: false,
+                    action_id: spec.id.to_owned(),
+                    label: spec.label.to_owned(),
+                    shortcut,
+                    editable: spec.editable,
+                    modified: spec.editable && current != spec.default_chord,
+                    unbound: current.is_none(),
+                    recording: is_recording,
                 }
+            })
+            .collect();
+        if !entries.is_empty() {
+            rows.push(ShortcutOverviewRow {
+                is_header: true,
+                action_id: String::new(),
+                label: category.title().to_owned(),
+                shortcut: String::new(),
+                editable: false,
+                modified: false,
+                unbound: false,
+                recording: false,
+            });
+            rows.append(&mut entries);
+        }
+    }
+    rows
+}
+
+/// Project active (bound) shortcuts grouped by category for the `?` cheat-sheet overlay.
+#[must_use]
+pub fn project_shortcut_cheat_sheet(keymap: &Keymap, is_macos: bool) -> Vec<ShortcutOverviewRow> {
+    let catalog = shortcut_catalog();
+    let mut rows = Vec::new();
+    for category in ShortcutCategory::ALL {
+        let mut entries: Vec<ShortcutOverviewRow> = catalog
+            .iter()
+            .filter(|spec| spec.category == category)
+            .filter_map(|spec| {
+                let chord = keymap.chord_for(&spec.action)?;
                 Some(ShortcutOverviewRow {
                     is_header: false,
-                    label: title.to_owned(),
-                    shortcut: binding.chord.display_label(is_macos),
+                    action_id: spec.id.to_owned(),
+                    label: spec.label.to_owned(),
+                    shortcut: chord.display_label(is_macos),
+                    editable: spec.editable,
+                    modified: spec.editable && Some(chord) != spec.default_chord,
+                    unbound: false,
+                    recording: false,
                 })
             })
             .collect();
         if !entries.is_empty() {
             rows.push(ShortcutOverviewRow {
                 is_header: true,
+                action_id: String::new(),
                 label: category.title().to_owned(),
                 shortcut: String::new(),
+                editable: false,
+                modified: false,
+                unbound: false,
+                recording: false,
             });
             rows.append(&mut entries);
         }
@@ -980,24 +971,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcuts_overview_covers_every_default_binding_with_headers() {
-        let keymap = Keymap::default();
-        let rows = project_shortcuts_overview(&keymap, false);
+    fn shortcuts_overview_covers_every_catalog_entry_and_cheat_sheet_hides_unbound() {
+        let mut keymap = Keymap::default();
+        let rows = project_shortcuts_overview(&keymap, false, Some("flip_board"));
         let headers = rows.iter().filter(|r| r.is_header).count();
         let entries = rows.iter().filter(|r| !r.is_header).count();
         assert_eq!(headers, 6);
-        assert_eq!(entries, keymap.bindings().len());
+        assert_eq!(entries, shortcut_catalog().len());
         assert!(
             rows.iter()
-                .any(|r| r.label == "Preferences" && r.shortcut == "Ctrl+,")
+                .any(|r| r.action_id == "open_preferences" && r.shortcut == "Ctrl+,")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.action_id == "first_move" && r.shortcut == "Shift+Left")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.action_id == "flip_board" && r.recording && r.shortcut == "Press key…")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.action_id == "import_link" && r.unbound && r.shortcut == "Unbound")
         );
 
-        let mac_rows = project_shortcuts_overview(&keymap, true);
+        let mac_rows = project_shortcuts_overview(&keymap, true, None);
         assert!(
             mac_rows
                 .iter()
-                .any(|r| r.label == "Preferences" && r.shortcut == "Cmd+,")
+                .any(|r| r.action_id == "open_preferences" && r.shortcut == "Cmd+,")
         );
+
+        // Cheat sheet only shows bound shortcuts; unbinding one hides it cleanly.
+        let sheet = project_shortcut_cheat_sheet(&keymap, false);
+        assert_eq!(
+            sheet.iter().filter(|r| !r.is_header).count(),
+            keymap.bindings().len()
+        );
+        assert!(sheet.iter().all(|r| r.action_id != "import_link"));
+
+        keymap
+            .set_action_chord("flip_board", None)
+            .expect("unbind flip");
+        let sheet_after = project_shortcut_cheat_sheet(&keymap, false);
+        assert!(sheet_after.iter().all(|r| r.action_id != "flip_board"));
     }
 
     #[test]
