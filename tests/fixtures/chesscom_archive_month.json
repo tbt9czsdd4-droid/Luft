@@ -1,0 +1,16 @@
+{
+  "games": [
+    {
+      "url": "https://www.chess.com/game/live/1234567890129",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.12.15\"]\n[White \"rapid_player1\"]\n[Black \"prefix_collision\"]\n[Result \"1-0\"]\n[Link \"https://www.chess.com/game/live/1234567890129\"]\n\n1. e4 e5 1-0\n"
+    },
+    {
+      "url": "https://www.chess.com/game/live/123456789012",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.12.15\"]\n[Round \"-\"]\n[White \"rapid_player1\"]\n[Black \"elephant_trapper\"]\n[Result \"0-1\"]\n[Link \"https://www.chess.com/game/live/123456789012\"]\n\n1. d4 {[%clk 0:09:59.9]} 1... d5 {[%clk 0:09:58.7]} 2. c4 e6 0-1\n"
+    },
+    {
+      "url": "https://www.chess.com/game/daily/555000111",
+      "pgn": "[Event \"Let's Play!\"]\n[Site \"Chess.com\"]\n[Date \"2026.11.29\"]\n[EndDate \"2026.12.02\"]\n[White \"daily_white\"]\n[Black \"daily_black\"]\n[Result \"1-0\"]\n[Link \"https://www.chess.com/game/daily/987654321\"]\n\n1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 1-0\n"
+    }
+  ]
+}

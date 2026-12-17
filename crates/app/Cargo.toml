@@ -13,9 +13,11 @@ luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
 rfd = "0.16"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 slint = "1.19"
 toml = "1"
 toml_edit = "0.25"
+ureq = { version = "3", features = ["rustls"] }
 
 [build-dependencies]
 slint-build = "1.19"

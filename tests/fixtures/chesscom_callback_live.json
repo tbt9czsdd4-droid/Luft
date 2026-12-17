@@ -1,0 +1,30 @@
+{
+  "game": {
+    "id": 123456789012,
+    "url": "https://www.chess.com/game/live/123456789012",
+    "isFinished": true,
+    "endTime": 1797365384,
+    "pgnHeaders": {
+      "Event": "Live Chess",
+      "Site": "Chess.com",
+      "Date": "2026.12.15",
+      "Round": "-",
+      "White": "Rapid_Player1",
+      "Black": "Elephant_Trapper",
+      "Result": "0-1",
+      "WhiteElo": 1640,
+      "BlackElo": 1655,
+      "TimeControl": "600",
+      "EndDate": "2026.12.15",
+      "EndTime": "20:09:44"
+    }
+  },
+  "players": {
+    "top": {
+      "username": "Elephant_Trapper"
+    },
+    "bottom": {
+      "username": "Rapid_Player1"
+    }
+  }
+}

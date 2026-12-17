@@ -1,0 +1,23 @@
+{
+  "game": {
+    "id": 987654321,
+    "isFinished": true,
+    "pgnHeaders": {
+      "Event": "Let's Play!",
+      "Site": "Chess.com",
+      "Date": "2026.11.29",
+      "EndDate": "2026.12.02",
+      "White": "Daily_White",
+      "Black": "Daily_Black",
+      "Result": "1-0"
+    },
+    "players": {
+      "white": {
+        "username": "Daily_White"
+      },
+      "black": {
+        "username": "Daily_Black"
+      }
+    }
+  }
+}

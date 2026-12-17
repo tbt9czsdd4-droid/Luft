@@ -15,6 +15,7 @@ pub mod eval_bar;
 pub mod eval_graph;
 pub mod file_io;
 pub mod keymap;
+pub mod link_fetch;
 pub mod link_import;
 pub mod menu;
 pub mod movelist;
@@ -73,6 +74,13 @@ pub use file_io::{
     write_pgn_file,
 };
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
+pub use link_fetch::{
+    ChessComCallbackInfo, FetchedLink, HTTP_CONNECT_TIMEOUT, HTTP_REQUEST_TIMEOUT,
+    LINK_IMPORT_USER_AGENT, LinkFetchError, LinkImportEvent, LinkImportWorker, MAX_RESPONSE_BYTES,
+    chesscom_archive_url, chesscom_callback_url, fetch_chess_link,
+    find_chesscom_game_pgn_in_archive, lichess_game_export_url, lichess_study_export_url,
+    parse_chesscom_callback_json,
+};
 pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
 pub use menu::{
     MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState, project_menu_state,
