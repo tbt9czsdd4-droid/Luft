@@ -3,6 +3,9 @@
 //! Kept independent of Slint window creation so every state transition, tree edit,
 //! navigation command, and keymap lookup is testable without opening a window.
 
+/// Desktop application identifier (matches `assets/desktop/luft.desktop` and XDG `app_id`).
+pub const APP_ID: &str = "luft";
+
 pub mod action;
 pub mod analysis;
 pub mod arrows;

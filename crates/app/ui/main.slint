@@ -426,6 +426,7 @@ component DialogTextField inherits Rectangle {
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
+    icon: @image-url("../../../assets/icons/luft.svg");
     preferred-width: 1020px;
     preferred-height: 700px;
     min-width: 640px;
@@ -4369,19 +4370,27 @@ export component MainWindow inherits Window {
 
                     // Header.
                     Rectangle {
-                        height: 64px;
+                        height: 74px;
                         background: #161920;
 
                         HorizontalLayout {
                             padding-left: 18px;
                             padding-right: 14px;
-                            padding-top: 10px;
-                            padding-bottom: 10px;
-                            spacing: 12px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 14px;
+
+                            Image {
+                                width: 48px;
+                                height: 48px;
+                                source: @image-url("../../../assets/icons/luft.svg");
+                                image-fit: contain;
+                            }
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 2px;
+                                alignment: center;
+                                spacing: 3px;
 
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -4426,12 +4435,16 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            NavButton {
-                                width: 64px;
-                                label: "Close";
-                                clicked => {
-                                    key-handler.focus();
-                                    root.about-closed();
+                            VerticalLayout {
+                                alignment: center;
+
+                                NavButton {
+                                    width: 64px;
+                                    label: "Close";
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.about-closed();
+                                    }
                                 }
                             }
                         }

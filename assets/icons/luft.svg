@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Deep midnight-slate tile base (dark chess squares) -->
+    <linearGradient id="sq-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2738"/>
+      <stop offset="100%" stop-color="#131a26"/>
+    </linearGradient>
+
+    <!-- Cool slate-blue light chess squares -->
+    <linearGradient id="sq-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#33435c"/>
+      <stop offset="100%" stop-color="#253347"/>
+    </linearGradient>
+
+    <!-- Soft open-air glow in the top-right "Luft" escape square -->
+    <radialGradient id="luft-glow" cx="76%" cy="24%" r="36%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#2dd4bf" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Balanced glass bevel rim (crisp on both dark and light surfaces) -->
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.36"/>
+      <stop offset="50%" stop-color="#94a3b8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#64748b" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Sculpted warm-ivory to cool-pearl gradient for the chess King -->
+    <linearGradient id="king-body" x1="15%" y1="5%" x2="88%" y2="95%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#f1f5f9"/>
+      <stop offset="100%" stop-color="#c4d1e2"/>
+    </linearGradient>
+
+    <!-- King collar and tier shading -->
+    <linearGradient id="king-band" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#b8c6d9"/>
+      <stop offset="32%" stop-color="#eef3f8"/>
+      <stop offset="68%" stop-color="#d5e0ee"/>
+      <stop offset="100%" stop-color="#9cb0c9"/>
+    </linearGradient>
+
+    <!-- Luminous engine best-move arrow (exact 45-degree Luft cyan-teal/blue) -->
+    <linearGradient id="arrow-grad" x1="230" y1="282" x2="416" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="45%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#5eead4"/>
+    </linearGradient>
+
+    <clipPath id="tile-clip">
+      <rect x="24" y="24" width="464" height="464" rx="104" ry="104"/>
+    </clipPath>
+  </defs>
+
+  <!-- Clipped 2x2 chessboard tile -->
+  <g clip-path="url(#tile-clip)">
+    <rect x="24" y="24" width="464" height="464" fill="url(#sq-dark)"/>
+
+    <!-- 2x2 chessboard quadrants (top-right and bottom-left light squares) -->
+    <rect x="256" y="24" width="232" height="232" fill="url(#sq-light)"/>
+    <rect x="24" y="256" width="232" height="232" fill="url(#sq-light)"/>
+
+    <!-- Subtle board grid lines -->
+    <line x1="256" y1="24" x2="256" y2="488" stroke="#0c121c" stroke-opacity="0.34" stroke-width="2"/>
+    <line x1="24" y1="256" x2="488" y2="256" stroke="#0c121c" stroke-opacity="0.34" stroke-width="2"/>
+
+    <!-- Open-air glow in the top-right "Luft" square -->
+    <rect x="24" y="24" width="464" height="464" fill="url(#luft-glow)"/>
+
+    <!--
+      Exact 45-degree engine best-move arrow:
+      Tail centre: (256, 256), half-width = 18 (orthogonal offset = ±12.73)
+      Head base centre: (346, 166), wing half-span = 52 (offset = ±36.77)
+      Tip: (416, 96)
+    -->
+    <path
+      d="M 268.7 268.7
+         A 18 18 0 0 1 243.3 243.3
+         L 333.3 153.3
+         L 309.2 129.2
+         L 416 96
+         L 382.8 202.8
+         L 358.7 178.7
+         Z"
+      transform="translate(2, 10)"
+      fill="#060b12"
+      fill-opacity="0.42"
+    />
+
+    <path
+      d="M 268.7 268.7
+         A 18 18 0 0 1 243.3 243.3
+         L 333.3 153.3
+         L 309.2 129.2
+         L 416 96
+         L 382.8 202.8
+         L 358.7 178.7
+         Z"
+      fill="url(#arrow-grad)"
+    />
+
+    <!-- Crisp specular edge along upper arrow contour -->
+    <path
+      d="M 248 244 L 338 154 L 319 135 L 408 104"
+      fill="none"
+      stroke="#ffffff"
+      stroke-opacity="0.40"
+      stroke-width="3.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+
+    <!-- Soft drop shadow behind the chess King -->
+    <g transform="translate(6, 12)" fill="#060a12" fill-opacity="0.46">
+      <rect x="174" y="96" width="24" height="68" rx="5"/>
+      <rect x="152" y="114" width="68" height="22" rx="5"/>
+      <path
+        d="M 186 158
+           C 170 158 161 168 158 180
+           C 145 170 124 172 112 185
+           C 98 200 96 226 104 252
+           C 112 278 128 298 140 316
+           L 232 316
+           C 244 298 260 278 268 252
+           C 276 226 274 200 260 185
+           C 248 172 227 170 214 180
+           C 211 168 202 158 186 158 Z"
+      />
+      <rect x="132" y="314" width="108" height="20" rx="10"/>
+      <path d="M 140 332 L 232 332 L 246 368 L 126 368 Z"/>
+      <rect x="110" y="366" width="152" height="24" rx="11"/>
+      <rect x="96" y="392" width="180" height="32" rx="13"/>
+    </g>
+
+    <!-- Sculpted Chess King -->
+    <g>
+      <!-- Architectural finial cross -->
+      <rect x="174" y="96" width="24" height="68" rx="5" fill="url(#king-body)"/>
+      <rect x="152" y="114" width="68" height="22" rx="5" fill="url(#king-body)"/>
+
+      <!-- Crown with central finial dome and graceful side arches -->
+      <path
+        d="M 186 158
+           C 170 158 161 168 158 180
+           C 145 170 124 172 112 185
+           C 98 200 96 226 104 252
+           C 112 278 128 298 140 316
+           L 232 316
+           C 244 298 260 278 268 252
+           C 276 226 274 200 260 185
+           C 248 172 227 170 214 180
+           C 211 168 202 158 186 158 Z"
+        fill="url(#king-body)"
+      />
+
+      <!-- Crown fluting lines for crisp sculptural definition -->
+      <path
+        d="M 186 174 L 186 304"
+        stroke="#94a3b8"
+        stroke-opacity="0.42"
+        stroke-width="5.5"
+        stroke-linecap="round"
+      />
+      <path
+        d="M 157 194 C 144 222 145 266 156 304"
+        fill="none"
+        stroke="#94a3b8"
+        stroke-opacity="0.30"
+        stroke-width="4.5"
+        stroke-linecap="round"
+      />
+      <path
+        d="M 215 194 C 228 222 227 266 216 304"
+        fill="none"
+        stroke="#94a3b8"
+        stroke-opacity="0.30"
+        stroke-width="4.5"
+        stroke-linecap="round"
+      />
+
+      <!-- Neck ring -->
+      <rect x="132" y="314" width="108" height="20" rx="10" fill="url(#king-band)"/>
+
+      <!-- Tapered waist -->
+      <path
+        d="M 140 334 L 232 334 L 246 368 L 126 368 Z"
+        fill="url(#king-body)"
+      />
+
+      <!-- Stepped plinth base -->
+      <rect x="110" y="366" width="152" height="25" rx="11" fill="url(#king-band)"/>
+      <rect x="96" y="392" width="180" height="32" rx="13" fill="url(#king-body)"/>
+
+      <!-- Crisp horizontal bevel creases -->
+      <line x1="142" y1="334" x2="230" y2="334" stroke="#64748b" stroke-opacity="0.28" stroke-width="2.5" stroke-linecap="round"/>
+      <line x1="118" y1="391.5" x2="254" y2="391.5" stroke="#64748b" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- Crisp outer glass bevel rim -->
+  <rect
+    x="25.5"
+    y="25.5"
+    width="461"
+    height="461"
+    rx="102.5"
+    ry="102.5"
+    fill="none"
+    stroke="url(#rim-grad)"
+    stroke-width="3"
+  />
+</svg>

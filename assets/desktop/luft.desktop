@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Luft
+GenericName=Chess Analysis GUI
+Comment=Fast desktop chess analysis GUI for Stockfish and Lc0
+Exec=luft
+Icon=luft
+Terminal=false
+Categories=Game;BoardGame;
+Keywords=chess;pgn;fen;stockfish;lc0;uci;analysis;
+StartupNotify=true
+StartupWMClass=luft
