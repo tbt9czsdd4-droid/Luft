@@ -40,6 +40,8 @@ pub enum MenuCommand {
     ToggleAnalysis,
     WholeGameAnalysis,
     RemoveAutoAnnotations,
+    ToggleEngineIoLog,
+    OpenEngineIoLog,
     /// Play the first move of the analysis line with this 0-based rank (`0..=3`).
     PlayEngineLine(u8),
     // Navigate
@@ -57,11 +59,12 @@ pub enum MenuCommand {
     DeleteFromHere,
     // Help
     ShortcutHelp,
+    About,
 }
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 46] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::ImportLink,
@@ -89,6 +92,8 @@ impl MenuCommand {
         Self::ToggleAnalysis,
         Self::WholeGameAnalysis,
         Self::RemoveAutoAnnotations,
+        Self::ToggleEngineIoLog,
+        Self::OpenEngineIoLog,
         Self::PlayEngineLine(0),
         Self::PlayEngineLine(1),
         Self::PlayEngineLine(2),
@@ -105,6 +110,7 @@ impl MenuCommand {
         Self::PromoteToMainLine,
         Self::DeleteFromHere,
         Self::ShortcutHelp,
+        Self::About,
     ];
 
     /// Stable string identifier passed from Slint `MenuItem.activated` callbacks.
@@ -141,6 +147,8 @@ impl MenuCommand {
             Self::ToggleAnalysis => "toggle-analysis",
             Self::WholeGameAnalysis => "whole-game-analysis",
             Self::RemoveAutoAnnotations => "remove-auto-annotations",
+            Self::ToggleEngineIoLog => "toggle-engine-io-log",
+            Self::OpenEngineIoLog => "open-engine-io-log",
             Self::PlayEngineLine(rank) => match rank {
                 0 => "play-engine-line-1",
                 1 => "play-engine-line-2",
@@ -159,6 +167,7 @@ impl MenuCommand {
             Self::PromoteToMainLine => "promote-to-main-line",
             Self::DeleteFromHere => "delete-from-here",
             Self::ShortcutHelp => "shortcut-help",
+            Self::About => "about",
         }
     }
 
@@ -192,6 +201,8 @@ impl MenuCommand {
             "toggle-analysis" => Some(Self::ToggleAnalysis),
             "whole-game-analysis" => Some(Self::WholeGameAnalysis),
             "remove-auto-annotations" => Some(Self::RemoveAutoAnnotations),
+            "toggle-engine-io-log" => Some(Self::ToggleEngineIoLog),
+            "open-engine-io-log" => Some(Self::OpenEngineIoLog),
             "play-engine-line-1" => Some(Self::PlayEngineLine(0)),
             "play-engine-line-2" => Some(Self::PlayEngineLine(1)),
             "play-engine-line-3" => Some(Self::PlayEngineLine(2)),
@@ -208,6 +219,7 @@ impl MenuCommand {
             "promote-to-main-line" => Some(Self::PromoteToMainLine),
             "delete-from-here" => Some(Self::DeleteFromHere),
             "shortcut-help" => Some(Self::ShortcutHelp),
+            "about" => Some(Self::About),
             _ => None,
         }
     }
@@ -236,6 +248,8 @@ impl MenuCommand {
             Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::WholeGameAnalysis => Action::OpenGameAnalysis,
             Self::RemoveAutoAnnotations => Action::RemoveAutoAnnotations,
+            Self::ToggleEngineIoLog => Action::ToggleEngineIoLog,
+            Self::OpenEngineIoLog => Action::OpenEngineIoLog,
             Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
@@ -249,6 +263,7 @@ impl MenuCommand {
             Self::PromoteToMainLine => Action::PromoteToMainLine,
             Self::DeleteFromHere => Action::DeleteFromHere,
             Self::ShortcutHelp => Action::ToggleShortcutHelp,
+            Self::About => Action::OpenAbout,
         }
     }
 
@@ -276,6 +291,8 @@ impl MenuCommand {
             Self::ToggleAnalysis => "Analyse",
             Self::WholeGameAnalysis => "Whole-Game Analysis...",
             Self::RemoveAutoAnnotations => "Remove Auto-Annotations",
+            Self::ToggleEngineIoLog => "Log Engine I/O",
+            Self::OpenEngineIoLog => "Engine I/O Log...",
             Self::PlayEngineLine(rank) => match rank {
                 0 => "Play Best Move",
                 1 => "Play 2nd Line",
@@ -294,6 +311,7 @@ impl MenuCommand {
             Self::PromoteToMainLine => "Promote to Main Line",
             Self::DeleteFromHere => "Delete From Here",
             Self::ShortcutHelp => "Keyboard Shortcuts",
+            Self::About => "About Luft",
         }
     }
 
@@ -326,8 +344,11 @@ impl MenuCommand {
             | Self::ShowEngineStats
             | Self::ToggleAnalysis
             | Self::WholeGameAnalysis
+            | Self::ToggleEngineIoLog
+            | Self::OpenEngineIoLog
             | Self::PlayEngineLine(_)
-            | Self::ShortcutHelp => true,
+            | Self::ShortcutHelp
+            | Self::About => true,
             Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::ClearDrawings => menu_state.has_drawings,
@@ -464,6 +485,7 @@ pub struct MenuState {
     pub has_drawings: bool,
     pub has_auto_annotations: bool,
     pub analysis_enabled: bool,
+    pub engine_io_logging: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
     pub arrow_label: ArrowLabel,
@@ -490,6 +512,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_drawings: !state.current_annotations().drawings.is_empty(),
         has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),
+        engine_io_logging: state.engine_io_logging(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
         arrow_label: state.arrow_label(),
@@ -539,6 +562,9 @@ mod tests {
                     | MenuCommand::ArrowLabel(_)
                     | MenuCommand::EvalBarSide(_)
                     | MenuCommand::RemoveAutoAnnotations
+                    | MenuCommand::ToggleEngineIoLog
+                    | MenuCommand::OpenEngineIoLog
+                    | MenuCommand::About
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
             } else {

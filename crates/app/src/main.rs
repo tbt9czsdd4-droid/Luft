@@ -14,13 +14,14 @@ use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
     AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates, BoardPointerController,
     BoardPreview, BoardTheme, ChessLink, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS,
-    DrainReport, Effect, EngineKindOverride, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
-    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
-    FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord, Keymap, LineHover,
-    LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN, MOVETIME_PRESETS, MenuCommand,
-    Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES,
-    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory,
-    ShortcutScope, UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
+    DrainReport, Effect, EngineIoLog, EngineKindOverride, EngineLogFilter, EngineProbeEvent,
+    EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide,
+    EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord,
+    Keymap, LineHover, LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN,
+    MAX_VISIBLE_LOG_ROWS, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand,
+    MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet,
+    PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory, ShortcutScope,
+    UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
     effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
     format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
     format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
@@ -51,10 +52,11 @@ mod ui {
 
 use ui::{
     AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardSquare, BoardThemeOption,
-    BoardThemeRow, EngineMenuItem, EngineProfileItem, EvalBar, EvalGraph, EvalGraphMarkerItem,
-    EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice, MenuShortcut, MenuShortcuts,
-    MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
-    PromotionChoice, PvMove, ShortcutHelpRow, ShortcutItem, UciOptionRow,
+    BoardThemeRow, EngineLogRow, EngineLogWindow, EngineMenuItem, EngineProfileItem, EvalBar,
+    EvalGraph, EvalGraphMarkerItem, EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice,
+    MenuShortcut, MenuShortcuts, MoveListRow, MoveToken, PieceSetOption, PieceSetRow,
+    PreferencesWindow, PreviewSquare, PromotionChoice, PvMove, ShortcutHelpRow, ShortcutItem,
+    UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -525,6 +527,22 @@ fn shutdown_batch_runner_in_background(runner: BatchRunner) {
     }
 }
 
+/// Optional quick action button offered inside the dismissible status/error banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerAction {
+    OpenEnginesPreferences,
+    OpenEngineIoLog,
+}
+
+impl BannerAction {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::OpenEnginesPreferences => "Open Engines",
+            Self::OpenEngineIoLog => "Engine Log",
+        }
+    }
+}
+
 /// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
 /// clipboard handle, file I/O worker, engine session, analysis cache, and cached move-list lookup.
 struct UiController {
@@ -550,9 +568,17 @@ struct UiController {
     active_link_import: Option<ActiveLinkImport>,
     link_import_url_text: String,
     link_import_error: String,
-    engine_factory: EngineFactory,
+    engine_factory: Option<EngineFactory>,
     /// Launched lazily on the first `Space` (or warm batch run for the active profile).
     engine: Option<EngineSession>,
+    /// Bounded raw UCI I/O debug log ring buffer (populated only when logging is toggled on).
+    engine_io_log: EngineIoLog,
+    /// Separate non-modal Engine I/O Log viewer window (kept hidden until opened).
+    engine_log_window: Option<slint::Weak<EngineLogWindow>>,
+    /// True while the Engine I/O Log viewer window is currently shown.
+    engine_log_visible: bool,
+    /// Optional quick action attached to the current status/error banner.
+    banner_action: Option<BannerAction>,
     analysis: AnalysisCache,
     /// Engine name that populated `analysis` when no interactive `EngineSession` is active.
     last_analysis_engine_name: Option<String>,
@@ -631,8 +657,12 @@ impl UiController {
             active_link_import: None,
             link_import_url_text: String::new(),
             link_import_error: String::new(),
-            engine_factory: Box::new(EngineSession::spawn),
+            engine_factory: None,
             engine: None,
+            engine_io_log: EngineIoLog::new(),
+            engine_log_window: None,
+            engine_log_visible: false,
+            banner_action: None,
             analysis: AnalysisCache::new(),
             last_analysis_engine_name: None,
             game_analysis_form: GameAnalysisForm::default(),
@@ -671,9 +701,25 @@ impl UiController {
         self.preferences = Some(pref);
     }
 
+    fn set_engine_log_window(&mut self, log_win: slint::Weak<EngineLogWindow>) {
+        self.engine_log_window = Some(log_win);
+    }
+
+    fn spawn_engine_session(&self, profile: &EngineProfile) -> Result<EngineSession> {
+        let io_logging = self.state.engine_io_logging();
+        match &self.engine_factory {
+            Some(factory) => {
+                let session = factory(profile)?;
+                session.set_io_logging(io_logging);
+                Ok(session)
+            }
+            None => EngineSession::spawn_with_logging(profile, io_logging),
+        }
+    }
+
     #[cfg(test)]
     fn with_engine_factory(mut self, factory: EngineFactory) -> Self {
-        self.engine_factory = factory;
+        self.engine_factory = Some(factory);
         self
     }
 
@@ -695,6 +741,7 @@ impl UiController {
         self.sync_menu(window);
         self.sync_menu_shortcuts(window);
         self.sync_shortcut_help(window);
+        self.sync_about(window);
         self.sync_game_picker(window);
         self.sync_link_import_dialog(window, false);
         self.sync_link_import_progress(window);
@@ -785,6 +832,21 @@ impl UiController {
         window.set_shortcut_help_tip(SharedString::from(tip));
     }
 
+    fn sync_about(&self, window: &MainWindow) {
+        let open = self.state.about_open();
+        let was_open = window.get_about_open();
+        window.set_about_open(open);
+        if open && !was_open {
+            window.set_about_notice(SharedString::new());
+        }
+        window.set_about_version(SharedString::from(env!("CARGO_PKG_VERSION")));
+        window.set_about_license(SharedString::from(env!("CARGO_PKG_LICENSE")));
+        window.set_about_repository(SharedString::from(env!("CARGO_PKG_REPOSITORY")));
+        window.set_about_config_path(SharedString::from(
+            self.config.path().to_string_lossy().as_ref(),
+        ));
+    }
+
     fn sync_window_title(&self, window: &MainWindow) {
         window.set_window_title(SharedString::from(self.state.window_title()));
         window.set_game_badge_label(SharedString::from(self.state.store().game_badge_label()));
@@ -839,6 +901,7 @@ impl UiController {
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
+        window.set_menu_engine_io_logging(menu.engine_io_logging);
         window.set_menu_show_engine_stats(menu.show_engine_stats);
         window.set_menu_show_engine_arrows(menu.show_engine_arrows);
         window.set_menu_show_next_move_arrow(menu.show_next_move_arrow);
@@ -1220,20 +1283,34 @@ impl UiController {
 
     fn start_engine(&mut self, window: &MainWindow) {
         let started = match self.config.config().active_engine_profile() {
-            None => Err(anyhow::anyhow!(
-                "No engine configured: add an [[engines]] entry with a `path` to {}",
-                self.config.path().display()
+            None => Err((
+                "No engine configured — open Preferences → Engines to add Stockfish or Lc0."
+                    .to_owned(),
+                BannerAction::OpenEnginesPreferences,
             )),
-            Some(profile) => (self.engine_factory)(profile),
+            Some(profile) => self.spawn_engine_session(profile).map_err(|err| {
+                let msg = format!("{err:#}");
+                let action = if msg.contains("has no path")
+                    || msg.contains("executable not found")
+                    || msg.contains("permission denied")
+                    || msg.contains("path points to a folder")
+                {
+                    BannerAction::OpenEnginesPreferences
+                } else {
+                    BannerAction::OpenEngineIoLog
+                };
+                (msg, action)
+            }),
         };
         match started {
             Ok(session) => {
                 self.analysis.clear();
                 self.engine = Some(session);
+                self.sync_engine_log_window(false);
             }
-            Err(err) => {
-                eprintln!("luft: {err:#}");
-                Self::set_status_banner(window, &format!("{err:#}"), true);
+            Err((msg, action)) => {
+                eprintln!("luft: {msg}");
+                self.set_banner_with_action(window, &msg, true, action);
                 self.state.apply(Action::SetAnalysis(false));
                 self.sync_menu(window);
             }
@@ -1262,9 +1339,31 @@ impl UiController {
 
     /// Shows engine errors; a failed engine is shut down and analysis switched off.
     fn handle_engine_report(&mut self, report: &DrainReport, window: &MainWindow) {
+        if !report.io_logs.is_empty() {
+            let source = self
+                .engine
+                .as_ref()
+                .map_or("Engine", EngineSession::display_name)
+                .to_owned();
+            if self
+                .engine_io_log
+                .extend(&source, report.io_logs.iter().cloned())
+            {
+                self.sync_engine_log_window(true);
+            }
+        }
         if let Some(error) = report.errors.last() {
             eprintln!("luft: {error}");
-            Self::set_status_banner(window, error, true);
+            let action = if error.contains("executable not found")
+                || error.contains("permission denied")
+                || error.contains("has no path")
+                || error.contains("path points to a folder")
+            {
+                BannerAction::OpenEnginesPreferences
+            } else {
+                BannerAction::OpenEngineIoLog
+            };
+            self.set_banner_with_action(window, error, true, action);
         }
         if self.engine.as_ref().is_some_and(|s| s.failure().is_some()) {
             if let Some(session) = self.engine.take() {
@@ -1273,6 +1372,7 @@ impl UiController {
             self.last_analysis_engine_name = None;
             self.state.apply(Action::SetAnalysis(false));
             self.sync_menu(window);
+            self.sync_engine_log_window(false);
         }
     }
 
@@ -1319,6 +1419,9 @@ impl UiController {
             }
             if report.analysis_changed || report.status_changed || self.engine.is_none() {
                 self.sync_analysis_view(window);
+                if report.status_changed {
+                    self.sync_engine_log_window(false);
+                }
             }
             if report.analysis_changed || self.engine.is_none() {
                 self.sync_engine_arrows(window);
@@ -1614,7 +1717,7 @@ impl UiController {
 
         if use_warm_session {
             if self.engine.is_none() {
-                match (self.engine_factory)(&profile) {
+                match self.spawn_engine_session(&profile) {
                     Ok(session) => {
                         self.analysis.clear();
                         self.engine = Some(session);
@@ -1622,7 +1725,12 @@ impl UiController {
                     Err(err) => {
                         let msg = format!("Failed to start engine for game analysis: {err:#}");
                         eprintln!("luft: {msg}");
-                        Self::set_status_banner(window, &msg, true);
+                        self.set_banner_with_action(
+                            window,
+                            &msg,
+                            true,
+                            BannerAction::OpenEnginesPreferences,
+                        );
                         self.sync_menu(window);
                         return;
                     }
@@ -1669,6 +1777,7 @@ impl UiController {
                 .map(|(name, value)| (name.clone(), value.to_uci_value()))
                 .collect();
             spec.kind_override = profile.kind.forced_kind();
+            spec.io_logging = self.state.engine_io_logging();
             let search_config = SearchConfig {
                 analysis_defaults: profile.nibbler_defaults,
                 profile_option_names: profile.uci_options.keys().cloned().collect(),
@@ -1764,6 +1873,15 @@ impl UiController {
 
         for event in events {
             match event {
+                BatchEvent::IoLog(entry) => {
+                    let source = self
+                        .active_batch
+                        .as_ref()
+                        .map_or("Batch", |b| b.engine_name.as_str())
+                        .to_owned();
+                    self.engine_io_log.push(&source, entry);
+                    self.sync_engine_log_window(true);
+                }
                 BatchEvent::Search(action) => {
                     if self.analysis.apply(&action).is_some() {
                         needs_analysis = true;
@@ -1851,7 +1969,11 @@ impl UiController {
         }
 
         if let Some((msg, is_error)) = finished_banner {
-            Self::set_status_banner(window, &msg, is_error);
+            if is_error {
+                self.set_banner_with_action(window, &msg, true, BannerAction::OpenEngineIoLog);
+            } else {
+                self.set_banner(window, &msg, false);
+            }
         }
         if needs_progress {
             self.sync_batch_progress(window);
@@ -2860,11 +2982,138 @@ impl UiController {
     fn set_status_banner(window: &MainWindow, message: &str, is_error: bool) {
         window.set_status_banner_text(SharedString::from(message));
         window.set_status_banner_is_error(is_error);
+        window.set_status_banner_action_label(SharedString::new());
+    }
+
+    fn set_banner(&mut self, window: &MainWindow, message: &str, is_error: bool) {
+        self.banner_action = None;
+        Self::set_status_banner(window, message, is_error);
+    }
+
+    fn set_banner_with_action(
+        &mut self,
+        window: &MainWindow,
+        message: &str,
+        is_error: bool,
+        action: BannerAction,
+    ) {
+        self.banner_action = Some(action);
+        window.set_status_banner_text(SharedString::from(message));
+        window.set_status_banner_is_error(is_error);
+        window.set_status_banner_action_label(SharedString::from(action.label()));
     }
 
     fn clear_status_banner(window: &MainWindow) {
         window.set_status_banner_text(SharedString::new());
         window.set_status_banner_is_error(false);
+        window.set_status_banner_action_label(SharedString::new());
+    }
+
+    fn clear_banner(&mut self, window: &MainWindow) {
+        self.banner_action = None;
+        Self::clear_status_banner(window);
+    }
+
+    fn handle_banner_action(&mut self, window: &MainWindow) {
+        let Some(action) = self.banner_action else {
+            return;
+        };
+        match action {
+            BannerAction::OpenEnginesPreferences => {
+                self.open_preferences_on_tab(Some(2));
+            }
+            BannerAction::OpenEngineIoLog => {
+                self.dispatch(window, Action::OpenEngineIoLog);
+            }
+        }
+    }
+
+    fn sync_engine_io_logging(&mut self, window: &MainWindow) {
+        let enabled = self.state.engine_io_logging();
+        if let Some(session) = &self.engine {
+            session.set_io_logging(enabled);
+        }
+        if let Some(batch) = &self.active_batch
+            && let BatchBackend::Dedicated { runner, .. } = &batch.backend
+        {
+            runner.set_io_logging(enabled);
+        }
+        self.sync_menu(window);
+        self.sync_engine_log_window(false);
+    }
+
+    fn open_engine_log_window(&mut self, window: &MainWindow) {
+        // First time the user opens an empty log viewer, turn capture on automatically so live
+        // UCI traffic appears immediately without an extra click.
+        if !self.state.engine_io_logging() && self.engine_io_log.is_empty() {
+            let _ = self.state.apply(Action::SetEngineIoLog(true));
+            self.sync_engine_io_logging(window);
+        }
+        self.engine_log_visible = true;
+        if let Some(log_win) = self
+            .engine_log_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            log_win.set_copy_notice(SharedString::new());
+            self.populate_engine_log_window(&log_win, true);
+            if let Err(err) = log_win.show() {
+                eprintln!("luft: failed to open Engine I/O Log window: {err}");
+            } else {
+                log_win.invoke_focus_window();
+            }
+        }
+    }
+
+    fn sync_engine_log_window(&self, scroll_if_auto: bool) {
+        if !self.engine_log_visible {
+            return;
+        }
+        let Some(log_win) = self
+            .engine_log_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        else {
+            return;
+        };
+        self.populate_engine_log_window(&log_win, scroll_if_auto);
+    }
+
+    fn populate_engine_log_window(&self, log_win: &EngineLogWindow, scroll_if_auto: bool) {
+        log_win.set_capture_enabled(self.state.engine_io_logging());
+        let status = if let Some(session) = &self.engine {
+            format!("{} · {}", session.display_name(), session.state_label())
+        } else if let Some(batch) = &self.active_batch {
+            format!("{} · whole-game analysis", batch.engine_name)
+        } else if let Some(profile) = self.config.config().active_engine_profile() {
+            format!("{} · idle (not launched)", profile.display_name())
+        } else {
+            "No engine configured".to_owned()
+        };
+        log_win.set_engine_status_text(SharedString::from(status));
+        log_win.set_filter_index(self.engine_io_log.filter.to_index());
+        log_win.set_hide_info(self.engine_io_log.hide_info);
+        log_win.set_auto_scroll(self.engine_io_log.auto_scroll);
+
+        let projected = self.engine_io_log.project_rows(MAX_VISIBLE_LOG_ROWS);
+        let visible_count = projected.len();
+        let rows: Vec<EngineLogRow> = projected
+            .into_iter()
+            .map(|row| EngineLogRow {
+                timestamp: SharedString::from(row.timestamp),
+                source: SharedString::from(row.source),
+                badge: SharedString::from(row.badge),
+                direction_code: row.direction_code,
+                text: SharedString::from(row.text),
+            })
+            .collect();
+        log_win.set_rows(ModelRc::new(VecModel::from(rows)));
+        log_win.set_summary_text(SharedString::from(
+            self.engine_io_log.summary_text(visible_count),
+        ));
+        if scroll_if_auto && self.engine_io_log.auto_scroll {
+            log_win.invoke_scroll_to_bottom();
+        }
     }
 
     fn sync_link_import_dialog(&mut self, window: &MainWindow, opened_or_closed: bool) {
@@ -3241,9 +3490,12 @@ impl UiController {
                 }
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::SyncAnalysisView => needs_analysis_view = true,
+                Effect::SyncEngineIoLog => self.sync_engine_io_logging(window),
+                Effect::OpenEngineIoLog => self.open_engine_log_window(window),
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::SyncShortcutHelp => self.sync_shortcut_help(window),
+                Effect::SyncAbout => self.sync_about(window),
                 Effect::PersistPreference(update) => self.persist_preference(update, window),
                 Effect::PickEnginePath {
                     target,
@@ -3366,9 +3618,9 @@ impl UiController {
         }
 
         if let Some((msg, is_error)) = status_update {
-            Self::set_status_banner(window, msg, is_error);
+            self.set_banner(window, msg, is_error);
         } else if game_replaced {
-            Self::clear_status_banner(window);
+            self.clear_banner(window);
         }
 
         if needs_board {
@@ -4279,9 +4531,20 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
 
     {
         let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_status_banner_dismissed(move || {
             if let Some(win) = win_weak.upgrade() {
-                UiController::clear_status_banner(&win);
+                controller.borrow_mut().clear_banner(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_status_banner_action_clicked(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().handle_banner_action(&win);
             }
         });
     }
@@ -4364,6 +4627,53 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                     ctrl.dispatch(&win, Action::CancelInteraction);
                 }
                 ctrl.open_preferences_on_tab(Some(4));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_about_closed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::CloseAbout);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_about_copy_repository(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            match ctrl.clipboard.set_text(env!("CARGO_PKG_REPOSITORY")) {
+                Ok(()) => win.set_about_notice(SharedString::from("Copied repository URL")),
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    win.set_about_notice(SharedString::from("Failed to copy to clipboard"));
+                }
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_about_copy_config_path(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let path = ctrl.config.path().to_string_lossy().into_owned();
+            match ctrl.clipboard.set_text(&path) {
+                Ok(()) => win.set_about_notice(SharedString::from("Copied config file path")),
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    win.set_about_notice(SharedString::from("Failed to copy to clipboard"));
+                }
             }
         });
     }
@@ -5974,16 +6284,145 @@ fn wire_preferences_callbacks(
             }
         });
     }
+}
+
+fn wire_engine_log_callbacks(
+    main_window: &MainWindow,
+    log_window: &EngineLogWindow,
+    controller: Rc<RefCell<UiController>>,
+) {
+    controller
+        .borrow_mut()
+        .set_engine_log_window(log_window.as_weak());
 
     {
-        let pref_weak = pref_window.as_weak();
-        main_window.window().on_close_requested(move || {
-            if let Some(pref) = pref_weak.upgrade() {
-                let _ = pref.hide();
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_capture_toggled(move || {
+            if let Some(main_win) = main_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&main_win, Action::ToggleEngineIoLog);
             }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_filter_selected(move |index| {
+            let Some(filter) = EngineLogFilter::from_index(index) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.engine_io_log.filter = filter;
+            if let Some(log_win) = log_weak.upgrade() {
+                log_win.set_copy_notice(SharedString::new());
+                ctrl.populate_engine_log_window(&log_win, false);
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_hide_info_toggled(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.engine_io_log.hide_info = !ctrl.engine_io_log.hide_info;
+            if let Some(log_win) = log_weak.upgrade() {
+                log_win.set_copy_notice(SharedString::new());
+                ctrl.populate_engine_log_window(&log_win, false);
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_auto_scroll_toggled(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.engine_io_log.auto_scroll = !ctrl.engine_io_log.auto_scroll;
+            if let Some(log_win) = log_weak.upgrade() {
+                ctrl.populate_engine_log_window(&log_win, ctrl.engine_io_log.auto_scroll);
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_copy_requested(move || {
+            let Some(log_win) = log_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let text = ctrl.engine_io_log.export_filtered_text();
+            let count = ctrl.engine_io_log.filtered_entries().count();
+            if count == 0 {
+                log_win.set_copy_notice(SharedString::from("Nothing to copy"));
+                return;
+            }
+            match ctrl.clipboard.set_text(&text) {
+                Ok(()) => {
+                    log_win.set_copy_notice(SharedString::from(format!("Copied {count} lines")));
+                }
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    log_win.set_copy_notice(SharedString::from("Failed to copy to clipboard"));
+                }
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_clear_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.engine_io_log.clear();
+            if let Some(log_win) = log_weak.upgrade() {
+                log_win.set_copy_notice(SharedString::new());
+                ctrl.populate_engine_log_window(&log_win, false);
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
+        log_window.on_close_requested(move || {
+            controller.borrow_mut().engine_log_visible = false;
+            if let Some(log_win) = log_weak.upgrade() {
+                let _ = log_win.hide();
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(&controller);
+        log_window.window().on_close_requested(move || {
+            controller.borrow_mut().engine_log_visible = false;
             slint::CloseRequestResponse::HideWindow
         });
     }
+}
+
+fn wire_secondary_window_shutdown(
+    main_window: &MainWindow,
+    pref_window: &PreferencesWindow,
+    engine_log_window: &EngineLogWindow,
+) {
+    let pref_weak = pref_window.as_weak();
+    let log_weak = engine_log_window.as_weak();
+    main_window.window().on_close_requested(move || {
+        if let Some(pref) = pref_weak.upgrade() {
+            let _ = pref.hide();
+        }
+        if let Some(log_win) = log_weak.upgrade() {
+            let _ = log_win.hide();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
 }
 
 fn main() -> Result<()> {
@@ -6002,6 +6441,8 @@ fn main() -> Result<()> {
     let window = MainWindow::new().context("failed to create Slint main window")?;
     let pref_window =
         PreferencesWindow::new().context("failed to create Slint Preferences window")?;
+    let engine_log_window =
+        EngineLogWindow::new().context("failed to create Slint Engine I/O Log window")?;
     controller.borrow_mut().sync_all(&window);
     let (theme_texture, theme_warn) = apply_board_theme(&window, &theme, None);
     asset_warnings.extend(theme_warn);
@@ -6013,6 +6454,8 @@ fn main() -> Result<()> {
     // Keep file I/O and engine drain timers alive for the duration of `window.run()`.
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
+    wire_engine_log_callbacks(&window, &engine_log_window, Rc::clone(&controller));
+    wire_secondary_window_shutdown(&window, &pref_window, &engine_log_window);
     let file_io_timer = Timer::default();
     {
         let win_weak = window.as_weak();
@@ -9512,5 +9955,183 @@ mod tests {
         assert!(!on_disk.contains("[shortcuts]"), "{on_disk}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
+        use luft_engine::{EngineEvent, UciLogDirection, UciLogEntry, parse_line};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let clip_writes = Rc::new(RefCell::new(Vec::new()));
+        let clipboard = RecordingClipboard {
+            writes: Rc::clone(&clip_writes),
+            next_read: Rc::new(RefCell::new(None)),
+            read_count: Rc::new(RefCell::new(0)),
+        };
+        let file_io = RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        };
+        let mut config = ConfigStore::in_memory(PathBuf::from("/tmp/luft-m92-config.toml"));
+        config.config_mut().engines.push(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx_slot = Rc::new(RefCell::new(Some(rx)));
+        let rx_slot_for_factory = Rc::clone(&rx_slot);
+        let factory: EngineFactory = Box::new(move |profile| {
+            let link = RecordingLink(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+            let rx = rx_slot_for_factory
+                .borrow_mut()
+                .take()
+                .expect("single fake engine spawn");
+            Ok(EngineSession::with_link(profile, Box::new(link), rx))
+        });
+
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                config,
+                Box::new(clipboard),
+                Box::new(file_io),
+            )
+            .with_engine_factory(factory),
+        ));
+        let window = MainWindow::new().expect("headless MainWindow");
+        let pref = PreferencesWindow::new().expect("headless PreferencesWindow");
+        let log_win = EngineLogWindow::new().expect("headless EngineLogWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+        wire_engine_log_callbacks(&window, &log_win, Rc::clone(&controller));
+
+        // 1. About Luft dialog (`Help -> About Luft`): shows version/license/repo/config, copies to
+        //    clipboard, and closes on `Esc`.
+        assert!(!window.get_about_open());
+        window.invoke_menu_action(SharedString::from("about"));
+        assert!(window.get_about_open());
+        assert_eq!(
+            window.get_about_version().as_str(),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            window.get_about_license().as_str(),
+            env!("CARGO_PKG_LICENSE")
+        );
+        assert_eq!(
+            window.get_about_config_path().as_str(),
+            "/tmp/luft-m92-config.toml"
+        );
+        window.invoke_about_copy_repository();
+        assert_eq!(
+            clip_writes.borrow().last().map(String::as_str),
+            Some(env!("CARGO_PKG_REPOSITORY"))
+        );
+        window.invoke_about_copy_config_path();
+        assert_eq!(
+            clip_writes.borrow().last().map(String::as_str),
+            Some("/tmp/luft-m92-config.toml")
+        );
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from(char::from(SlintKey::Escape).to_string()),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!window.get_about_open());
+
+        // 2. Engine I/O Log viewer: opening when empty enables capture automatically, streams raw
+        //    UCI lines, supports Hide info + direction filter + Copy Log + Clear.
+        assert!(!window.get_menu_engine_io_logging());
+        window.invoke_menu_action(SharedString::from("open-engine-io-log"));
+        assert!(window.get_menu_engine_io_logging());
+        assert!(log_win.get_capture_enabled());
+
+        // Launch fake engine and emit raw IoLog entries + stderr + fatal crash.
+        window.invoke_menu_action(SharedString::from("toggle-analysis"));
+        tx.send(EngineEvent::IoLog(UciLogEntry {
+            direction: UciLogDirection::ToEngine,
+            line: "uci".to_owned(),
+        }))
+        .expect("send");
+        tx.send(EngineEvent::IoLog(UciLogEntry {
+            direction: UciLogDirection::FromEngine,
+            line: "info depth 12 score cp 20 pv e2e4".to_owned(),
+        }))
+        .expect("send");
+        tx.send(EngineEvent::IoLog(UciLogEntry {
+            direction: UciLogDirection::FromEngine,
+            line: "bestmove e2e4".to_owned(),
+        }))
+        .expect("send");
+        tx.send(EngineEvent::IoLog(UciLogEntry {
+            direction: UciLogDirection::Stderr,
+            line: "fatal weights error".to_owned(),
+        }))
+        .expect("send");
+        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("send");
+        tx.send(EngineEvent::Stderr("fatal weights error".to_owned()))
+            .expect("send");
+        tx.send(EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: false,
+        })
+        .expect("send");
+        controller.borrow_mut().poll_engine(&window);
+
+        // Fatal crash banner includes stderr detail and offers the "Engine Log" quick action.
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("fatal weights error"),
+            "{}",
+            window.get_status_banner_text()
+        );
+        assert_eq!(
+            window.get_status_banner_action_label().as_str(),
+            "Engine Log"
+        );
+
+        // All 4 log entries appear in EngineLogWindow; Hide info hides the `info depth ...` row.
+        assert_eq!(log_win.get_rows().row_count(), 4);
+        log_win.invoke_hide_info_toggled();
+        assert_eq!(log_win.get_rows().row_count(), 3);
+        log_win.invoke_copy_requested();
+        let copied = clip_writes.borrow().last().cloned().expect("copied log");
+        assert!(copied.contains(">> uci"), "{copied}");
+        assert!(!copied.contains("info depth 12"), "{copied}");
+        assert!(copied.contains("ERR fatal weights error"), "{copied}");
+
+        // Clear empties rows and summary; closing hides cleanly without crashing.
+        log_win.invoke_clear_requested();
+        assert_eq!(log_win.get_rows().row_count(), 0);
+        log_win.invoke_close_requested();
+        assert!(!controller.borrow().engine_log_visible);
+
+        // Clicking the "Engine Log" banner action reopens the viewer.
+        window.invoke_status_banner_action_clicked();
+        assert!(controller.borrow().engine_log_visible);
     }
 }

@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchState, EngineError, EngineEvent, EngineIdentity,
     EngineProcess, EngineSpec, SearchAction, SearchConfig, SearchMachine, SearchRequest,
-    SearchState, probe_engine,
+    SearchState, UciLogEntry, probe_engine,
 };
 
 use crate::analysis::AnalysisCache;
@@ -24,11 +24,18 @@ pub const MAX_EVENTS_PER_DRAIN: usize = 20_000;
 /// Sending side of an engine connection (a real [`EngineProcess`], or a recorder in tests).
 pub trait EngineLink: Send {
     fn send_line(&self, line: String) -> Result<(), EngineError>;
+
+    /// Enable or disable raw UCI I/O capture on the underlying engine process.
+    fn set_io_logging(&self, _enabled: bool) {}
 }
 
 impl EngineLink for EngineProcess {
     fn send_line(&self, line: String) -> Result<(), EngineError> {
         Self::send_line(self, line)
+    }
+
+    fn set_io_logging(&self, enabled: bool) {
+        Self::set_io_logging(self, enabled);
     }
 }
 
@@ -43,6 +50,8 @@ pub struct DrainReport {
     pub errors: Vec<String>,
     /// Batch analysis lifecycle, progress, and position-completion events.
     pub batch_events: Vec<BatchEvent>,
+    /// Raw UCI I/O lines captured while engine I/O logging is enabled.
+    pub io_logs: Vec<UciLogEntry>,
 }
 
 /// A launched engine profile.
@@ -54,15 +63,21 @@ pub struct EngineSession {
     machine: SearchMachine,
     batch: Option<BatchCoordinator>,
     identity: Option<EngineIdentity>,
+    last_stderr: Option<String>,
     failure: Option<String>,
 }
 
 impl EngineSession {
-    /// Launches `profile` (returns at once; the handshake completes in the background).
+    /// Launches `profile` with raw I/O logging disabled (returns at once; handshake runs in background).
     pub fn spawn(profile: &EngineProfile) -> Result<Self> {
+        Self::spawn_with_logging(profile, false)
+    }
+
+    /// Launches `profile` with optional raw UCI I/O capture (`io_logging`).
+    pub fn spawn_with_logging(profile: &EngineProfile, io_logging: bool) -> Result<Self> {
         if profile.path.as_os_str().is_empty() {
             bail!(
-                "Engine profile \"{}\" has no path; set `path` in config.toml",
+                "Engine profile \"{}\" has no path — set its executable in Preferences → Engines",
                 profile.display_name()
             );
         }
@@ -73,6 +88,7 @@ impl EngineSession {
             .map(|(name, value)| (name.clone(), value.to_uci_value()))
             .collect();
         spec.kind_override = profile.kind.forced_kind();
+        spec.io_logging = io_logging;
         let (process, events) = EngineProcess::spawn(spec)?;
         Ok(Self::with_link(profile, Box::new(process), events))
     }
@@ -96,8 +112,14 @@ impl EngineSession {
             machine: SearchMachine::new(config),
             batch: None,
             identity: None,
+            last_stderr: None,
             failure: None,
         }
+    }
+
+    /// Enable or disable raw UCI I/O log capture on this running engine session.
+    pub fn set_io_logging(&self, enabled: bool) {
+        self.link.set_io_logging(enabled);
     }
 
     pub fn profile_id(&self) -> &str {
@@ -247,6 +269,10 @@ impl EngineSession {
                     break;
                 }
             };
+            if let EngineEvent::IoLog(entry) = event {
+                report.io_logs.push(entry);
+                continue;
+            }
             self.observe(&event, cache, &mut report);
             let actions = self.machine.handle_event(&event);
             if let Some(mut batch) = self.batch.take() {
@@ -295,14 +321,25 @@ impl EngineSession {
             EngineEvent::Ready { identity, .. } => {
                 cache.set_kind(identity.kind);
                 self.identity = Some(identity.clone());
+                self.last_stderr = None;
                 report.status_changed = true;
+            }
+            EngineEvent::Stderr(line) => {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    self.last_stderr = Some(truncate_detail(trimmed, 160));
+                }
             }
             EngineEvent::Crashed {
                 exit_code,
                 restarting,
             } => {
                 let code = exit_code.map_or_else(|| "signal".to_owned(), |c| c.to_string());
-                let message = format!("{} crashed (exit {code})", self.display_name());
+                let base = format!("{} crashed (exit {code})", self.display_name());
+                let message = match self.last_stderr.take() {
+                    Some(detail) => format!("{base}: {detail}"),
+                    None => base,
+                };
                 if *restarting {
                     report.errors.push(format!("{message}; restarting"));
                     report.status_changed = true;
@@ -311,11 +348,15 @@ impl EngineSession {
                 }
             }
             EngineEvent::Error(err) => {
-                let message = format!("{}: {err}", self.display_name());
+                let base = format!("{}: {err}", self.display_name());
+                let message = match self.last_stderr.take() {
+                    Some(detail) if !base.contains(&detail) => format!("{base} ({detail})"),
+                    _ => base,
+                };
                 self.fail(message, report);
             }
             EngineEvent::Exited(_) => report.status_changed = true,
-            EngineEvent::Line(_) | EngineEvent::Stderr(_) => {}
+            EngineEvent::Line(_) | EngineEvent::IoLog(_) => {}
         }
     }
 
@@ -353,6 +394,16 @@ impl EngineSession {
                 }
             }
         }
+    }
+}
+
+fn truncate_detail(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
     }
 }
 
@@ -682,6 +733,34 @@ mod tests {
                 total: 3,
             })
         )));
+    }
+
+    #[test]
+    fn crash_includes_recent_stderr_detail_and_io_logs_drain_cleanly() {
+        let (mut session, _link, tx) = session();
+        let mut cache = AnalysisCache::new();
+        tx.send(EngineEvent::IoLog(UciLogEntry {
+            direction: luft_engine::UciLogDirection::ToEngine,
+            line: "uci".to_owned(),
+        }))
+        .expect("log");
+        tx.send(EngineEvent::Stderr(
+            "Could not open weights file".to_owned(),
+        ))
+        .expect("stderr");
+        tx.send(EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: false,
+        })
+        .expect("crash");
+
+        let report = session.drain(&mut cache);
+        assert_eq!(report.io_logs.len(), 1);
+        assert_eq!(report.io_logs[0].line, "uci");
+        assert_eq!(
+            session.failure(),
+            Some("Stockfish crashed (exit 1): Could not open weights file")
+        );
     }
 
     /// Live check of the whole pipeline (opt-in via `--ignored`; `LUFT_TEST_STOCKFISH`).

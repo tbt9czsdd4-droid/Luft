@@ -9,9 +9,11 @@
 //! The owner (UI thread) never blocks: commands are queued on a channel and events are drained
 //! with `try_recv`. Raw UCI traffic is logged at `debug` level.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -42,6 +44,8 @@ pub struct EngineSpec {
     pub options: Vec<(String, String)>,
     /// Forced engine kind, or `None` to detect it from `id name`.
     pub kind_override: Option<EngineKind>,
+    /// Emit raw [`EngineEvent::IoLog`] lines for the in-app engine I/O debug viewer.
+    pub io_logging: bool,
     pub quit_timeout: Duration,
     pub handshake_timeout: Duration,
     pub max_auto_restarts: u32,
@@ -55,11 +59,32 @@ impl EngineSpec {
             args,
             options: Vec::new(),
             kind_override: None,
+            io_logging: false,
             quit_timeout: DEFAULT_QUIT_TIMEOUT,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             max_auto_restarts: DEFAULT_MAX_AUTO_RESTARTS,
         }
     }
+}
+
+/// Direction of a raw UCI traffic line captured for the engine I/O debug viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UciLogDirection {
+    /// Command sent from Luft to the engine (`>>`).
+    ToEngine,
+    /// Line received from engine stdout (`<<`).
+    FromEngine,
+    /// Non-empty line received from engine stderr (`stderr`).
+    Stderr,
+    /// Process lifecycle note (spawn, relaunch, crash, timeout, shutdown).
+    System,
+}
+
+/// One raw UCI traffic line emitted when engine I/O logging is enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UciLogEntry {
+    pub direction: UciLogDirection,
+    pub line: String,
 }
 
 /// What the engine reported about itself during the handshake.
@@ -100,7 +125,10 @@ pub struct ShutdownReport {
 pub enum EngineError {
     #[error("failed to start engine worker thread: {0}")]
     WorkerThread(#[source] std::io::Error),
-    #[error("failed to start engine `{program}`: {source}")]
+    #[error(
+        "could not start engine `{program}`: {}",
+        format_spawn_io_error(source)
+    )]
     Spawn {
         program: PathBuf,
         #[source]
@@ -114,15 +142,46 @@ pub enum EngineError {
         #[source]
         source: std::io::Error,
     },
-    #[error("engine did not answer `{command}` within {} s", timeout.as_secs_f32())]
+    #[error("{}", format_handshake_timeout(command, *timeout))]
     HandshakeTimeout {
         command: &'static str,
         timeout: Duration,
     },
-    #[error("engine exited before answering `uciok`")]
-    ExitedBeforeUciOk,
+    #[error("{}", format_exited_before_uciok(stderr.as_deref()))]
+    ExitedBeforeUciOk { stderr: Option<String> },
     #[error("engine worker has stopped")]
     WorkerGone,
+}
+
+fn format_spawn_io_error(err: &std::io::Error) -> String {
+    match err.kind() {
+        ErrorKind::NotFound => "executable not found (check path in Preferences → Engines)".into(),
+        ErrorKind::PermissionDenied => {
+            "permission denied (make sure the file is executable)".into()
+        }
+        ErrorKind::IsADirectory => "path points to a folder, not an engine executable".into(),
+        _ => err.to_string(),
+    }
+}
+
+fn format_handshake_timeout(command: &'static str, timeout: Duration) -> String {
+    let secs = timeout.as_secs_f32();
+    match command {
+        "uci" => format!(
+            "engine did not answer `uci` within {secs} s — check that it is a valid UCI engine"
+        ),
+        "isready" => format!(
+            "engine did not answer `isready` within {secs} s — large weights or hash tables may be stalling startup"
+        ),
+        _ => format!("engine did not answer `{command}` within {secs} s"),
+    }
+}
+
+fn format_exited_before_uciok(stderr: Option<&str>) -> String {
+    match stderr.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("engine exited before answering `uciok`: {detail}"),
+        None => "engine exited before answering `uciok`".to_owned(),
+    }
 }
 
 /// Events delivered to the owner of an [`EngineProcess`].
@@ -137,6 +196,8 @@ pub enum EngineEvent {
     Line(EngineLine),
     /// A non-empty engine stderr line.
     Stderr(String),
+    /// Raw UCI traffic or lifecycle note emitted only while I/O logging is enabled.
+    IoLog(UciLogEntry),
     /// The engine exited unexpectedly; `restarting` says whether a restart is under way.
     Crashed {
         exit_code: Option<i32>,
@@ -164,6 +225,7 @@ enum WorkerMsg {
 /// Handle to an engine worker thread. Dropping it shuts the engine down.
 pub struct EngineProcess {
     tx: Sender<WorkerMsg>,
+    io_logging: Arc<AtomicBool>,
     worker: Option<JoinHandle<ShutdownReport>>,
 }
 
@@ -173,18 +235,32 @@ impl EngineProcess {
     pub fn spawn(spec: EngineSpec) -> Result<(Self, Receiver<EngineEvent>), EngineError> {
         let (event_tx, event_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
+        let io_logging = Arc::new(AtomicBool::new(spec.io_logging));
+        let worker_io_logging = Arc::clone(&io_logging);
         let worker_tx = tx.clone();
         let worker = thread::Builder::new()
             .name("luft-engine".into())
-            .spawn(move || Worker::new(spec, worker_tx, event_tx).run(&rx))
+            .spawn(move || Worker::new(spec, worker_tx, event_tx, worker_io_logging).run(&rx))
             .map_err(EngineError::WorkerThread)?;
         Ok((
             Self {
                 tx,
+                io_logging,
                 worker: Some(worker),
             },
             event_rx,
         ))
+    }
+
+    /// Enables or disables raw [`EngineEvent::IoLog`] capture on the live worker thread.
+    pub fn set_io_logging(&self, enabled: bool) {
+        self.io_logging.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Whether raw [`EngineEvent::IoLog`] capture is currently enabled.
+    #[must_use]
+    pub fn io_logging(&self) -> bool {
+        self.io_logging.load(Ordering::Relaxed)
     }
 
     /// Sends a raw UCI command. Commands sent before `readyok` are queued until then.
@@ -266,21 +342,25 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|source| EngineError::Spawn {
             program: spec.program.clone(),
             source,
         })?;
     let pid = child.id();
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(EngineError::Pipe("stdio"));
     };
 
     let (tx, rx) = mpsc::channel();
-    let readers: Vec<JoinHandle<()>> = spawn_reader(stdout, tx, 0, true).into_iter().collect();
+    let mut readers = Vec::new();
+    readers.extend(spawn_reader(stdout, tx.clone(), 0, true));
+    readers.extend(spawn_reader(stderr, tx, 0, false));
 
     if let Err(err) = write_line(&mut stdin, "uci") {
         terminate(child, Some(stdin), readers, spec.quit_timeout);
@@ -291,6 +371,7 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
     let mut name = None;
     let mut author = None;
     let mut options = Vec::new();
+    let mut last_stderr: Option<String> = None;
     let result = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
@@ -317,8 +398,26 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
                     _ => {}
                 }
             }
+            Ok(WorkerMsg::Stderr { line, .. }) => {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    log::debug!("uci probe stderr << {trimmed}");
+                    last_stderr = Some(trimmed.to_owned());
+                }
+            }
             Ok(WorkerMsg::StdoutEof { .. }) | Err(RecvTimeoutError::Disconnected) => {
-                break Err(EngineError::ExitedBeforeUciOk);
+                // Drain any stderr line that raced with stdout EOF.
+                while let Ok(msg) = rx.try_recv() {
+                    if let WorkerMsg::Stderr { line, .. } = msg {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            last_stderr = Some(trimmed.to_owned());
+                        }
+                    }
+                }
+                break Err(EngineError::ExitedBeforeUciOk {
+                    stderr: last_stderr,
+                });
             }
             Err(RecvTimeoutError::Timeout) => {
                 break Err(EngineError::HandshakeTimeout {
@@ -326,7 +425,7 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
                     timeout: spec.handshake_timeout,
                 });
             }
-            Ok(_) => {}
+            Ok(WorkerMsg::Control(_)) => {}
         }
     };
 
@@ -392,6 +491,7 @@ struct Worker {
     spec: EngineSpec,
     tx: Sender<WorkerMsg>,
     events: Sender<EngineEvent>,
+    io_logging: Arc<AtomicBool>,
     generation: u64,
     show_hidden: bool,
     crashes: u32,
@@ -403,13 +503,19 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(spec: EngineSpec, tx: Sender<WorkerMsg>, events: Sender<EngineEvent>) -> Self {
+    fn new(
+        spec: EngineSpec,
+        tx: Sender<WorkerMsg>,
+        events: Sender<EngineEvent>,
+        io_logging: Arc<AtomicBool>,
+    ) -> Self {
         let show_hidden = spec.args.iter().any(|a| a == SHOW_HIDDEN_FLAG)
             || program_looks_like_lc0(&spec.program);
         Self {
             spec,
             tx,
             events,
+            io_logging,
             generation: 0,
             show_hidden,
             crashes: 0,
@@ -422,6 +528,21 @@ impl Worker {
 
     fn emit(&self, event: EngineEvent) {
         let _ = self.events.send(event);
+    }
+
+    fn emit_log(&self, direction: UciLogDirection, line: impl Into<String>) {
+        if self.io_logging.load(Ordering::Relaxed) {
+            self.emit(EngineEvent::IoLog(UciLogEntry {
+                direction,
+                line: line.into(),
+            }));
+        }
+    }
+
+    fn write_logged(&self, stdin: &mut ChildStdin, line: &str) -> Result<(), EngineError> {
+        write_line(stdin, line)?;
+        self.emit_log(UciLogDirection::ToEngine, line);
+        Ok(())
     }
 
     fn run(mut self, rx: &Receiver<WorkerMsg>) -> ShutdownReport {
@@ -468,11 +589,13 @@ impl Worker {
             WorkerMsg::Control(ControlCommand::Send(line)) => self.send_command(line),
             WorkerMsg::Stdout { generation, line } if Some(generation) == current => {
                 log::debug!("uci << {line}");
+                self.emit_log(UciLogDirection::FromEngine, line.as_str());
                 self.handle_stdout(&line);
             }
             WorkerMsg::Stderr { generation, line } if Some(generation) == current => {
                 log::debug!("uci stderr << {line}");
                 if !line.trim().is_empty() {
+                    self.emit_log(UciLogDirection::Stderr, line.as_str());
                     self.emit(EngineEvent::Stderr(line));
                 }
             }
@@ -492,6 +615,8 @@ impl Worker {
                 if let Err(err) = write_line(&mut session.stdin, &line) {
                     // A broken pipe means the process died; the stdout EOF triggers crash handling.
                     log::warn!("{err}");
+                } else {
+                    self.emit_log(UciLogDirection::ToEngine, line);
                 }
             }
             Some(_) => self.pending.push(line),
@@ -519,6 +644,18 @@ impl Worker {
             "spawning engine `{}` with args {args:?}",
             self.spec.program.display()
         );
+        if self.io_logging.load(Ordering::Relaxed) {
+            let cmd = if args.is_empty() {
+                format!("spawning {}", self.spec.program.display())
+            } else {
+                format!(
+                    "spawning {} {}",
+                    self.spec.program.display(),
+                    args.join(" ")
+                )
+            };
+            self.emit_log(UciLogDirection::System, cmd);
+        }
         let mut child = Command::new(&self.spec.program)
             .args(&args)
             .stdin(Stdio::piped())
@@ -543,7 +680,7 @@ impl Worker {
         readers.extend(spawn_reader(stderr, self.tx.clone(), generation, false));
 
         let session_deadline = Instant::now() + self.spec.handshake_timeout;
-        if let Err(err) = write_line(&mut stdin, "uci") {
+        if let Err(err) = self.write_logged(&mut stdin, "uci") {
             terminate(child, Some(stdin), readers, self.spec.quit_timeout);
             return Err(err);
         }
@@ -589,6 +726,13 @@ impl Worker {
         };
         self.stop_session();
         self.pending.clear();
+        self.emit_log(
+            UciLogDirection::System,
+            format!(
+                "handshake timed out waiting for `{command}` ({} s)",
+                self.spec.handshake_timeout.as_secs_f32()
+            ),
+        );
         self.emit(EngineEvent::Error(EngineError::HandshakeTimeout {
             command,
             timeout: self.spec.handshake_timeout,
@@ -612,6 +756,14 @@ impl Worker {
         log::warn!(
             "engine exited unexpectedly (code {:?}); restarting: {restarting}",
             report.and_then(|r| r.exit_code)
+        );
+        self.emit_log(
+            UciLogDirection::System,
+            format!(
+                "engine exited unexpectedly (code {:?}){}",
+                report.and_then(|r| r.exit_code),
+                if restarting { "; restarting" } else { "" }
+            ),
         );
         self.emit(EngineEvent::Crashed {
             exit_code: report.and_then(|r| r.exit_code),
@@ -647,6 +799,10 @@ impl Worker {
         if lc0 && !self.show_hidden {
             // Relaunch once with `--show-hidden` so `VerboseMoveStats` etc. are available.
             log::debug!("Lc0 detected from `id name`; relaunching with {SHOW_HIDDEN_FLAG}");
+            self.emit_log(
+                UciLogDirection::System,
+                format!("Lc0 detected; relaunching with {SHOW_HIDDEN_FLAG}"),
+            );
             self.show_hidden = true;
             self.stop_session();
             self.start_session();
@@ -669,15 +825,23 @@ impl Worker {
             }
         }
         commands.push("isready".to_owned());
+        let io_logging = self.io_logging.load(Ordering::Relaxed);
+        let mut sent_for_log = Vec::new();
         for command in &commands {
             if let Err(err) = write_line(&mut session.stdin, command) {
                 log::warn!("{err}");
                 break;
             }
+            if io_logging {
+                sent_for_log.push(command.clone());
+            }
         }
         session.phase = Phase::WaitReadyOk;
         session.deadline = Instant::now() + self.spec.handshake_timeout;
         self.skipped_cache = skipped;
+        for command in sent_for_log {
+            self.emit_log(UciLogDirection::ToEngine, command);
+        }
     }
 
     fn on_readyok(&mut self) {
@@ -698,11 +862,19 @@ impl Worker {
             show_hidden: self.show_hidden,
             skipped_options: std::mem::take(&mut self.skipped_cache),
         };
+        let io_logging = self.io_logging.load(Ordering::Relaxed);
+        let mut sent_for_log = Vec::new();
         for line in std::mem::take(&mut self.pending) {
             if let Err(err) = write_line(&mut session.stdin, &line) {
                 log::warn!("{err}");
                 break;
             }
+            if io_logging {
+                sent_for_log.push(line);
+            }
+        }
+        for line in sent_for_log {
+            self.emit_log(UciLogDirection::ToEngine, line);
         }
         self.emit(EngineEvent::Ready {
             identity,
@@ -1134,8 +1306,18 @@ mod tests {
         assert!(lc0_identity.option("VerboseMoveStats").is_some());
         assert!(lc0_identity.option("ClearTree").is_some());
 
-        let early_exit = probe_engine(&mock_spec("exit 0"));
-        assert!(matches!(early_exit, Err(EngineError::ExitedBeforeUciOk)));
+        let early_exit = probe_engine(&mock_spec("printf 'missing weights\\n' >&2; exit 1"));
+        assert!(matches!(
+            early_exit,
+            Err(EngineError::ExitedBeforeUciOk { stderr: Some(ref msg) })
+                if msg.contains("missing weights")
+        ));
+        assert!(
+            early_exit
+                .unwrap_err()
+                .to_string()
+                .contains("missing weights")
+        );
 
         let mut silent = mock_spec("while IFS= read -r line; do :; done");
         silent.handshake_timeout = Duration::from_millis(150);
@@ -1144,6 +1326,69 @@ mod tests {
             probe_engine(&silent),
             Err(EngineError::HandshakeTimeout { command: "uci", .. })
         ));
+    }
+
+    #[test]
+    fn io_logging_captures_raw_traffic_only_when_enabled() {
+        let script = r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    uci)
+                        printf 'id name MockLog\n'
+                        printf 'uciok\n'
+                        ;;
+                    isready) printf 'readyok\n' ;;
+                    go*)
+                        printf 'info depth 1 score cp 12 pv e2e4\n'
+                        printf 'bestmove e2e4\n'
+                        ;;
+                    quit) exit 0 ;;
+                esac
+            done
+        "#;
+
+        // Off by default: no IoLog events emitted.
+        let (process, rx) = EngineProcess::spawn(mock_spec(script)).expect("spawn");
+        let events = collect_until(&rx, is_ready);
+        assert!(!events.iter().any(|e| matches!(e, EngineEvent::IoLog(_))));
+
+        // Toggle on live: subsequent traffic is captured.
+        process.set_io_logging(true);
+        assert!(process.io_logging());
+        process.send_line("go depth 1").expect("send");
+        let events = collect_until(&rx, |e| {
+            matches!(e, EngineEvent::Line(EngineLine::BestMove { .. }))
+        });
+        let logs: Vec<(UciLogDirection, String)> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::IoLog(entry) => Some((entry.direction, entry.line.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.contains(&(UciLogDirection::ToEngine, "go depth 1".into())));
+        assert!(logs.contains(&(UciLogDirection::FromEngine, "bestmove e2e4".into())));
+        let _ = process.shutdown();
+
+        // Enabled at spawn: captures handshake (`uci`, `id name`, `uciok`, `isready`, `readyok`).
+        let mut spec = mock_spec(script);
+        spec.io_logging = true;
+        let (process, rx) = EngineProcess::spawn(spec).expect("spawn");
+        let events = collect_until(&rx, is_ready);
+        let logs: Vec<(UciLogDirection, String)> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::IoLog(entry) => Some((entry.direction, entry.line.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.iter().any(|(d, _)| *d == UciLogDirection::System));
+        assert!(logs.contains(&(UciLogDirection::ToEngine, "uci".into())));
+        assert!(logs.contains(&(UciLogDirection::FromEngine, "id name MockLog".into())));
+        assert!(logs.contains(&(UciLogDirection::FromEngine, "uciok".into())));
+        assert!(logs.contains(&(UciLogDirection::ToEngine, "isready".into())));
+        assert!(logs.contains(&(UciLogDirection::FromEngine, "readyok".into())));
+        let _ = process.shutdown();
     }
 
     /// Live check against local engines (opt-in via `--ignored`).

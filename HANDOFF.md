@@ -1,22 +1,27 @@
-# Handoff: 2026-12-17, after M9.1
+# Handoff: 2026-12-17, after M9.2
 
 ## State
-- Milestone: **M9 Polish and release** (1/4 complete: **M9.1** done and visually verified by user; next: **M9.2**).
-- Build and tests: green (`./scripts/check.sh`, 253 offline tests passing, 4 `#[ignore]` live tests; `dev-mcp` feature compiles cleanly).
+- Milestone: **M9 Polish and release** (2/4 complete: **M9.1**, **M9.2** done; next: **M9.3**).
+- Build and tests: green (`./scripts/check.sh`, 262 offline tests passing, 4 `#[ignore]` live tests; `dev-mcp` feature compiles cleanly).
+- Visual verification pending from user for M9.2 UI (Engine I/O Log window, About Luft modal, error banner quick action button).
 
 ## User Blockers
 - None.
 
-## Done in M9.1
-- **Default shortcuts & catalog (`crates/app/src/keymap.rs`):** Replaced `Home`/`End` with `Shift+Left`/`Shift+Right` for first/last move, added `?` (`ToggleShortcutHelp`) and `Alt+0` (`SetMoveNag(None)`), kept `Esc` fixed, extended `Key` with `PageUp`/`PageDown`/`Delete`/`Tab`, and normalized `Shift` off non-alphabetic chars so `?` works across keyboard layouts.
-  - Added canonical `shortcut_catalog()` (including bindable-by-choice `import_link`, `save_pgn_as`, `remove_auto_annotations`), config chord parse/serialize (`Primary` + `Ctrl`/`Cmd` aliases), `Keymap::from_overrides` / `to_overrides`, conflict-clearing `set_action_chord`, `reset_action`, and `reset_all`.
-- **TOML persistence (`crates/app/src/config.rs`):** Added `[shortcuts]` (`BTreeMap<String, String>`) to `AppConfig`, non-fatal validation in `normalize()`, and in-place `toml_edit` patching via `ConfigStore::set_shortcut_overrides` (removes `[shortcuts]` cleanly when empty).
-- **Dynamic MenuBar & `?` cheat sheet (`crates/app/ui/main.slint`, `crates/app/src/menu.rs`, `crates/app/src/state.rs`, `crates/app/src/main.rs`):** Replaced hardcoded `@keys(...)` on `MenuBar` items with dynamic `MenuShortcuts` built via `slint::Keys::from_parts`, added `Help -> Keyboard Shortcuts`, and built the two-column `?` shortcut cheat-sheet overlay (`?` or `Esc` closes; `Customize…` jumps straight to Preferences → Shortcuts).
-- **Interactive Preferences → Shortcuts (`crates/app/ui/preferences.slint`, `crates/app/src/preferences.rs`, `crates/app/src/main.rs`):** Click any editable shortcut pill to record a new chord (`capture-key-pressed`, `Esc` cancels recording without closing Preferences), with conflict displacement + inline notice, per-action `Clear`/`Reset`, and `Reset All Defaults`.
-- **Tests:** Added unit tests in `keymap.rs`, `config.rs`, `preferences.rs`, and `main.rs` (`slint_keys_conversion_covers_every_default_binding_and_special_key` and `headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay`).
+## Done in M9.2
+- **Raw UCI engine I/O capture (`crates/engine/src/process.rs`, `crates/engine/src/batch.rs`, `crates/engine/src/search.rs`, `crates/engine/src/lib.rs`):** Added `UciLogDirection` (`ToEngine`, `FromEngine`, `Stderr`, `System`), `UciLogEntry`, `EngineEvent::IoLog`, `BatchEvent::IoLog`, `EngineSpec::io_logging` (default `false`), and live `EngineProcess::set_io_logging` / `BatchRunner::set_io_logging` backed by an `Arc<AtomicBool>` for zero overhead when disabled.
+- **Engine I/O Log buffer & non-modal viewer (`crates/app/src/engine_log.rs`, `crates/app/ui/engine_log.slint`, `crates/app/src/action.rs`, `crates/app/src/menu.rs`, `crates/app/src/state.rs`, `crates/app/src/main.rs`):**
+  - Added bounded `EngineIoLog` ring buffer (`2,000` entries max, `500` projected rows) with direction filter (`All`, `>> Sent`, `<< Recv`, `Stderr / System`), `Hide info` filter, `Auto-scroll`, plain-text clipboard export, and `Clear`.
+  - Added `Engine -> Log Engine I/O` (checkable toggle) and `Engine -> Engine I/O Log...` opening non-modal `EngineLogWindow` (auto-enables capture on first empty open; hides alongside `PreferencesWindow` when `MainWindow` closes).
+- **Error-handling polish (`crates/engine/src/process.rs`, `crates/app/src/engine_session.rs`, `crates/app/src/file_io.rs`, `crates/app/src/link_fetch.rs`, `crates/app/src/main.rs`, `crates/app/ui/main.slint`):**
+  - Engine errors now point to `Preferences → Engines` (no stale `config.toml` hints), translate spawn `ErrorKind`s (`NotFound`, `PermissionDenied`, `IsADirectory`), capture `stderr` during `probe_engine` and live sessions to include crash/startup failure context, and attach quick action buttons (`Open Engines` / `Engine Log`) to the error banner.
+  - File I/O translates common OS `ErrorKind`s cleanly and hides internal `.luft-tmp-*` filenames on save failures.
+  - Network import (`link_fetch.rs`) distinguishes 5xx server unavailability and maps `ConnectionFailed`, `Tls`, `TooManyRedirects`, and common `io::ErrorKind`s cleanly.
+- **About Luft dialog (`crates/app/ui/main.slint`, `crates/app/src/main.rs`, `crates/app/src/menu.rs`, `crates/app/src/state.rs`):** Added `Help -> About Luft` modal showing version, license, repository URL (`Copy`), resolved `config.toml` path (`Copy`), and credits (`Esc` or backdrop closes).
+- **Tests:** Added unit and headless Slint tests in `process.rs`, `engine_log.rs`, `engine_session.rs`, `file_io.rs`, `link_fetch.rs`, `state.rs`, and `main.rs`.
 
 ## Next
-- Start **M9.2** in `ROADMAP.md`: add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
+- Start **M9.3** in `ROADMAP.md`: run performance and stress pass (startup time ~1 s, memory usage, UI smoothness under sustained engine output, responsiveness on a 1,000-game PGN) and fix bottlenecks.
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.

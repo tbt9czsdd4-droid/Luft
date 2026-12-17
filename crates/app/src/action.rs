@@ -160,12 +160,22 @@ pub enum Action {
     CancelGameAnalysis,
     /// Strip all Luft-generated auto-annotations from the current game without touching user edits.
     RemoveAutoAnnotations,
+    /// Toggle raw UCI engine I/O capture on or off (session only, off by default).
+    ToggleEngineIoLog,
+    /// Explicitly enable (`true`) or disable (`false`) raw UCI engine I/O capture.
+    SetEngineIoLog(bool),
+    /// Open or focus the non-modal Engine I/O Log debug viewer window.
+    OpenEngineIoLog,
 
     // --- Preferences & help ---
     /// Open or focus the Preferences window (`Ctrl+,`).
     OpenPreferences,
     /// Toggle the keyboard shortcut cheat-sheet overlay (`?`).
     ToggleShortcutHelp,
+    /// Open the About Luft modal dialog (`Help -> About Luft`).
+    OpenAbout,
+    /// Close the About Luft modal dialog.
+    CloseAbout,
     /// Apply and persist a setting changed in the Preferences window.
     UpdatePreference(PreferenceUpdate),
     /// Open a non-blocking OS file or folder chooser for an engine profile field.

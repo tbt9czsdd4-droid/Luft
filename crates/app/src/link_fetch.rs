@@ -112,6 +112,10 @@ impl fmt::Display for LinkFetchError {
                 f,
                 "{site} rate-limited the request — wait a moment or paste the PGN instead"
             ),
+            Self::HttpStatus { site, status } if (500..=599).contains(status) => write!(
+                f,
+                "{site} is temporarily unavailable (HTTP {status}) — try again later or paste the PGN instead"
+            ),
             Self::HttpStatus { site, status } => write!(
                 f,
                 "{site} returned HTTP {status} — try again later or paste the PGN instead"
@@ -545,13 +549,38 @@ fn map_ureq_error(err: ureq::Error, site: &'static str) -> LinkFetchError {
             site,
             detail: "could not resolve hostname".to_string(),
         },
+        ureq::Error::ConnectionFailed => LinkFetchError::Network {
+            site,
+            detail: "connection failed".to_string(),
+        },
+        ureq::Error::Tls(_) => LinkFetchError::Network {
+            site,
+            detail: "TLS/HTTPS handshake failed".to_string(),
+        },
+        ureq::Error::TooManyRedirects => LinkFetchError::InvalidResponse {
+            site,
+            detail: "too many redirects".to_string(),
+        },
         ureq::Error::BodyExceedsLimit(_) => LinkFetchError::InvalidResponse {
             site,
             detail: "response exceeded maximum size limit".to_string(),
         },
-        ureq::Error::Io(io_err) => LinkFetchError::Network {
-            site,
-            detail: io_err.to_string(),
+        ureq::Error::Io(io_err) => match io_err.kind() {
+            std::io::ErrorKind::TimedOut => LinkFetchError::Timeout { site },
+            std::io::ErrorKind::ConnectionRefused => LinkFetchError::Network {
+                site,
+                detail: "connection refused".to_string(),
+            },
+            std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof => LinkFetchError::Network {
+                site,
+                detail: "connection closed unexpectedly".to_string(),
+            },
+            _ => LinkFetchError::Network {
+                site,
+                detail: io_err.to_string(),
+            },
         },
         other => LinkFetchError::Network {
             site,
@@ -1373,6 +1402,32 @@ mod tests {
             Some(LinkImportEvent::Failed { request_id, error, .. })
                 if *request_id == req2 && error.contains("paste the PGN instead")
         ));
+    }
+
+    #[test]
+    fn formats_server_unavailable_and_transport_errors_clearly() {
+        let msg_503 = LinkFetchError::HttpStatus {
+            site: "Lichess",
+            status: 503,
+        }
+        .to_string();
+        assert!(
+            msg_503.contains("temporarily unavailable (HTTP 503)"),
+            "{msg_503}"
+        );
+        assert!(msg_503.contains("paste the PGN instead"), "{msg_503}");
+
+        let conn_err = map_ureq_error(ureq::Error::ConnectionFailed, "Chess.com");
+        assert!(
+            conn_err.to_string().contains("connection failed"),
+            "{conn_err}"
+        );
+
+        let timeout_io = map_ureq_error(
+            ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+            "Lichess",
+        );
+        assert_eq!(timeout_io, LinkFetchError::Timeout { site: "Lichess" });
     }
 
     #[test]

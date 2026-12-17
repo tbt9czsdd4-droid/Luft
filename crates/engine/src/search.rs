@@ -342,7 +342,7 @@ impl SearchMachine {
         match event {
             EngineEvent::Ready { identity, .. } => self.on_ready(identity.clone()),
             EngineEvent::Line(line) => self.handle_line(line),
-            EngineEvent::Stderr(_) => Vec::new(),
+            EngineEvent::Stderr(_) | EngineEvent::IoLog(_) => Vec::new(),
             EngineEvent::Crashed { .. } | EngineEvent::Error(_) | EngineEvent::Exited(_) => {
                 self.on_lost()
             }

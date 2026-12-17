@@ -22,7 +22,9 @@ use luft_core::{Color, CoreError, EngineKind, Eval, GameTree, NodeId, PositionAn
 use thiserror::Error;
 
 use crate::parse::VerboseTarget;
-use crate::process::{EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec};
+use crate::process::{
+    EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, UciLogEntry,
+};
 use crate::search::{
     SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchLimit, SearchMachine,
     SearchRequest, SearchVerboseStats,
@@ -552,6 +554,8 @@ pub enum BatchEvent {
     /// Forwarded non-`Send` [`SearchAction`] (`Started`, `Info`, `VerboseStats`, `Ended`,
     /// `EngineError`) emitted by [`BatchRunner`] so callers can populate their per-node cache.
     Search(SearchAction),
+    /// Raw UCI traffic line emitted by [`BatchRunner`] while engine I/O logging is enabled.
+    IoLog(UciLogEntry),
     /// Progress changed (step started or finished).
     Progress(BatchProgress),
     /// One position finished searching cleanly.
@@ -931,6 +935,7 @@ impl BatchCoordinator {
             EngineEvent::Ready { .. }
             | EngineEvent::Line(_)
             | EngineEvent::Stderr(_)
+            | EngineEvent::IoLog(_)
             | EngineEvent::Crashed {
                 restarting: true, ..
             } => {}
@@ -1177,6 +1182,7 @@ impl BatchCoordinator {
 }
 
 enum RunnerControl {
+    SetIoLogging(bool),
     Cancel,
     Shutdown,
 }
@@ -1239,6 +1245,11 @@ impl BatchRunner {
             },
             event_rx,
         ))
+    }
+
+    /// Enables or disables raw [`BatchEvent::IoLog`] capture on the dedicated engine process.
+    pub fn set_io_logging(&self, enabled: bool) {
+        let _ = self.control_tx.send(RunnerControl::SetIoLogging(enabled));
     }
 
     /// Requests graceful cancellation (non-blocking). The worker sends `stop`, waits for
@@ -1323,6 +1334,9 @@ fn run_batch_worker(
 
         // 3. Wait briefly for the next engine event.
         match engine_rx.recv_timeout(RUNNER_POLL_INTERVAL) {
+            Ok(EngineEvent::IoLog(entry)) => {
+                let _ = event_tx.send(BatchEvent::IoLog(entry));
+            }
             Ok(event) => {
                 let actions = machine.handle_event(&event);
                 if let Err(err) = dispatch_search_actions(&process, &event_tx, &actions) {
@@ -1378,6 +1392,9 @@ fn handle_control(
 ) -> bool {
     loop {
         match control_rx.try_recv() {
+            Ok(RunnerControl::SetIoLogging(enabled)) => {
+                process.set_io_logging(enabled);
+            }
             Ok(RunnerControl::Cancel) => {
                 let out = coordinator.cancel(machine);
                 let _ = dispatch_search_actions(process, event_tx, &out.search_actions);

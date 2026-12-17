@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -277,9 +277,29 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
     }
 }
 
+/// Format a filesystem [`std::io::Error`] into a concise, user-friendly phrase.
+#[must_use]
+pub fn describe_io_error(err: &std::io::Error) -> String {
+    match err.kind() {
+        ErrorKind::NotFound => "file or folder not found".to_owned(),
+        ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        ErrorKind::IsADirectory => "path is a folder, not a file".to_owned(),
+        ErrorKind::ReadOnlyFilesystem => "drive or folder is read-only".to_owned(),
+        ErrorKind::StorageFull => "disk is full".to_owned(),
+        ErrorKind::InvalidInput => "invalid path".to_owned(),
+        _ => err.to_string(),
+    }
+}
+
 /// Read raw PGN bytes from `path` (supporting UTF-8 and ISO-8859-1 fallback) and parse all games.
 pub fn read_and_parse_pgn_file(path: &Path) -> Result<Vec<GameTree>> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read `{}`", path.display()))?;
+    let bytes = fs::read(path).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to read `{}`: {}",
+            path.display(),
+            describe_io_error(&err)
+        )
+    })?;
     parse_pgn_bytes(&bytes).with_context(|| format!("failed to parse PGN `{}`", path.display()))
 }
 
@@ -301,21 +321,36 @@ pub fn write_pgn_file(path: &Path, contents: &str) -> Result<()> {
     ));
 
     let write_result = (|| -> Result<()> {
-        let mut file = File::create(&tmp_path).with_context(|| {
-            format!(
-                "failed to create temporary file `{}` for `{}`",
-                tmp_path.display(),
-                path.display()
+        let mut file = File::create(&tmp_path).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to save `{}` ({}) — check folder permissions or use Save PGN As…",
+                path.display(),
+                describe_io_error(&err)
             )
         })?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("failed to write `{}`", path.display()))?;
-        file.flush()
-            .with_context(|| format!("failed to flush `{}`", path.display()))?;
+        file.write_all(contents.as_bytes()).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to write `{}` ({})",
+                path.display(),
+                describe_io_error(&err)
+            )
+        })?;
+        file.flush().map_err(|err| {
+            anyhow::anyhow!(
+                "failed to flush `{}` ({})",
+                path.display(),
+                describe_io_error(&err)
+            )
+        })?;
         drop(file);
 
-        fs::rename(&tmp_path, path)
-            .with_context(|| format!("failed to save `{}`", path.display()))?;
+        fs::rename(&tmp_path, path).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to save `{}` ({}) — try Save PGN As…",
+                path.display(),
+                describe_io_error(&err)
+            )
+        })?;
         Ok(())
     })();
 
@@ -406,5 +441,24 @@ mod tests {
         let on_disk = fs::read_to_string(&out_path).expect("saved file must exist");
         assert_eq!(on_disk, contents);
         let _ = fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn write_pgn_file_error_hides_internal_temp_filename_and_uses_friendly_io_messages() {
+        let missing_dir = unique_temp_path("no_such_parent").join("game.pgn");
+        let err = write_pgn_file(&missing_dir, "1. e4 *\n").expect_err("missing dir must fail");
+        let msg = format!("{err:#}");
+        assert!(
+            !msg.contains("luft-tmp"),
+            "user error must not leak internal temp path: {msg}"
+        );
+        assert!(
+            msg.contains("file or folder not found") && msg.contains("Save PGN As"),
+            "unexpected write error: {msg}"
+        );
+        assert_eq!(
+            describe_io_error(&std::io::Error::from(ErrorKind::PermissionDenied)),
+            "permission denied"
+        );
     }
 }

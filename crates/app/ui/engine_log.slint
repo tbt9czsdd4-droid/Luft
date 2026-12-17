@@ -1,0 +1,473 @@
+import { ScrollView } from "std-widgets.slint";
+
+export struct EngineLogRow {
+    timestamp: string,
+    source: string,
+    badge: string,
+    // 0 = >> to engine, 1 = << from engine, 2 = ERR stderr, 3 = SYS lifecycle
+    direction-code: int,
+    text: string,
+}
+
+component LogActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> positive: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 5px;
+    background: !enabled ? #20242b
+        : positive ? (btn-touch.pressed ? #15803d : (btn-touch.has-hover ? #16a34a : #15803d))
+        : active ? #2563eb
+        : (btn-touch.pressed ? #3b4452 : (btn-touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: !enabled ? #2d333d
+        : positive ? #22c55e
+        : active ? #3b82f6
+        : #39414e;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? #64748b : ((root.active || root.positive) ? #ffffff : #e2e8f0);
+            font-size: 12px;
+            font-weight: (root.active || root.positive) ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    btn-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component LogToggleChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: checked ? #1e3a8a : (chk-touch.has-hover ? #2d3440 : #242933);
+    border-width: 1px;
+    border-color: checked ? #3b82f6 : #39414e;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: start;
+
+        Text {
+            text: root.checked ? "✓" : "○";
+            color: root.checked ? #93c5fd : #64748b;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            color: root.checked ? #f8fafc : #cbd5e1;
+            font-size: 11px;
+            font-weight: root.checked ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    chk-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component EngineLogWindow inherits Window {
+    title: "Luft — Engine I/O Log";
+    preferred-width: 860px;
+    preferred-height: 540px;
+    min-width: 520px;
+    min-height: 320px;
+    background: #161920;
+
+    in property <bool> capture-enabled: false;
+    in property <string> engine-status-text: "No active engine";
+    in property <int> filter-index: 0;
+    in property <bool> hide-info: false;
+    in property <bool> auto-scroll: true;
+    in property <[EngineLogRow]> rows;
+    in property <string> summary-text: "0 lines";
+    in property <string> copy-notice: "";
+
+    callback capture-toggled();
+    callback filter-selected(int);
+    callback hide-info-toggled();
+    callback auto-scroll-toggled();
+    callback copy-requested();
+    callback clear-requested();
+    callback close-requested();
+
+    public function focus-window() {
+        log-keys.focus();
+    }
+
+    public function scroll-to-bottom() {
+        if (log-scroll.content-height > log-scroll.visible-height) {
+            log-scroll.content-y = log-scroll.visible-height - log-scroll.content-height;
+        } else {
+            log-scroll.content-y = 0px;
+        }
+    }
+
+    log-keys := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            spacing: 0px;
+
+            // Header bar: title, status, capture toggle, copy/clear/close actions.
+            Rectangle {
+                height: 56px;
+                background: #1c2027;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: "Engine I/O Log";
+                            color: #f8fafc;
+                            font-size: 15px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: root.engine-status-text;
+                            color: #94a3b8;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+
+                    LogActionButton {
+                        label: root.capture-enabled ? "● Capture: On" : "○ Capture: Off";
+                        positive: root.capture-enabled;
+                        clicked => {
+                            root.capture-toggled();
+                        }
+                    }
+
+                    LogActionButton {
+                        label: "Copy Log";
+                        enabled: root.rows.length > 0;
+                        clicked => {
+                            root.copy-requested();
+                        }
+                    }
+
+                    LogActionButton {
+                        label: "Clear";
+                        enabled: root.rows.length > 0 || root.summary-text != "0 lines";
+                        clicked => {
+                            root.clear-requested();
+                        }
+                    }
+
+                    LogActionButton {
+                        label: "Close";
+                        clicked => {
+                            root.close-requested();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #333944;
+                }
+            }
+
+            // Filter bar.
+            Rectangle {
+                height: 40px;
+                background: #181c23;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 6px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        LogActionButton {
+                            height: 26px;
+                            label: "All";
+                            active: root.filter-index == 0;
+                            clicked => {
+                                root.filter-selected(0);
+                            }
+                        }
+
+                        LogActionButton {
+                            height: 26px;
+                            label: ">> Sent";
+                            active: root.filter-index == 1;
+                            clicked => {
+                                root.filter-selected(1);
+                            }
+                        }
+
+                        LogActionButton {
+                            height: 26px;
+                            label: "<< Recv";
+                            active: root.filter-index == 2;
+                            clicked => {
+                                root.filter-selected(2);
+                            }
+                        }
+
+                        LogActionButton {
+                            height: 26px;
+                            label: "Stderr / System";
+                            active: root.filter-index == 3;
+                            clicked => {
+                                root.filter-selected(3);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        LogToggleChip {
+                            label: "Hide info";
+                            checked: root.hide-info;
+                            clicked => {
+                                root.hide-info-toggled();
+                            }
+                        }
+
+                        LogToggleChip {
+                            label: "Auto-scroll";
+                            checked: root.auto-scroll;
+                            clicked => {
+                                root.auto-scroll-toggled();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #2b313c;
+                }
+            }
+
+            // Scrollable log body.
+            Rectangle {
+                vertical-stretch: 1;
+                background: #11141a;
+                clip: true;
+
+                log-scroll := ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.visible-width;
+
+                    VerticalLayout {
+                        width: log-scroll.visible-width;
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        padding-top: 6px;
+                        padding-bottom: 8px;
+                        spacing: 2px;
+
+                        for row in root.rows : Rectangle {
+                            border-radius: 3px;
+                            background: row.direction-code == 2 ? #2a1419
+                                : row.direction-code == 3 ? #231e14
+                                : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 6px;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: 7px;
+                                alignment: start;
+
+                                Text {
+                                    width: 68px;
+                                    text: row.timestamp;
+                                    color: #64748b;
+                                    font-size: 11px;
+                                    font-family: "monospace";
+                                    vertical-alignment: top;
+                                }
+
+                                Rectangle {
+                                    width: 34px;
+                                    height: 16px;
+                                    border-radius: 3px;
+                                    background: row.direction-code == 0 ? #1e3a8a
+                                        : row.direction-code == 1 ? #14532d
+                                        : row.direction-code == 2 ? #7f1d1d
+                                        : #78350f;
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: row.badge;
+                                        color: row.direction-code == 0 ? #bfdbfe
+                                            : row.direction-code == 1 ? #bbf7d0
+                                            : row.direction-code == 2 ? #fecaca
+                                            : #fde68a;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        font-family: "monospace";
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                if row.source != "" : Text {
+                                    width: 96px;
+                                    text: row.source;
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                    vertical-alignment: top;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: row.text;
+                                    color: row.direction-code == 0 ? #dbeafe
+                                        : row.direction-code == 2 ? #fecaca
+                                        : row.direction-code == 3 ? #fde68a
+                                        : #e2e8f0;
+                                    font-size: 11px;
+                                    font-family: "monospace";
+                                    wrap: word-wrap;
+                                    vertical-alignment: top;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.rows.length == 0 : VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding: 28px;
+                    spacing: 6px;
+                    alignment: center;
+
+                    Text {
+                        text: root.capture-enabled ? "Waiting for UCI engine traffic…" : "Engine I/O capture is off";
+                        color: #cbd5e1;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.capture-enabled
+                            ? "Start analysis (Space), navigate moves, or run Whole-Game Analysis to inspect raw UCI commands and engine responses."
+                            : "Enable Capture above (or Engine → Log Engine I/O) to record raw UCI commands and engine responses.";
+                        color: #7c8798;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Footer bar.
+            Rectangle {
+                height: 36px;
+                background: #1c2027;
+
+                Rectangle {
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #333944;
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        Text {
+                            text: root.summary-text;
+                            color: #94a3b8;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+
+                        if root.copy-notice != "" : Text {
+                            text: root.copy-notice;
+                            color: #86efac;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: "Esc to close · Zero overhead when Capture is Off";
+                        color: #64748b;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

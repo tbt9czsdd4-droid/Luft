@@ -19,7 +19,7 @@ pub use parse::{
 };
 pub use process::{
     EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, ShutdownReport,
-    probe_engine,
+    UciLogDirection, UciLogEntry, probe_engine,
 };
 pub use search::{
     SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchLimit, SearchMachine,

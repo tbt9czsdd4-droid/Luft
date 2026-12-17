@@ -89,10 +89,16 @@ pub enum Effect {
     PlayEngineLine(usize),
     /// Analysis display options changed; re-render the analysis panel only.
     SyncAnalysisView,
+    /// Raw UCI engine I/O capture flag changed; sync running engines and log viewer toggle.
+    SyncEngineIoLog,
+    /// Open or focus the non-modal Engine I/O Log debug viewer window.
+    OpenEngineIoLog,
     /// Open or focus the Preferences window.
     OpenPreferences,
     /// Refresh the keyboard shortcut cheat-sheet overlay visibility.
     SyncShortcutHelp,
+    /// Refresh the About Luft modal overlay visibility.
+    SyncAbout,
     /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
     PersistPreference(PreferenceUpdate),
     /// Open an OS file or folder picker off the UI thread for an engine setting.
@@ -127,11 +133,13 @@ pub struct AppState {
     eval_bar_side: EvalBarSide,
     score_pov: ScorePov,
     analysis_enabled: bool,
+    engine_io_logging: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
     game_analysis_open: bool,
     link_import_open: bool,
     shortcut_help_open: bool,
+    about_open: bool,
     dirty: bool,
     edit_revision: u64,
 }
@@ -169,11 +177,13 @@ impl AppState {
             eval_bar_side: EvalBarSide::default(),
             score_pov: ScorePov::default(),
             analysis_enabled: false,
+            engine_io_logging: false,
             show_engine_stats: false,
             game_picker_open: false,
             game_analysis_open: false,
             link_import_open: false,
             shortcut_help_open: false,
+            about_open: false,
             dirty: false,
             edit_revision: 0,
         }
@@ -235,9 +245,19 @@ impl AppState {
         self.link_import_open
     }
 
+    /// True if raw UCI engine I/O debug logging is currently enabled.
+    pub const fn engine_io_logging(&self) -> bool {
+        self.engine_io_logging
+    }
+
     /// True if the `?` keyboard shortcut cheat-sheet overlay is currently open.
     pub const fn shortcut_help_open(&self) -> bool {
         self.shortcut_help_open
+    }
+
+    /// True if the About Luft modal overlay is currently open.
+    pub const fn about_open(&self) -> bool {
+        self.about_open
     }
 
     /// True if any modal overlay dialog is currently open in the main window.
@@ -246,6 +266,7 @@ impl AppState {
             || self.game_analysis_open
             || self.link_import_open
             || self.shortcut_help_open
+            || self.about_open
     }
 
     /// True if the active game tree contains any Luft-generated auto-annotations (`[%luft ...]`).
@@ -762,8 +783,30 @@ impl AppState {
             }
             Action::CancelGameAnalysis => vec![Effect::CancelGameAnalysis],
             Action::RemoveAutoAnnotations => self.remove_auto_annotations(),
+            Action::ToggleEngineIoLog => {
+                self.engine_io_logging = !self.engine_io_logging;
+                vec![Effect::SyncEngineIoLog]
+            }
+            Action::SetEngineIoLog(enabled) => {
+                if self.engine_io_logging == enabled {
+                    Vec::new()
+                } else {
+                    self.engine_io_logging = enabled;
+                    vec![Effect::SyncEngineIoLog]
+                }
+            }
+            Action::OpenEngineIoLog => vec![Effect::OpenEngineIoLog],
             Action::OpenPreferences => vec![Effect::OpenPreferences],
             Action::ToggleShortcutHelp => self.toggle_shortcut_help(),
+            Action::OpenAbout => self.open_about(),
+            Action::CloseAbout => {
+                if self.about_open {
+                    self.about_open = false;
+                    vec![Effect::SyncAbout]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::UpdatePreference(update) => self.apply_preference(update),
             Action::PickEnginePath {
                 target,
@@ -892,7 +935,23 @@ impl AppState {
         vec![Effect::SyncShortcutHelp]
     }
 
+    fn open_about(&mut self) -> Vec<Effect> {
+        if self.about_open {
+            return Vec::new();
+        }
+        if self.modal_open() {
+            return Vec::new();
+        }
+        self.clear_interaction_state();
+        self.about_open = true;
+        vec![Effect::SyncAbout]
+    }
+
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.about_open {
+            self.about_open = false;
+            return vec![Effect::SyncAbout];
+        }
         if self.shortcut_help_open {
             self.shortcut_help_open = false;
             return vec![Effect::SyncShortcutHelp];
@@ -2607,5 +2666,42 @@ mod tests {
         assert_eq!(g4_ann.eval, None);
         assert_eq!(g4_ann.move_nag(), None);
         assert_eq!(state.tree().node(e5).expect("e5").children().len(), 1);
+    }
+
+    #[test]
+    fn engine_io_log_toggles_and_about_dialog_lifecycle() {
+        let mut state = AppState::new();
+        assert!(!state.engine_io_logging());
+        assert!(!state.about_open());
+        assert!(!state.modal_open());
+
+        assert_eq!(
+            state.apply(Action::ToggleEngineIoLog),
+            vec![Effect::SyncEngineIoLog]
+        );
+        assert!(state.engine_io_logging());
+        assert_eq!(state.apply(Action::SetEngineIoLog(true)), Vec::new());
+        assert_eq!(
+            state.apply(Action::SetEngineIoLog(false)),
+            vec![Effect::SyncEngineIoLog]
+        );
+        assert!(!state.engine_io_logging());
+        assert_eq!(
+            state.apply(Action::OpenEngineIoLog),
+            vec![Effect::OpenEngineIoLog]
+        );
+
+        assert_eq!(state.apply(Action::OpenAbout), vec![Effect::SyncAbout]);
+        assert!(state.about_open());
+        assert!(state.modal_open());
+        // Other modals cannot open while About is open.
+        assert_eq!(state.apply(Action::ToggleShortcutHelp), Vec::new());
+        // Esc (`CancelInteraction`) closes About cleanly.
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncAbout]
+        );
+        assert!(!state.about_open());
+        assert!(!state.modal_open());
     }
 }

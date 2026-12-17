@@ -10,6 +10,7 @@ pub mod batch_analysis;
 pub mod board;
 pub mod config;
 pub mod drawings;
+pub mod engine_log;
 pub mod engine_session;
 pub mod eval_bar;
 pub mod eval_graph;
@@ -60,6 +61,10 @@ pub use drawings::{
     drawing_color_from_modifiers, drawing_color_rgb, project_user_drawings, user_arrow_path,
     user_circle_path,
 };
+pub use engine_log::{
+    EngineIoLog, EngineLogFilter, EngineLogRowView, MAX_ENGINE_LOG_ENTRIES, MAX_VISIBLE_LOG_ROWS,
+    StoredLogEntry, format_elapsed,
+};
 pub use engine_session::{
     DrainReport, ENGINE_PROBE_TIMEOUT, EngineLink, EngineProbeEvent, EngineProbeKey,
     EngineProbeWorker, EngineSession, MAX_EVENTS_PER_DRAIN,
@@ -70,8 +75,8 @@ pub use eval_graph::{
     EvalGraphPoint, EvalGraphReadout, EvalGraphTick, EvalGraphView, project_eval_graph,
 };
 pub use file_io::{
-    FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, read_and_parse_pgn_file,
-    write_pgn_file,
+    FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, describe_io_error,
+    read_and_parse_pgn_file, write_pgn_file,
 };
 pub use keymap::{
     Key, KeyBinding, KeyChord, Keymap, Modifiers, RebindOutcome, ShortcutCategory, ShortcutScope,
