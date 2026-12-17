@@ -90,7 +90,7 @@ pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,
 };
-pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
+pub use paste::{ParsedPaste, PasteError, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preferences::{
     HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,

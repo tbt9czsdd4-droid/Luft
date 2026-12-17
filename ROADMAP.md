@@ -111,7 +111,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 - [x] **M8.1** Implement URL parser and classifier for lichess games (trimming 12-char player IDs to 8 chars), lichess studies, and chess.com live, daily, and analysis URLs, with unit tests.
 - [x] **M8.2** Implement blocking HTTP fetcher (`ureq` + rustls) on a worker thread with timeouts and custom `User-Agent`: lichess game/study PGN export, plus chess.com callback (`live`/`daily`) -> PubAPI monthly archive matching (checking archive `url` and PGN `Link` tag); fixture tests for JSON parsing + `#[ignore]` live smoke tests.
-- [ ] **M8.3** Wire link import into Smart Paste (`Ctrl+V`) and File menu with non-blocking progress feedback and clear error messages suggesting PGN paste on failure.
+- [x] **M8.3** Wire link import into Smart Paste (`Ctrl+V`) and File menu with non-blocking progress feedback and clear error messages suggesting PGN paste on failure.
 
 **Done when:** Pasting a lichess or chess.com game link loads the game within a couple of seconds, and failures explain why clearly.
 

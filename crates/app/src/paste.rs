@@ -1,37 +1,14 @@
 //! Smart Paste auto-detection and parsing for clipboard text (`Ctrl+V`).
 //!
-//! Classifies clipboard text into a chess game URL (deferring live network import to M8),
+//! Classifies clipboard text into a validated Lichess/Chess.com link ([`ChessLink`]),
 //! a Standard or Chess960 FEN position, or a single-/multi-game PGN, returning specific
-//! diagnostics when input looks like a malformed FEN or invalid PGN.
+//! diagnostics (and suggesting PGN paste for unsupported URLs) when input cannot be imported.
 
 use std::fmt;
 
 use luft_core::{CastlingMode, GameTree, parse_pgn_games};
 
-/// Recognized chess link host category for pasted URLs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasteUrlKind {
-    Lichess,
-    ChessCom,
-    Other,
-}
-
-impl PasteUrlKind {
-    /// Helpful M2.5 status note pointing users to M8 link import.
-    pub const fn deferred_note(self) -> &'static str {
-        match self {
-            Self::Lichess => {
-                "Lichess URL import arrives in M8 — paste the PGN or FEN instead for now."
-            }
-            Self::ChessCom => {
-                "Chess.com URL import arrives in M8 — paste the PGN or FEN instead for now."
-            }
-            Self::Other => {
-                "URL import arrives in M8 (Lichess and Chess.com links) — paste a PGN or FEN instead for now."
-            }
-        }
-    }
-}
+use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 
 /// Successful classification and parse result for clipboard text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +17,8 @@ pub enum ParsedPaste {
     Fen(GameTree),
     /// One or more games parsed from a single- or multi-game PGN.
     Pgn(Vec<GameTree>),
-    /// A detected web URL (including bare `lichess.org/...` and `chess.com/...` links).
-    Url { kind: PasteUrlKind, url: String },
+    /// A validated Lichess or Chess.com link ready for background HTTP import.
+    Link(ChessLink),
 }
 
 /// User-facing error when clipboard text cannot be imported by Smart Paste.
@@ -49,6 +26,7 @@ pub enum ParsedPaste {
 pub enum PasteError {
     Empty,
     InvalidFen(String),
+    InvalidLink(LinkParseError),
     Unrecognized(String),
 }
 
@@ -57,6 +35,14 @@ impl fmt::Display for PasteError {
         match self {
             Self::Empty => f.write_str("Clipboard is empty"),
             Self::InvalidFen(msg) => f.write_str(msg),
+            Self::InvalidLink(err) => {
+                let message = err.to_string();
+                if message.contains("PGN") {
+                    f.write_str(&message)
+                } else {
+                    write!(f, "{message} — paste the PGN instead")
+                }
+            }
             Self::Unrecognized(detail) => {
                 write!(
                     f,
@@ -76,8 +62,10 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         return Err(PasteError::Empty);
     }
 
-    if let Some((kind, url)) = detect_url(trimmed) {
-        return Ok(ParsedPaste::Url { kind, url });
+    if looks_like_url(trimmed) {
+        return parse_chess_url(trimmed)
+            .map(ParsedPaste::Link)
+            .map_err(PasteError::InvalidLink);
     }
 
     if looks_like_fen(trimmed) {
@@ -96,10 +84,10 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
     }
 }
 
-fn detect_url(trimmed: &str) -> Option<(PasteUrlKind, String)> {
+fn looks_like_url(trimmed: &str) -> bool {
     // URLs must be a single token without embedded whitespace or newlines.
     if trimmed.chars().any(char::is_whitespace) {
-        return None;
+        return false;
     }
 
     // Strip optional angle-bracket wrapper `<https://...>` used by some chat/email clients.
@@ -114,25 +102,13 @@ fn detect_url(trimmed: &str) -> Option<(PasteUrlKind, String)> {
         .or_else(|| lower.strip_prefix("http://"))
     {
         let host = extract_host(after_scheme);
-        if host.is_empty() || !host.contains('.') {
-            return None;
-        }
-        let kind = classify_host(host);
-        return Some((kind, candidate.to_string()));
+        return !host.is_empty() && host.contains('.');
     }
 
-    // Also recognize scheme-less Lichess / Chess.com links like `lichess.org/AbCdEfGh`
-    // or `www.chess.com/game/live/123456789`.
-    if let Some((host, rest)) = lower.split_once('/')
-        && !rest.is_empty()
-    {
-        let kind = classify_host(host);
-        if kind != PasteUrlKind::Other {
-            return Some((kind, format!("https://{candidate}")));
-        }
-    }
-
-    None
+    // Also recognize scheme-less Lichess / Chess.com links like `lichess.org/AbCdEfGh`,
+    // `www.chess.com/game/live/123456789`, or bare `lichess.org`.
+    let host = extract_host(&lower);
+    is_supported_chess_host(host)
 }
 
 fn extract_host(after_scheme: &str) -> &str {
@@ -150,14 +126,11 @@ fn extract_host(after_scheme: &str) -> &str {
         .trim_end_matches('.')
 }
 
-fn classify_host(host: &str) -> PasteUrlKind {
-    if host == "lichess.org" || host.ends_with(".lichess.org") {
-        PasteUrlKind::Lichess
-    } else if host == "chess.com" || host.ends_with(".chess.com") {
-        PasteUrlKind::ChessCom
-    } else {
-        PasteUrlKind::Other
-    }
+fn is_supported_chess_host(host: &str) -> bool {
+    host == "lichess.org"
+        || host.ends_with(".lichess.org")
+        || host == "chess.com"
+        || host.ends_with(".chess.com")
 }
 
 fn looks_like_fen(trimmed: &str) -> bool {
@@ -190,55 +163,66 @@ mod tests {
 
     use super::*;
 
+    use crate::link_import::ChessComGameKind;
+
     #[test]
-    fn detects_lichess_chesscom_and_generic_urls_including_schemeless_links() {
+    fn parses_supported_lichess_and_chesscom_urls_including_schemeless_links() {
         let cases = [
             (
                 "https://lichess.org/AbCdEfGh1234",
-                PasteUrlKind::Lichess,
-                "https://lichess.org/AbCdEfGh1234",
+                ChessLink::LichessGame {
+                    id: "AbCdEfGh".to_string(),
+                },
             ),
             (
                 "  https://lichess.org/study/XyZ98765/ChApTeR1  \n",
-                PasteUrlKind::Lichess,
-                "https://lichess.org/study/XyZ98765/ChApTeR1",
+                ChessLink::LichessStudy {
+                    study_id: "XyZ98765".to_string(),
+                    chapter_id: Some("ChApTeR1".to_string()),
+                },
             ),
             (
                 "lichess.org/AbCdEfGh",
-                PasteUrlKind::Lichess,
-                "https://lichess.org/AbCdEfGh",
+                ChessLink::LichessGame {
+                    id: "AbCdEfGh".to_string(),
+                },
             ),
             (
                 "https://www.chess.com/game/live/123456789012",
-                PasteUrlKind::ChessCom,
-                "https://www.chess.com/game/live/123456789012",
+                ChessLink::ChessComGame {
+                    kind: ChessComGameKind::Live,
+                    id: "123456789012".to_string(),
+                },
             ),
             (
                 "www.chess.com/analysis/game/daily/998877",
-                PasteUrlKind::ChessCom,
-                "https://www.chess.com/analysis/game/daily/998877",
-            ),
-            (
-                "<https://example.org/chess/game/42>",
-                PasteUrlKind::Other,
-                "https://example.org/chess/game/42",
+                ChessLink::ChessComGame {
+                    kind: ChessComGameKind::Daily,
+                    id: "998877".to_string(),
+                },
             ),
         ];
 
-        for (raw, expected_kind, expected_url) in cases {
-            let parsed = parse_smart_paste(raw).expect("URL must be detected");
-            assert_eq!(
-                parsed,
-                ParsedPaste::Url {
-                    kind: expected_kind,
-                    url: expected_url.to_string(),
-                }
+        for (raw, expected) in cases {
+            let parsed = parse_smart_paste(raw).expect("URL must parse as ChessLink");
+            assert_eq!(parsed, ParsedPaste::Link(expected));
+        }
+
+        // Unsupported hosts and non-game Lichess/Chess.com URLs return specific errors suggesting PGN paste.
+        for unsupported in [
+            "<https://example.org/chess/game/42>",
+            "https://lichess.org/training",
+            "https://www.chess.com/game/computer/12345",
+            "lichess.org",
+        ] {
+            let err = parse_smart_paste(unsupported).expect_err("unsupported URL must error");
+            assert!(
+                matches!(err, PasteError::InvalidLink(_)),
+                "expected InvalidLink for {unsupported:?}, got {err:?}"
             );
             assert!(
-                expected_kind
-                    .deferred_note()
-                    .contains("URL import arrives in M8"),
-                "URL note must mention M8"
+                err.to_string().contains("PGN"),
+                "error for {unsupported:?} must suggest PGN paste: {err}"
             );
         }
     }

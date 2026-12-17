@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use crate::arrows::ArrowLabel;
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
+use crate::link_fetch::FetchedLink;
 use crate::preferences::PreferenceUpdate;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
@@ -46,8 +47,20 @@ pub enum Action {
     CopyPgn,
     /// Read the system clipboard and auto-detect FEN, PGN, or game URL (`Ctrl+V` when no text field is focused).
     SmartPaste,
-    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, or URL notice).
+    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, or Lichess/Chess.com URL).
     ApplySmartPaste(String),
+    /// Open the `Import from Link...` URL input dialog (`File -> Import from Link...`).
+    OpenLinkImport,
+    /// Close the `Import from Link...` dialog without starting an import.
+    CloseLinkImport,
+    /// Parse a submitted URL and start a non-blocking HTTP import.
+    ImportLink(String),
+    /// Cancel/ignore any in-flight background link import.
+    CancelLinkImport,
+    /// Apply one or more games fetched from a Lichess or Chess.com link off the UI thread.
+    LinkImported(FetchedLink),
+    /// Report a non-fatal network or parsing failure from the background link-import worker.
+    LinkImportFailed(String),
 
     // --- Board move input ---
     /// Left-click on a board square (drives click-click piece selection, castling, and moves).

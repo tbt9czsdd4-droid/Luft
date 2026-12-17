@@ -18,6 +18,7 @@ pub enum MenuCommand {
     // File
     NewGame,
     OpenPgn,
+    ImportLink,
     SavePgn,
     SavePgnAs,
     ChooseGame,
@@ -58,9 +59,10 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::NewGame,
         Self::OpenPgn,
+        Self::ImportLink,
         Self::SavePgn,
         Self::SavePgnAs,
         Self::ChooseGame,
@@ -107,6 +109,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => "new-game",
             Self::OpenPgn => "open-pgn",
+            Self::ImportLink => "import-link",
             Self::SavePgn => "save-pgn",
             Self::SavePgnAs => "save-pgn-as",
             Self::ChooseGame => "choose-game",
@@ -160,6 +163,7 @@ impl MenuCommand {
         match id {
             "new-game" => Some(Self::NewGame),
             "open-pgn" => Some(Self::OpenPgn),
+            "import-link" => Some(Self::ImportLink),
             "save-pgn" => Some(Self::SavePgn),
             "save-pgn-as" => Some(Self::SavePgnAs),
             "choose-game" => Some(Self::ChooseGame),
@@ -208,6 +212,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => Action::NewGame,
             Self::OpenPgn => Action::OpenPgn,
+            Self::ImportLink => Action::OpenLinkImport,
             Self::SavePgn => Action::SavePgn,
             Self::SavePgnAs => Action::SavePgnAs,
             Self::ChooseGame => Action::OpenGamePicker,
@@ -246,6 +251,7 @@ impl MenuCommand {
         match self {
             Self::NewGame => "New Game",
             Self::OpenPgn => "Open PGN...",
+            Self::ImportLink => "Import from Link...",
             Self::SavePgn => "Save PGN",
             Self::SavePgnAs => "Save PGN As...",
             Self::ChooseGame => "Choose Game...",
@@ -297,6 +303,7 @@ impl MenuCommand {
         match self {
             Self::NewGame
             | Self::OpenPgn
+            | Self::ImportLink
             | Self::SavePgn
             | Self::SavePgnAs
             | Self::CopyFen
@@ -516,7 +523,8 @@ mod tests {
             // Menu-only commands have no default shortcut; all others do.
             if matches!(
                 cmd,
-                MenuCommand::SavePgnAs
+                MenuCommand::ImportLink
+                    | MenuCommand::SavePgnAs
                     | MenuCommand::ChooseGame
                     | MenuCommand::ShowEngineStats
                     | MenuCommand::ShowNextMoveArrow
@@ -550,6 +558,7 @@ mod tests {
         assert!(!root_menu.board_flipped);
         assert!(MenuCommand::NewGame.is_enabled(&root_menu));
         assert!(MenuCommand::OpenPgn.is_enabled(&root_menu));
+        assert!(MenuCommand::ImportLink.is_enabled(&root_menu));
         assert!(MenuCommand::SavePgn.is_enabled(&root_menu));
         assert!(MenuCommand::SavePgnAs.is_enabled(&root_menu));
         assert!(!MenuCommand::ChooseGame.is_enabled(&root_menu));

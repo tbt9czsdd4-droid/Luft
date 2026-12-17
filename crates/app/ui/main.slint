@@ -312,8 +312,15 @@ component DialogCheckChip inherits Rectangle {
 component DialogTextField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "";
+    in property <bool> auto-focus: false;
     callback edited(string);
     callback accepted(string);
+
+    init => {
+        if (root.auto-focus) {
+            field-input.focus();
+        }
+    }
 
     height: 28px;
     border-radius: 5px;
@@ -501,7 +508,16 @@ export component MainWindow inherits Window {
     in property <string> batch-tally: "";
     in property <bool> batch-follow-board: true;
 
-    property <bool> modal-open: root.game-picker-open || root.game-analysis-open;
+    // Import from Link dialog overlay & non-blocking progress banner state (M8.3).
+    in property <bool> link-import-open: false;
+    in-out property <string> link-import-url: "";
+    in property <string> link-import-hint: "";
+    in property <string> link-import-error: "";
+    in property <bool> link-import-can-submit: false;
+    in property <bool> link-import-running: false;
+    in property <string> link-import-status: "";
+
+    property <bool> modal-open: root.game-picker-open || root.game-analysis-open || root.link-import-open;
 
     // Non-fatal status / error banner in the move panel.
     in property <string> status-banner-text: "";
@@ -527,6 +543,11 @@ export component MainWindow inherits Window {
     callback game-picker-requested();
     callback game-picker-selected(int);
     callback game-picker-closed();
+    callback link-import-url-changed(string);
+    callback link-import-paste-requested();
+    callback link-import-submitted();
+    callback link-import-closed();
+    callback link-import-cancelled();
     callback game-analysis-closed();
     callback game-analysis-engine-selected(string);
     callback game-analysis-limit-kind-selected(int);
@@ -594,6 +615,10 @@ export component MainWindow inherits Window {
         comment-input.focus();
     }
 
+    public function focus-main-keys() {
+        key-handler.focus();
+    }
+
     public function reset-comment-scroll() {
         comment-scroll.content-y = 0px;
     }
@@ -635,6 +660,15 @@ export component MainWindow inherits Window {
             }
 
             MenuItem {
+                title: "Import from Link...";
+                enabled: !root.modal-open;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("import-link");
+                }
+            }
+
+            MenuItem {
                 title: "Save PGN";
                 enabled: !root.modal-open;
                 shortcut: @keys(Control + S);
@@ -671,7 +705,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Copy FEN";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(Control + C);
+                shortcut: (root.comment-focused || root.modal-open) ? @keys() : @keys(Control + C);
                 activated => {
                     key-handler.focus();
                     root.menu-action("copy-fen");
@@ -693,7 +727,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Smart Paste";
                 enabled: !root.modal-open;
-                shortcut: root.comment-focused ? @keys() : @keys(Control + V);
+                shortcut: (root.comment-focused || root.modal-open) ? @keys() : @keys(Control + V);
                 activated => {
                     key-handler.focus();
                     root.menu-action("smart-paste");
@@ -1046,6 +1080,14 @@ export component MainWindow inherits Window {
         height: 100%;
 
         capture-key-pressed(event) => {
+            if (root.link-import-open) {
+                if (event.text == Key.Escape) {
+                    key-handler.focus();
+                    root.link-import-closed();
+                    return accept;
+                }
+                return reject;
+            }
             if (root.game-analysis-open) {
                 if (event.text == Key.Escape) {
                     key-handler.focus();
@@ -1075,7 +1117,7 @@ export component MainWindow inherits Window {
                 event.modifiers.meta,
                 event.modifiers.alt,
                 event.modifiers.shift,
-                comment-input.has-focus || root.game-analysis-open
+                comment-input.has-focus || root.game-analysis-open || root.link-import-open
             )) {
                 accept
             } else {
@@ -1950,6 +1992,93 @@ export component MainWindow inherits Window {
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #2b3a55;
+                    }
+                }
+
+                // Active background link-import progress & cancel bar (M8.3).
+                if root.link-import-running : Rectangle {
+                    background: #182132;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 5px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            Rectangle {
+                                height: 18px;
+                                border-radius: 3px;
+                                background: #1d4ed8;
+
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+
+                                    Text {
+                                        text: "Importing";
+                                        color: #ffffff;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.link-import-status;
+                                color: #dbeafe;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 22px;
+                                border-radius: 4px;
+                                background: link-cancel-touch.pressed ? #991b1b : (link-cancel-touch.has-hover ? #b91c1c : #7f1d1d);
+                                border-width: 1px;
+                                border-color: #dc2626;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+
+                                    Text {
+                                        text: "Cancel";
+                                        color: #fee2e2;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                link-cancel-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.link-import-cancelled();
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 3px;
+                            border-radius: 1.5px;
+                            background: #2563eb;
                         }
                     }
 
@@ -3565,6 +3694,213 @@ export component MainWindow inherits Window {
                                 clicked => {
                                     key-handler.focus();
                                     root.game-analysis-start-requested();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Import from Link dialog overlay (File -> Import from Link...).
+        if root.link-import-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #00000090;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    key-handler.focus();
+                    root.link-import-closed();
+                }
+            }
+
+            link-import-card := Rectangle {
+                width: Math.min(540px, Math.max(320px, parent.width - 48px));
+                x: (parent.width - self.width) / 2;
+                y: Math.max(24px, (parent.height - self.height) / 2);
+                border-radius: 8px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: #39414e;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: #000000b0;
+                clip: true;
+
+                // Absorb clicks inside the dialog card so they do not trigger the backdrop.
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 0px;
+
+                    // Dialog header.
+                    Rectangle {
+                        height: 54px;
+                        background: #161920;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Import from Link";
+                                    color: #f8fafc;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "Lichess games & studies, or Chess.com live & daily games";
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            NavButton {
+                                width: 64px;
+                                label: "Close";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.link-import-closed();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+                    }
+
+                    // URL input form body.
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Game or study URL";
+                            color: #cbd5e1;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            DialogTextField {
+                                horizontal-stretch: 1;
+                                auto-focus: true;
+                                text <=> root.link-import-url;
+                                placeholder: "https://lichess.org/... or https://www.chess.com/game/live/...";
+                                edited(val) => {
+                                    root.link-import-url-changed(val);
+                                }
+                                accepted(_) => {
+                                    root.link-import-submitted();
+                                }
+                            }
+
+                            NavButton {
+                                width: 62px;
+                                label: "Paste";
+                                clicked => {
+                                    root.link-import-paste-requested();
+                                }
+                            }
+                        }
+
+                        if root.link-import-error != "" || root.link-import-hint != "" : Rectangle {
+                            border-radius: 5px;
+                            background: root.link-import-error != "" ? #3f1d24 : #182334;
+                            border-width: 1px;
+                            border-color: root.link-import-error != "" ? #7f1d1d : #2b3a55;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+
+                                Text {
+                                    text: root.link-import-error != "" ? root.link-import-error : root.link-import-hint;
+                                    color: root.link-import-error != "" ? #fecaca : #bfdbfe;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Tip: Press Ctrl+V anywhere on the board to import a copied link, FEN, or PGN directly.";
+                            color: #7c8798;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    // Dialog footer.
+                    Rectangle {
+                        height: 46px;
+                        background: #161920;
+
+                        Rectangle {
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 9px;
+                            padding-bottom: 9px;
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Esc to close · Enter to import";
+                                color: #7c8798;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            DialogOptionButton {
+                                width: 80px;
+                                label: "Cancel";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.link-import-closed();
+                                }
+                            }
+
+                            DialogOptionButton {
+                                width: 96px;
+                                label: "Import";
+                                active: root.link-import-can-submit;
+                                enabled: root.link-import-url != "";
+                                clicked => {
+                                    root.link-import-submitted();
                                 }
                             }
                         }

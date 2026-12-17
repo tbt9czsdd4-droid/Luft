@@ -18,6 +18,8 @@ use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, forma
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
+use crate::link_fetch::FetchedLink;
+use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 use crate::preferences::PreferenceUpdate;
@@ -42,6 +44,14 @@ pub enum Effect {
     SyncGamePicker,
     /// Whole-Game Analysis dialog visibility changed.
     SyncGameAnalysisDialog,
+    /// `Import from Link...` dialog visibility changed.
+    SyncLinkImportDialog,
+    /// Validation error to show inside the open `Import from Link...` dialog.
+    ShowLinkImportError(String),
+    /// Fetch a validated Lichess or Chess.com link off the UI thread.
+    FetchLink(ChessLink),
+    /// Cancel/ignore any in-flight background link import and hide progress feedback.
+    CancelLinkImport,
     /// Request cancellation of any active whole-game batch analysis.
     CancelGameAnalysis,
     /// Window title / file metadata (filename, game index, dirty indicator) changed.
@@ -118,6 +128,7 @@ pub struct AppState {
     show_engine_stats: bool,
     game_picker_open: bool,
     game_analysis_open: bool,
+    link_import_open: bool,
     dirty: bool,
     edit_revision: u64,
 }
@@ -158,6 +169,7 @@ impl AppState {
             show_engine_stats: false,
             game_picker_open: false,
             game_analysis_open: false,
+            link_import_open: false,
             dirty: false,
             edit_revision: 0,
         }
@@ -214,9 +226,14 @@ impl AppState {
         self.game_analysis_open
     }
 
+    /// True if the `Import from Link...` dialog is currently open.
+    pub const fn link_import_open(&self) -> bool {
+        self.link_import_open
+    }
+
     /// True if any modal overlay dialog is currently open in the main window.
     pub const fn modal_open(&self) -> bool {
-        self.game_picker_open || self.game_analysis_open
+        self.game_picker_open || self.game_analysis_open || self.link_import_open
     }
 
     /// True if the active game tree contains any Luft-generated auto-annotations (`[%luft ...]`).
@@ -462,6 +479,10 @@ impl AppState {
                         self.game_analysis_open = false;
                         effects.push(Effect::SyncGameAnalysisDialog);
                     }
+                    if self.link_import_open {
+                        self.link_import_open = false;
+                        effects.push(Effect::SyncLinkImportDialog);
+                    }
                     self.game_picker_open = true;
                     effects.push(Effect::SyncGamePicker);
                     effects
@@ -483,6 +504,34 @@ impl AppState {
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
             Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
             Action::ApplySmartPaste(text) => self.apply_smart_paste(&text),
+            Action::OpenLinkImport => {
+                let mut effects = Vec::new();
+                if self.game_picker_open {
+                    self.game_picker_open = false;
+                    effects.push(Effect::SyncGamePicker);
+                }
+                if self.game_analysis_open {
+                    self.game_analysis_open = false;
+                    effects.push(Effect::SyncGameAnalysisDialog);
+                }
+                if !self.link_import_open {
+                    self.link_import_open = true;
+                    effects.push(Effect::SyncLinkImportDialog);
+                }
+                effects
+            }
+            Action::CloseLinkImport => {
+                if self.link_import_open {
+                    self.link_import_open = false;
+                    vec![Effect::SyncLinkImportDialog]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::ImportLink(raw) => self.import_link(&raw),
+            Action::CancelLinkImport => vec![Effect::CancelLinkImport],
+            Action::LinkImported(fetched) => self.load_imported_link(fetched),
+            Action::LinkImportFailed(msg) => vec![Effect::ShowError(msg)],
 
             Action::ClickSquare(square) => self.click_square(square),
             Action::PlayMove {
@@ -681,6 +730,10 @@ impl AppState {
                     self.game_picker_open = false;
                     effects.push(Effect::SyncGamePicker);
                 }
+                if self.link_import_open {
+                    self.link_import_open = false;
+                    effects.push(Effect::SyncLinkImportDialog);
+                }
                 if !self.game_analysis_open {
                     self.game_analysis_open = true;
                     effects.push(Effect::SyncGameAnalysisDialog);
@@ -811,6 +864,10 @@ impl AppState {
     }
 
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.link_import_open {
+            self.link_import_open = false;
+            return vec![Effect::SyncLinkImportDialog];
+        }
         if self.game_analysis_open {
             self.game_analysis_open = false;
             return vec![Effect::SyncGameAnalysisDialog];
@@ -864,6 +921,7 @@ impl AppState {
         self.pending_promotion = None;
         self.game_picker_open = false;
         self.game_analysis_open = false;
+        self.link_import_open = false;
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
         vec![
@@ -887,6 +945,7 @@ impl AppState {
         self.pending_promotion = None;
         self.game_picker_open = multi;
         self.game_analysis_open = false;
+        self.link_import_open = false;
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
 
@@ -950,6 +1009,7 @@ impl AppState {
         self.pending_promotion = None;
         self.game_picker_open = false;
         self.game_analysis_open = false;
+        self.link_import_open = false;
         vec![
             Effect::GameReplaced,
             Effect::PositionChanged(self.current),
@@ -987,6 +1047,8 @@ impl AppState {
                 self.selected_square = None;
                 self.pending_promotion = None;
                 self.game_picker_open = multi;
+                self.game_analysis_open = false;
+                self.link_import_open = false;
                 self.dirty = false;
                 self.edit_revision = self.edit_revision.wrapping_add(1);
 
@@ -1005,11 +1067,96 @@ impl AppState {
                     Effect::ShowStatus(status),
                 ]
             }
-            Ok(ParsedPaste::Url { kind, .. }) => {
-                vec![Effect::ShowStatus(kind.deferred_note().to_string())]
-            }
+            Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
+    }
+
+    fn import_link(&mut self, raw: &str) -> Vec<Effect> {
+        match parse_chess_url(raw) {
+            Ok(link) => {
+                let mut effects = Vec::new();
+                if self.link_import_open {
+                    self.link_import_open = false;
+                    effects.push(Effect::SyncLinkImportDialog);
+                }
+                effects.push(Effect::FetchLink(link));
+                effects
+            }
+            Err(err) => {
+                let msg = format_link_parse_error(&err);
+                if self.link_import_open {
+                    vec![Effect::ShowLinkImportError(msg)]
+                } else {
+                    vec![Effect::ShowError(msg)]
+                }
+            }
+        }
+    }
+
+    fn load_imported_link(&mut self, fetched: FetchedLink) -> Vec<Effect> {
+        let Some(mut store) = PgnStore::from_games(fetched.games, None) else {
+            return vec![Effect::ShowError(format!(
+                "{} returned no games — paste the PGN instead",
+                fetched.link.site_name()
+            ))];
+        };
+
+        let target_index = if fetched.initial_game_index < store.len() {
+            fetched.initial_game_index
+        } else {
+            0
+        };
+        store.select_game(target_index);
+
+        let multi = store.is_multi_game();
+        let count = store.len();
+        let open_picker = multi
+            && !matches!(
+                fetched.link,
+                ChessLink::LichessStudy {
+                    chapter_id: Some(_),
+                    ..
+                }
+            );
+
+        self.store = store;
+        self.current = self.store.active_game().root();
+        self.selected_square = None;
+        self.pending_promotion = None;
+        self.game_picker_open = open_picker;
+        self.game_analysis_open = false;
+        self.link_import_open = false;
+        self.dirty = false;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+
+        let status = match &fetched.link {
+            ChessLink::LichessStudy {
+                study_id,
+                chapter_id: None,
+            } if multi => format!("Imported Lichess study {study_id} ({count} chapters)"),
+            ChessLink::LichessStudy {
+                study_id,
+                chapter_id: Some(_),
+            } if multi => {
+                format!(
+                    "Imported Lichess study {study_id} (chapter {}/{count})",
+                    target_index + 1
+                )
+            }
+            link if multi => format!("Imported {link} ({count} games)"),
+            link => format!("Imported {link}"),
+        };
+
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
+            Effect::ShowStatus(status),
+        ]
     }
 
     fn navigate_to(&mut self, target: NodeId) -> Vec<Effect> {
@@ -1225,6 +1372,18 @@ impl AppState {
             }
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
+    }
+}
+
+fn format_link_parse_error(err: &LinkParseError) -> String {
+    match err {
+        LinkParseError::Empty => {
+            "Enter a Lichess or Chess.com link, or paste a PGN instead.".to_string()
+        }
+        LinkParseError::InvalidUrl(reason) => {
+            format!("{reason} — enter a Lichess or Chess.com link, or paste the PGN instead")
+        }
+        other => other.to_string(),
     }
 }
 
@@ -1903,23 +2062,38 @@ mod tests {
         assert_eq!(state.game_count(), 1);
         assert!(!state.game_picker_open());
 
-        // Pasting a Lichess or Chess.com URL leaves current game untouched and shows M8 note.
+        // Pasting a Lichess or Chess.com URL leaves current game untouched and emits FetchLink.
         let before_fen = state.current_position().to_fen();
         let url_effects = state.apply(Action::ApplySmartPaste(
             "https://lichess.org/AbCdEfGh1234".to_string(),
         ));
-        assert!(matches!(
-            url_effects.as_slice(),
-            [Effect::ShowStatus(msg)] if msg.contains("Lichess") && msg.contains("URL import arrives in M8")
-        ));
+        assert_eq!(
+            url_effects,
+            vec![Effect::FetchLink(ChessLink::LichessGame {
+                id: "AbCdEfGh".to_string(),
+            })]
+        );
         assert_eq!(state.current_position().to_fen(), before_fen);
 
         let chesscom_effects = state.apply(Action::ApplySmartPaste(
             "https://www.chess.com/game/live/123456789012".to_string(),
         ));
+        assert_eq!(
+            chesscom_effects,
+            vec![Effect::FetchLink(ChessLink::ChessComGame {
+                kind: crate::link_import::ChessComGameKind::Live,
+                id: "123456789012".to_string(),
+            })]
+        );
+        assert_eq!(state.current_position().to_fen(), before_fen);
+
+        // Pasting an unsupported URL emits ShowError suggesting PGN paste and leaves game untouched.
+        let bad_url_effects = state.apply(Action::ApplySmartPaste(
+            "https://example.org/chess/game/42".to_string(),
+        ));
         assert!(matches!(
-            chesscom_effects.as_slice(),
-            [Effect::ShowStatus(msg)] if msg.contains("Chess.com") && msg.contains("URL import arrives in M8")
+            bad_url_effects.as_slice(),
+            [Effect::ShowError(msg)] if msg.contains("example.org") && msg.contains("PGN")
         ));
         assert_eq!(state.current_position().to_fen(), before_fen);
 
@@ -1936,6 +2110,104 @@ mod tests {
         assert_eq!(state.game_count(), 2);
         assert_eq!(state.current_file_path(), None);
         assert!(state.game_picker_open());
+    }
+
+    #[test]
+    fn link_import_dialog_validation_and_fetched_single_and_study_games() {
+        let mut state = AppState::new();
+        assert!(!state.link_import_open());
+        assert!(!state.modal_open());
+
+        // Open dialog via File -> Import from Link...
+        assert_eq!(
+            state.apply(Action::OpenLinkImport),
+            vec![Effect::SyncLinkImportDialog]
+        );
+        assert!(state.link_import_open());
+        assert!(state.modal_open());
+
+        // Invalid submission keeps dialog open and reports a dialog error suggesting PGN paste.
+        let invalid = state.apply(Action::ImportLink("https://lichess.org/training".into()));
+        assert!(matches!(
+            invalid.as_slice(),
+            [Effect::ShowLinkImportError(msg)] if msg.contains("PGN")
+        ));
+        assert!(state.link_import_open());
+
+        // Esc closes the link import dialog.
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncLinkImportDialog]
+        );
+        assert!(!state.link_import_open());
+        assert!(!state.modal_open());
+
+        // Valid submission closes dialog and emits FetchLink.
+        state.apply(Action::OpenLinkImport);
+        let submit = state.apply(Action::ImportLink(
+            "https://lichess.org/study/XyZ98765/ChApTeR2".into(),
+        ));
+        assert_eq!(
+            submit,
+            vec![
+                Effect::SyncLinkImportDialog,
+                Effect::FetchLink(ChessLink::LichessStudy {
+                    study_id: "XyZ98765".to_string(),
+                    chapter_id: Some("ChApTeR2".to_string()),
+                }),
+            ]
+        );
+        assert!(!state.link_import_open());
+
+        // Cancel emits CancelLinkImport.
+        assert_eq!(
+            state.apply(Action::CancelLinkImport),
+            vec![Effect::CancelLinkImport]
+        );
+
+        // Linked study chapter loads all chapters, selects `initial_game_index`, and keeps picker closed.
+        let chapter_games =
+            luft_core::parse_pgn_games("1. e4 e5 *\n\n1. d4 d5 *\n").expect("two chapters");
+        let chapter_effects = state.apply(Action::LinkImported(FetchedLink {
+            link: ChessLink::LichessStudy {
+                study_id: "XyZ98765".to_string(),
+                chapter_id: Some("ChApTeR2".to_string()),
+            },
+            games: chapter_games,
+            initial_game_index: 1,
+        }));
+        assert!(chapter_effects.contains(&Effect::GameReplaced));
+        assert!(chapter_effects.contains(&Effect::ShowStatus(
+            "Imported Lichess study XyZ98765 (chapter 2/2)".to_string()
+        )));
+        assert_eq!(state.game_count(), 2);
+        assert_eq!(state.active_game_index(), 1);
+        assert!(!state.game_picker_open());
+
+        // Whole study without chapter ID opens the game picker so the user can pick a chapter.
+        let study_games =
+            luft_core::parse_pgn_games("1. c4 e5 *\n\n1. Nf3 d5 *\n").expect("two chapters");
+        let study_effects = state.apply(Action::LinkImported(FetchedLink {
+            link: ChessLink::LichessStudy {
+                study_id: "XyZ98765".to_string(),
+                chapter_id: None,
+            },
+            games: study_games,
+            initial_game_index: 0,
+        }));
+        assert!(study_effects.contains(&Effect::ShowStatus(
+            "Imported Lichess study XyZ98765 (2 chapters)".to_string()
+        )));
+        assert_eq!(state.active_game_index(), 0);
+        assert!(state.game_picker_open());
+
+        // Failed import reports error without altering the active game.
+        let before = state.tree().to_pgn();
+        let fail_effects = state.apply(Action::LinkImportFailed(
+            "Request to Lichess timed out — try again or paste the PGN instead".to_string(),
+        ));
+        assert!(matches!(fail_effects.as_slice(), [Effect::ShowError(_)]));
+        assert_eq!(state.tree().to_pgn(), before);
     }
 
     #[test]

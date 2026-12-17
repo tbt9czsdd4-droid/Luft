@@ -13,25 +13,25 @@ use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
     AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates, BoardPointerController,
-    BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, Effect,
-    EngineKindOverride, EngineProbeEvent, EngineProbeKey, EngineProbeWorker, EngineProfile,
-    EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent, FileIoRequest,
-    FileIoWorker, GameAnalysisForm, Key, KeyChord, Keymap, LineHover, MAX_EVENTS_PER_DRAIN,
-    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
-    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
-    ScorePov, UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
-    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
-    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
-    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
-    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
-    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
-    outside_coordinate_labels, parse_cli_args, parse_engine_node_limit, parse_loss_input,
-    parse_node_limit, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
-    piece_set_display_name, project_analysis_rows, project_eval_graph, project_menu_state,
-    project_move_context_menu, project_move_list, project_promotion_choices,
-    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
-    promotion_role_from_index, resolve_board_theme, resolve_piece_set, sides_from_index,
-    sides_to_index, step_hash_mb_bounded,
+    BoardPreview, BoardTheme, ChessLink, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS,
+    DrainReport, Effect, EngineKindOverride, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
+    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
+    FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord, Keymap, LineHover,
+    LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN, MOVETIME_PRESETS, MenuCommand,
+    Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES,
+    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue,
+    arrow_layer, direction_from_index, direction_to_index, effective_identity_for_profile,
+    eval_bar_view, find_board_themes, find_piece_sets, format_batch_outcome_message,
+    format_cli_args, format_engine_node_limit, format_error_tally, format_loss,
+    format_node_limit_input, format_progress, format_visit_share_percent, hover_is_valid,
+    hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
+    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
+    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
+    project_analysis_rows, project_eval_graph, project_menu_state, project_move_context_menu,
+    project_move_list, project_promotion_choices, project_shortcuts_overview, project_squares,
+    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
 use luft_engine::{
@@ -442,6 +442,28 @@ impl FileIoSink for FileIoWorker {
     }
 }
 
+/// Non-blocking HTTP link-import driver abstracted for deterministic headless testing.
+trait LinkImportSink {
+    fn submit(&mut self, link: ChessLink) -> u64;
+    fn drain_events(&mut self) -> Vec<LinkImportEvent>;
+}
+
+impl LinkImportSink for LinkImportWorker {
+    fn submit(&mut self, link: ChessLink) -> u64 {
+        LinkImportWorker::submit(self, link)
+    }
+
+    fn drain_events(&mut self) -> Vec<LinkImportEvent> {
+        LinkImportWorker::drain_events(self)
+    }
+}
+
+/// Live UI state for an in-flight background link import.
+struct ActiveLinkImport {
+    request_id: u64,
+    status: String,
+}
+
 /// Non-blocking UCI option probe driver abstracted for deterministic headless testing.
 trait EngineProbeSink {
     fn start_probe(&mut self, key: EngineProbeKey);
@@ -521,6 +543,10 @@ struct UiController {
     last_comment_node: Option<NodeId>,
     clipboard: Box<dyn ClipboardSink>,
     file_io: Box<dyn FileIoSink>,
+    link_import: Box<dyn LinkImportSink>,
+    active_link_import: Option<ActiveLinkImport>,
+    link_import_url_text: String,
+    link_import_error: String,
     engine_factory: EngineFactory,
     /// Launched lazily on the first `Space` (or warm batch run for the active profile).
     engine: Option<EngineSession>,
@@ -593,6 +619,10 @@ impl UiController {
             last_comment_node: None,
             clipboard,
             file_io,
+            link_import: Box::new(LinkImportWorker::new()),
+            active_link_import: None,
+            link_import_url_text: String::new(),
+            link_import_error: String::new(),
             engine_factory: Box::new(EngineSession::spawn),
             engine: None,
             analysis: AnalysisCache::new(),
@@ -643,11 +673,19 @@ impl UiController {
         self
     }
 
+    #[cfg(test)]
+    fn with_link_import(mut self, link_import: Box<dyn LinkImportSink>) -> Self {
+        self.link_import = link_import;
+        self
+    }
+
     fn sync_all(&mut self, window: &MainWindow) {
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
         self.sync_game_picker(window);
+        self.sync_link_import_dialog(window, false);
+        self.sync_link_import_progress(window);
         self.sync_game_analysis_dialog(window, false);
         self.sync_batch_progress(window);
         self.sync_window_title(window);
@@ -2634,6 +2672,105 @@ impl UiController {
         window.set_status_banner_is_error(false);
     }
 
+    fn sync_link_import_dialog(&mut self, window: &MainWindow, opened_or_closed: bool) {
+        let open = self.state.link_import_open();
+        let was_open = window.get_link_import_open();
+        if open && !was_open {
+            self.link_import_url_text.clear();
+            self.link_import_error.clear();
+        }
+        window.set_link_import_open(open);
+        self.sync_link_import_dialog_fields(window);
+        if opened_or_closed && was_open && !open {
+            window.invoke_focus_main_keys();
+        }
+    }
+
+    fn sync_link_import_dialog_fields(&self, window: &MainWindow) {
+        if window.get_link_import_url().as_str() != self.link_import_url_text.as_str() {
+            window.set_link_import_url(SharedString::from(self.link_import_url_text.as_str()));
+        }
+        let parsed = parse_chess_url(&self.link_import_url_text).ok();
+        let hint = parsed
+            .as_ref()
+            .map(|link| format!("Will import {link}"))
+            .unwrap_or_default();
+        window.set_link_import_hint(SharedString::from(hint));
+        window.set_link_import_error(SharedString::from(self.link_import_error.as_str()));
+        window.set_link_import_can_submit(parsed.is_some());
+    }
+
+    fn sync_link_import_progress(&self, window: &MainWindow) {
+        if let Some(active) = &self.active_link_import {
+            window.set_link_import_running(true);
+            window.set_link_import_status(SharedString::from(active.status.as_str()));
+        } else {
+            window.set_link_import_running(false);
+            window.set_link_import_status(SharedString::new());
+        }
+    }
+
+    fn start_link_import(&mut self, link: ChessLink, window: &MainWindow) {
+        let initial_status = format!("Fetching {link}...");
+        let request_id = self.link_import.submit(link);
+        self.active_link_import = Some(ActiveLinkImport {
+            request_id,
+            status: initial_status,
+        });
+        Self::clear_status_banner(window);
+        self.sync_link_import_progress(window);
+    }
+
+    fn cancel_link_import(&mut self, window: &MainWindow) {
+        if self.active_link_import.take().is_some() {
+            self.sync_link_import_progress(window);
+            Self::set_status_banner(window, "Link import cancelled", false);
+        }
+    }
+
+    fn poll_link_import(&mut self, window: &MainWindow) {
+        let events = self.link_import.drain_events();
+        for event in events {
+            match event {
+                LinkImportEvent::Progress {
+                    request_id,
+                    message,
+                } => {
+                    if let Some(active) = &mut self.active_link_import
+                        && active.request_id == request_id
+                    {
+                        active.status = message;
+                        self.sync_link_import_progress(window);
+                    }
+                }
+                LinkImportEvent::Loaded { request_id, result } => {
+                    if self
+                        .active_link_import
+                        .as_ref()
+                        .is_some_and(|active| active.request_id == request_id)
+                    {
+                        self.active_link_import = None;
+                        self.sync_link_import_progress(window);
+                        self.dispatch(window, Action::LinkImported(result));
+                    }
+                }
+                LinkImportEvent::Failed {
+                    request_id, error, ..
+                } => {
+                    if self
+                        .active_link_import
+                        .as_ref()
+                        .is_some_and(|active| active.request_id == request_id)
+                    {
+                        self.active_link_import = None;
+                        self.sync_link_import_progress(window);
+                        self.dispatch(window, Action::LinkImportFailed(error));
+                    }
+                }
+            }
+        }
+    }
+
     fn poll_file_io(&mut self, window: &MainWindow) {
         let events = self.file_io.drain_events();
         for event in events {
@@ -2840,6 +2977,7 @@ impl UiController {
         let mut needs_move_list = false;
         let mut needs_game_picker = false;
         let mut needs_game_analysis_dialog = false;
+        let mut needs_link_import_dialog = false;
         let mut needs_window_title = false;
         let mut status_update: Option<(&str, bool)> = None;
         let mut game_replaced = false;
@@ -2848,6 +2986,9 @@ impl UiController {
         let mut switch_engine: Option<&str> = None;
         let mut play_engine_line = None;
         let mut cancel_batch = false;
+        let mut fetch_link: Option<ChessLink> = None;
+        let mut cancel_link_import = false;
+        let mut link_import_error: Option<&str> = None;
 
         for effect in effects {
             match effect {
@@ -2864,6 +3005,18 @@ impl UiController {
                 }
                 Effect::SyncGameAnalysisDialog => {
                     needs_game_analysis_dialog = true;
+                }
+                Effect::SyncLinkImportDialog => {
+                    needs_link_import_dialog = true;
+                }
+                Effect::ShowLinkImportError(msg) => {
+                    link_import_error = Some(msg.as_str());
+                }
+                Effect::FetchLink(link) => {
+                    fetch_link = Some(link.clone());
+                }
+                Effect::CancelLinkImport => {
+                    cancel_link_import = true;
                 }
                 Effect::CancelGameAnalysis => {
                     cancel_batch = true;
@@ -2941,6 +3094,9 @@ impl UiController {
                 }
                 Effect::GameReplaced => {
                     self.abort_active_batch_for_game_change(window);
+                    if self.active_link_import.take().is_some() {
+                        self.sync_link_import_progress(window);
+                    }
                     self.last_analysis_engine_name = None;
                     self.line_hover = None;
                     self.preview = None;
@@ -2952,6 +3108,7 @@ impl UiController {
                     needs_move_list = true;
                     needs_game_picker = true;
                     needs_game_analysis_dialog = true;
+                    needs_link_import_dialog = true;
                     needs_window_title = true;
                 }
                 Effect::CopyToClipboard(text) => {
@@ -3030,6 +3187,19 @@ impl UiController {
         if needs_game_analysis_dialog {
             self.sync_game_analysis_dialog(window, true);
         }
+        if needs_link_import_dialog {
+            self.sync_link_import_dialog(window, true);
+        }
+        if let Some(msg) = link_import_error {
+            self.link_import_error = msg.to_owned();
+            self.sync_link_import_dialog_fields(window);
+        }
+        if cancel_link_import {
+            self.cancel_link_import(window);
+        }
+        if let Some(link) = fetch_link {
+            self.start_link_import(link, window);
+        }
         if needs_window_title {
             self.sync_window_title(window);
         }
@@ -3037,6 +3207,7 @@ impl UiController {
             || needs_move_list
             || needs_game_picker
             || needs_game_analysis_dialog
+            || needs_link_import_dialog
             || needs_analysis_view
         {
             self.sync_menu(window);
@@ -3492,6 +3663,85 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 controller
                     .borrow_mut()
                     .dispatch(&win, Action::CloseGamePicker);
+            }
+        });
+    }
+
+    // --- Import from Link dialog & non-blocking progress callbacks (M8.3) ---
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_link_import_url_changed(move |text| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.link_import_url_text = text.to_string();
+            ctrl.link_import_error.clear();
+            ctrl.sync_link_import_dialog_fields(&win);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_link_import_paste_requested(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            match ctrl.clipboard.get_text() {
+                Ok(Some(text)) => {
+                    ctrl.link_import_url_text = text.trim().to_string();
+                    ctrl.link_import_error.clear();
+                }
+                Ok(None) => {
+                    ctrl.link_import_error =
+                        "Clipboard is empty or does not contain text".to_owned();
+                }
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    ctrl.link_import_error = "Failed to read system clipboard".to_owned();
+                }
+            }
+            ctrl.sync_link_import_dialog_fields(&win);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_link_import_submitted(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let raw = controller.borrow().link_import_url_text.clone();
+            controller
+                .borrow_mut()
+                .dispatch(&win, Action::ImportLink(raw));
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_link_import_closed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::CloseLinkImport);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_link_import_cancelled(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::CancelLinkImport);
             }
         });
     }
@@ -5396,6 +5646,7 @@ fn main() -> Result<()> {
             if let Some(win) = win_weak.upgrade() {
                 let mut ctrl = controller.borrow_mut();
                 ctrl.poll_file_io(&win);
+                ctrl.poll_link_import(&win);
                 ctrl.poll_engine_probes(&win);
             }
         });
@@ -5597,6 +5848,38 @@ mod tests {
         }
 
         fn drain_events(&mut self) -> Vec<FileIoEvent> {
+            std::mem::take(&mut *self.events.borrow_mut())
+        }
+    }
+
+    struct RecordingLinkImport {
+        next_id: u64,
+        requests: Rc<RefCell<Vec<(u64, ChessLink)>>>,
+        events: Rc<RefCell<Vec<LinkImportEvent>>>,
+    }
+
+    impl RecordingLinkImport {
+        fn new(
+            requests: Rc<RefCell<Vec<(u64, ChessLink)>>>,
+            events: Rc<RefCell<Vec<LinkImportEvent>>>,
+        ) -> Self {
+            Self {
+                next_id: 1,
+                requests,
+                events,
+            }
+        }
+    }
+
+    impl LinkImportSink for RecordingLinkImport {
+        fn submit(&mut self, link: ChessLink) -> u64 {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.requests.borrow_mut().push((id, link));
+            id
+        }
+
+        fn drain_events(&mut self) -> Vec<LinkImportEvent> {
             std::mem::take(&mut *self.events.borrow_mut())
         }
     }
@@ -6105,19 +6388,27 @@ mod tests {
         let clipboard_reads = Rc::new(RefCell::new(0usize));
         let file_requests = Rc::new(RefCell::new(Vec::new()));
         let file_events = Rc::new(RefCell::new(Vec::new()));
-        let controller = Rc::new(RefCell::new(UiController::with_sinks(
-            pieces,
-            ConfigStore::in_memory(PathBuf::from("test-config.toml")),
-            Box::new(RecordingClipboard {
-                writes: Rc::clone(&copied),
-                next_read: Rc::clone(&clipboard_content),
-                read_count: Rc::clone(&clipboard_reads),
-            }),
-            Box::new(RecordingFileIo {
-                requests: Rc::clone(&file_requests),
-                events: Rc::clone(&file_events),
-            }),
-        )));
+        let link_requests = Rc::new(RefCell::new(Vec::new()));
+        let link_events = Rc::new(RefCell::new(Vec::new()));
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                pieces,
+                ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+                Box::new(RecordingClipboard {
+                    writes: Rc::clone(&copied),
+                    next_read: Rc::clone(&clipboard_content),
+                    read_count: Rc::clone(&clipboard_reads),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::clone(&file_requests),
+                    events: Rc::clone(&file_events),
+                }),
+            )
+            .with_link_import(Box::new(RecordingLinkImport::new(
+                Rc::clone(&link_requests),
+                Rc::clone(&link_events),
+            ))),
+        ));
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
         controller.borrow_mut().sync_all(&window);
         wire_ui_callbacks(&window, Rc::clone(&controller));
@@ -6454,18 +6745,28 @@ mod tests {
         assert_eq!(window.get_status_banner_text().as_str(), "Pasted FEN");
         assert!(!window.get_status_banner_is_error());
 
-        // Smart Paste of a Lichess URL shows the helpful M8 info note without replacing the position.
+        // Smart Paste of a Lichess URL starts a non-blocking import without replacing the position yet.
         *clipboard_content.borrow_mut() = Some("https://lichess.org/AbCdEfGh1234".to_string());
         window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
         assert_eq!(
             controller.borrow().state.current_position().to_fen(),
             fen_to_paste
         );
+        assert!(window.get_link_import_running());
         assert!(
             window
-                .get_status_banner_text()
+                .get_link_import_status()
                 .as_str()
-                .contains("URL import arrives in M8")
+                .contains("AbCdEfGh")
+        );
+        assert_eq!(
+            link_requests.borrow().as_slice(),
+            [(
+                1,
+                ChessLink::LichessGame {
+                    id: "AbCdEfGh".to_string()
+                }
+            )]
         );
         assert!(!window.get_status_banner_is_error());
 
@@ -8330,5 +8631,238 @@ mod tests {
         assert!(!window.get_eval_graph().visible);
 
         let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
+        let clipboard_content = Rc::new(RefCell::new(None));
+        let link_requests = Rc::new(RefCell::new(Vec::new()));
+        let link_events = Rc::new(RefCell::new(Vec::new()));
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                pieces,
+                ConfigStore::in_memory(PathBuf::from("test-link-import.toml")),
+                Box::new(RecordingClipboard {
+                    writes: Rc::new(RefCell::new(Vec::new())),
+                    next_read: Rc::clone(&clipboard_content),
+                    read_count: Rc::new(RefCell::new(0)),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_link_import(Box::new(RecordingLinkImport::new(
+                Rc::clone(&link_requests),
+                Rc::clone(&link_events),
+            ))),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+
+        // 1. Smart Paste of a Chess.com URL submits off-UI fetch, streams progress, and loads game.
+        *clipboard_content.borrow_mut() =
+            Some("https://www.chess.com/game/live/123456789012".to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(window.get_link_import_running());
+        assert_eq!(link_requests.borrow().len(), 1);
+        let (req1, link1) = link_requests.borrow()[0].clone();
+        assert_eq!(
+            link1,
+            ChessLink::ChessComGame {
+                kind: luft::ChessComGameKind::Live,
+                id: "123456789012".to_string(),
+            }
+        );
+
+        link_events.borrow_mut().push(LinkImportEvent::Progress {
+            request_id: req1,
+            message: "Fetching Chess.com archive for hikaru (2024-06)...".to_string(),
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert!(window.get_link_import_running());
+        assert_eq!(
+            window.get_link_import_status().as_str(),
+            "Fetching Chess.com archive for hikaru (2024-06)..."
+        );
+
+        let chesscom_games =
+            luft_core::parse_pgn_games("[White \"Hikaru\"]\n[Black \"Magnus\"]\n\n1. e4 e5 *\n")
+                .expect("valid game");
+        link_events.borrow_mut().push(LinkImportEvent::Loaded {
+            request_id: req1,
+            result: luft::FetchedLink {
+                link: link1,
+                games: chesscom_games,
+                initial_game_index: 0,
+            },
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert!(!window.get_link_import_running());
+        assert!(!window.get_game_picker_open());
+        assert!(!window.get_status_banner_is_error());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Imported Chess.com live game 123456789012"
+        );
+        assert_eq!(
+            controller.borrow().state.tree().header("White"),
+            Some("Hikaru")
+        );
+
+        // 2. Smart Paste of an unsupported URL shows clear error suggesting PGN paste without network call.
+        *clipboard_content.borrow_mut() = Some("https://example.org/chess/42".to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(!window.get_link_import_running());
+        assert_eq!(link_requests.borrow().len(), 1);
+        assert!(window.get_status_banner_is_error());
+        assert!(window.get_status_banner_text().as_str().contains("PGN"));
+
+        // 3. File -> Import from Link... dialog: Paste, invalid URL validation, then valid study chapter link.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+        assert!(window.get_link_import_open());
+        assert_eq!(window.get_link_import_url().as_str(), "");
+        assert!(!window.get_link_import_can_submit());
+
+        // Invalid link keeps dialog open and displays red error suggesting PGN paste.
+        window.invoke_link_import_url_changed(SharedString::from("https://lichess.org/training"));
+        assert!(!window.get_link_import_can_submit());
+        window.invoke_link_import_submitted();
+        assert!(window.get_link_import_open());
+        assert!(window.get_link_import_error().as_str().contains("PGN"));
+
+        // Paste button fills clipboard URL, clears error, and displays live recognition hint.
+        *clipboard_content.borrow_mut() =
+            Some("https://lichess.org/study/XyZ98765/ChApTeR2".to_string());
+        window.invoke_link_import_paste_requested();
+        assert_eq!(
+            window.get_link_import_url().as_str(),
+            "https://lichess.org/study/XyZ98765/ChApTeR2"
+        );
+        assert_eq!(window.get_link_import_error().as_str(), "");
+        assert!(window.get_link_import_can_submit());
+        assert!(
+            window
+                .get_link_import_hint()
+                .as_str()
+                .contains("Lichess study XyZ98765")
+        );
+
+        // Submit closes dialog and dispatches background fetch.
+        window.invoke_link_import_submitted();
+        assert!(!window.get_link_import_open());
+        assert!(window.get_link_import_running());
+        assert_eq!(link_requests.borrow().len(), 2);
+        let (req2, link2) = link_requests.borrow()[1].clone();
+
+        // Linked chapter selects `initial_game_index` directly without opening the picker.
+        let study_games = luft_core::parse_pgn_games(
+            "[Event \"Chapter 1\"]\n\n1. e4 e5 *\n\n[Event \"Chapter 2\"]\n\n1. d4 d5 *\n",
+        )
+        .expect("two chapters");
+        link_events.borrow_mut().push(LinkImportEvent::Loaded {
+            request_id: req2,
+            result: luft::FetchedLink {
+                link: link2,
+                games: study_games,
+                initial_game_index: 1,
+            },
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert!(!window.get_link_import_running());
+        assert!(!window.get_game_picker_open());
+        assert_eq!(controller.borrow().state.active_game_index(), 1);
+        assert_eq!(window.get_game_badge_label().as_str(), "Game 2/2");
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Imported Lichess study XyZ98765 (chapter 2/2)"
+        );
+
+        // 4. Whole study URL (without chapter ID) opens the multi-game picker on load.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+        window.invoke_link_import_url_changed(SharedString::from("lichess.org/study/AbCd1234"));
+        window.invoke_link_import_submitted();
+        let (req3, link3) = link_requests.borrow()[2].clone();
+        let whole_study = luft_core::parse_pgn_games("1. c4 e5 *\n\n1. Nf3 d5 *\n").expect("study");
+        link_events.borrow_mut().push(LinkImportEvent::Loaded {
+            request_id: req3,
+            result: luft::FetchedLink {
+                link: link3,
+                games: whole_study,
+                initial_game_index: 0,
+            },
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert!(window.get_game_picker_open());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Imported Lichess study AbCd1234 (2 chapters)"
+        );
+        window.invoke_game_picker_closed();
+
+        // 5. Cancelling an in-flight import hides the progress bar and ignores late events.
+        *clipboard_content.borrow_mut() = Some("https://lichess.org/q7ZvsdUF".to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(window.get_link_import_running());
+        let (req4, link4) = link_requests.borrow()[3].clone();
+        window.invoke_link_import_cancelled();
+        assert!(!window.get_link_import_running());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Link import cancelled"
+        );
+        let late_games = luft_core::parse_pgn_games("[White \"Late\"]\n\n1. g4 *\n").expect("pgn");
+        link_events.borrow_mut().push(LinkImportEvent::Loaded {
+            request_id: req4,
+            result: luft::FetchedLink {
+                link: link4,
+                games: late_games,
+                initial_game_index: 0,
+            },
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert_ne!(
+            controller.borrow().state.tree().header("White"),
+            Some("Late"),
+            "cancelled import must not replace the active game"
+        );
+
+        // 6. Failed network fetch hides progress bar, shows clear error suggesting PGN paste, and preserves game.
+        *clipboard_content.borrow_mut() = Some("https://lichess.org/Missing1".to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        let (req5, link5) = link_requests.borrow()[4].clone();
+        link_events.borrow_mut().push(LinkImportEvent::Failed {
+            request_id: req5,
+            link: link5,
+            error: "Lichess game Missing1 was not found (it may be private or deleted) — paste the PGN instead".to_string(),
+        });
+        controller.borrow_mut().poll_link_import(&window);
+        assert!(!window.get_link_import_running());
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("paste the PGN instead")
+        );
     }
 }
