@@ -1,27 +1,28 @@
-# Handoff: 2026-12-17, after M6.1
+# Handoff: 2026-12-17, after M6.2
 
 ## State
-- Milestone: **M6 Drawing and annotations** (1/3 done). Next task: **M6.2** (PGN `[%cal]`/`[%csl]` serialization & deserialization while preserving prose and other `[%...]` tags, with round-trip unit tests).
-- Last commit: `M6.1: Implement user board drawings with lichess modifier colours`.
-- Build and tests: green (`./scripts/check.sh`, 198 offline tests passing, 3 `#[ignore]` live tests).
+- Milestone: **M6 Drawing and annotations** (2/3 done). Next task: **M6.3** (annotation UI: node comment editor, NAG shortcuts `Alt+1`–`Alt+6`, and move-list `ContextMenu` with promote, promote to main line, delete from here, edit comment, set NAG).
+- Last commit: `M6.2: Consolidate PGN [%cal]/[%csl] serialization and round-trip tests`.
+- Build and tests: green (`./scripts/check.sh`, 202 offline tests passing, 3 `#[ignore]` live tests).
 
-## Done in M6.1
-- `crates/app/src/drawings.rs`, `lib.rs`: added Lichess modifier-to-colour mapping (`plain`=Green `#15781B`, `Shift`/`Ctrl`/`Cmd`=Red `#882020`, `Alt`=Blue `#003088`, `Shift`/`Ctrl`/`Cmd`+`Alt`=Yellow `#E68F00`), 800×800 SVG path builders for user arrows (round tail, `14.0` shaft width, 78% opacity committed / 55% live preview) and hollow circular rings (opposite-winding concentric arcs), and `project_user_drawings` (circles underneath arrows, live preview on top).
-- `crates/app/src/board.rs`: extended `BoardPointerController` with right-drag / right-click drawing state (`on_right_down`, `on_right_up`, `on_right_cancel`, `active_drawing_preview`, `PointerMoveUpdate::DrawingsOnly`), committing through `Action::ToggleDrawing` (toggle-off on identical redraw, recolour in place on colour change), and clearing current-node drawings via `Action::ClearDrawings` on plain non-move left-clicks while preserving drawings when selecting/dragging pieces or clicking engine arrowheads.
-- `crates/app/src/menu.rs`, `ui/main.slint`, `src/main.rs`, `src/spike_draw.rs`: passed pointer modifier flags from Slint `TouchArea` to Rust, rendered committed + live-preview user drawings on Layer 4 beneath engine arrows (hidden during line hover preview), and added `View -> Clear Drawings` (`C`, enabled when the current node has drawings).
-- Verified with new headless unit + `MainWindow` integration tests and headless Slint MCP screenshots showing all 4 colours (arrows & circles) layered beneath engine arrows, board flip, piece selection preservation, and plain left-click clearing.
-
-## Manual check for the user (M6.1)
-Run `cargo run -p luft`, press `Space` (if an engine is configured) to see layering with engine arrows, and verify:
-- Right-drag draws an arrow with a translucent live preview; right-click draws a circle; modifiers select Green (none), Red (`Shift`/`Ctrl`), Blue (`Alt`), Yellow (`Shift`/`Ctrl`+`Alt`).
-- Redrawing the same arrow/circle with the same colour removes it; redrawing with another colour recolours it.
-- Flipping (`F`) rotates drawings; selecting/moving a piece preserves the node's drawings; plain left-click on an empty/opponent square, `C`, or `View -> Clear Drawings` clears them.
+## Done in M6.2
+- `crates/core/src/pgn.rs`:
+  - Consolidated `format_drawing_commands` so interleaved circles and arrows emit at most one `[%csl ...]` and one `[%cal ...]` per node (preserving relative order within each kind, ordering `[%csl]` vs `[%cal]` by whichever kind appears first so both Lichess and Chess.com fixtures round-trip identically, and normalizing degenerate `from == to` arrows to `[%csl]`).
+  - Replaced exact-match `push_unique_drawing` with geometry-keyed `upsert_drawing` (last colour wins) so parsed nodes preserve `NodeAnnotations`'s 1-drawing-per-geometry invariant across duplicate/conflicting `[%cal]`/`[%csl]` tags and `[%cal Ge4e4]` + `[%csl Re4]`.
+  - Accepted uppercase square files (`GE2E4`, `bD5`) alongside case-insensitive colour codes, and avoided synthesizing extra blank lines when a `[%...]` tag sits on its own line inside multi-line prose.
+  - Added comprehensive round-trip unit tests covering all 4 colours, interleaved shapes, same-geometry overrides, consecutive `{ ... } { ... }` comments, wrapped/malformed items preserved in `extra_commands`, root-only diagrams, and custom Black-to-move FEN games.
+- `crates/app/src/state.rs`: added end-to-end `AppState` test verifying `ApplySmartPaste` -> `ToggleDrawing` / `SetComment` / `ClearDrawings` -> `CopyPgn` / `SavePgn` -> `ApplySmartPaste` round-trip while preserving prose and `[%eval]`/`[%clk]`/`[%emt]`.
 
 ## Next
-Start **M6.2**: verify/complete PGN `[%cal]` and `[%csl]` serialization and deserialization inside comments (preserving prose and other `[%...]` tags cleanly, including comments edited alongside drawings) with thorough round-trip unit tests. Note that `crates/core/src/pgn.rs` already has initial `[%cal]`/`[%csl]` parsing & serialization from M2.2/M2.3—audit all edge cases (root node drawings, multiple tags, mixed prose + tags, order/dedup, malformed items, interaction with `Action::ToggleDrawing`/`ClearDrawings` + Save/Copy PGN).
+Start **M6.3** (final task of M6; stop at the M6 `Done when:` gate afterward for user review):
+- Add annotation UI in `crates/app`:
+  - Node comment editor (prose only; preserves `[%cal]`/`[%csl]`/`[%eval]`/`[%clk]` and other tags via `Action::SetComment`, suppressing single-key shortcuts while text input has focus).
+  - NAG shortcuts (`Alt+1`–`Alt+6` -> `$1`–`$6` via `Action::SetMoveNag`, already in `Action`/keymap—verify bindings and UI display).
+  - Move-list `ContextMenu` (promote, promote to main line, delete from here, edit comment, set NAG).
+  - Note: check `HANDOFF.md` open issues—remove M0 `--spike-draw`/`--spike-engine` flags at the end of M6 if appropriate, or confirm with the user at the M6 gate.
 
 ## Open issues and gotchas
-- Keep `--spike-draw`/`--spike-engine` until the end of M6 (or remove once M6 is done).
+- Keep `--spike-draw`/`--spike-engine` until M6 gate review (decide removal with user).
 - Panel stats rows elide on narrow panels; revisit if needed.
 
 ## How to run

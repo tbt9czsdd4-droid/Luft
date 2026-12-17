@@ -1921,4 +1921,126 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn drawings_edited_alongside_comments_and_tags_round_trip_through_copy_save_and_paste() {
+        let initial_pgn = "\
+[Event \"Drawing Round-Trip\"]
+[Result \"*\"]
+
+{ [%csl Ge4] Root intro. }
+1. e4 { [%eval 0.20] [%clk 0:10:00] [%cal Ge2e4] [%emt 0:00:01] Strong centre. }
+1... e5 { [%csl Rd5] [%cal Rc7c5] Keep prose intact. } *";
+
+        let mut state = AppState::new();
+        state.apply(Action::ApplySmartPaste(initial_pgn.to_string()));
+        assert!(!state.is_dirty());
+
+        // Root node: loaded circle on e4; add an arrow and another circle.
+        assert_eq!(
+            state.current_annotations().drawings,
+            vec![BoardDrawing::Circle {
+                color: DrawingColor::Green,
+                square: Square::E4,
+            }]
+        );
+        state.apply(Action::ToggleDrawing(BoardDrawing::Arrow {
+            color: DrawingColor::Blue,
+            from: Square::G1,
+            to: Square::F3,
+        }));
+        state.apply(Action::ToggleDrawing(BoardDrawing::Circle {
+            color: DrawingColor::Yellow,
+            square: Square::D4,
+        }));
+        assert!(state.is_dirty());
+
+        // Move 1. e4: recolour existing e2->e4 arrow from Green to Red, add a circle, and update prose.
+        state.apply(Action::NextMove);
+        state.apply(Action::ToggleDrawing(BoardDrawing::Arrow {
+            color: DrawingColor::Red,
+            from: Square::E2,
+            to: Square::E4,
+        }));
+        state.apply(Action::ToggleDrawing(BoardDrawing::Circle {
+            color: DrawingColor::Green,
+            square: Square::F7,
+        }));
+        state.apply(Action::SetComment("Updated prose note.".to_string()));
+
+        // Move 1... e5: clear all drawings while preserving prose.
+        state.apply(Action::NextMove);
+        state.apply(Action::ClearDrawings);
+
+        // Export via CopyPgn and SavePgn, verifying both produce the same annotated PGN.
+        let copied_pgn = match state.apply(Action::CopyPgn).as_slice() {
+            [Effect::CopyToClipboard(pgn)] => pgn.clone(),
+            other => panic!("expected CopyToClipboard, got {other:?}"),
+        };
+        let saved_pgn = match state.apply(Action::SavePgn).as_slice() {
+            [Effect::SavePgnDialog { contents, .. }] => contents.clone(),
+            other => panic!("expected SavePgnDialog, got {other:?}"),
+        };
+        assert_eq!(copied_pgn, saved_pgn);
+        assert!(copied_pgn.contains("{ [%csl Ge4,Yd4] [%cal Bg1f3] Root intro. }"));
+        assert!(copied_pgn.contains(
+            "{ [%eval 0.20] [%clk 0:10:00] [%cal Re2e4] [%csl Gf7] [%emt 0:00:01] Updated prose note. }"
+        ));
+        assert!(copied_pgn.contains("1... e5 { Keep prose intact. }"));
+        assert!(!copied_pgn.contains("Rd5"));
+        assert!(!copied_pgn.contains("Rc7c5"));
+
+        // Re-import via Smart Paste and verify every node's drawings, prose, and tags survived.
+        let mut reloaded = AppState::new();
+        reloaded.apply(Action::ApplySmartPaste(copied_pgn));
+        let root_ann = reloaded.current_annotations();
+        assert_eq!(root_ann.comment, "Root intro.");
+        assert_eq!(
+            root_ann.drawings,
+            vec![
+                BoardDrawing::Circle {
+                    color: DrawingColor::Green,
+                    square: Square::E4,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Yellow,
+                    square: Square::D4,
+                },
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Blue,
+                    from: Square::G1,
+                    to: Square::F3,
+                },
+            ]
+        );
+
+        reloaded.apply(Action::NextMove);
+        let e4_ann = reloaded.current_annotations();
+        assert_eq!(e4_ann.eval.as_deref(), Some("0.20"));
+        assert_eq!(e4_ann.clock.as_deref(), Some("0:10:00"));
+        assert_eq!(
+            e4_ann.extra_commands,
+            vec![luft_core::CommentCommand::new("emt", "0:00:01")]
+        );
+        assert_eq!(e4_ann.comment, "Updated prose note.");
+        assert_eq!(
+            e4_ann.drawings,
+            vec![
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Red,
+                    from: Square::E2,
+                    to: Square::E4,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Green,
+                    square: Square::F7,
+                },
+            ]
+        );
+
+        reloaded.apply(Action::NextMove);
+        let e5_ann = reloaded.current_annotations();
+        assert!(e5_ann.drawings.is_empty());
+        assert_eq!(e5_ann.comment, "Keep prose intact.");
+    }
 }

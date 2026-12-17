@@ -568,7 +568,7 @@ fn apply_command(annotations: &mut NodeAnnotations, name: &str, value: &str) {
             let mut unparsed = Vec::new();
             for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(drawing) = parse_cal_item(item) {
-                    push_unique_drawing(annotations, drawing);
+                    upsert_drawing(annotations, drawing);
                 } else {
                     unparsed.push(item);
                 }
@@ -581,7 +581,7 @@ fn apply_command(annotations: &mut NodeAnnotations, name: &str, value: &str) {
             let mut unparsed = Vec::new();
             for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(drawing) = parse_csl_item(item) {
-                    push_unique_drawing(annotations, drawing);
+                    upsert_drawing(annotations, drawing);
                 } else {
                     unparsed.push(item);
                 }
@@ -596,14 +596,22 @@ fn apply_command(annotations: &mut NodeAnnotations, name: &str, value: &str) {
     }
 }
 
+fn parse_square_ascii(bytes: &[u8]) -> Option<Square> {
+    if bytes.len() != 2 {
+        return None;
+    }
+    let normalized = [bytes[0].to_ascii_lowercase(), bytes[1]];
+    Square::from_ascii(&normalized).ok()
+}
+
 fn parse_cal_item(item: &str) -> Option<BoardDrawing> {
     let bytes = item.as_bytes();
     if bytes.len() != 5 {
         return None;
     }
     let color = DrawingColor::from_pgn_code(char::from(bytes[0]))?;
-    let from = Square::from_ascii(&bytes[1..3]).ok()?;
-    let to = Square::from_ascii(&bytes[3..5]).ok()?;
+    let from = parse_square_ascii(&bytes[1..3])?;
+    let to = parse_square_ascii(&bytes[3..5])?;
     Some(BoardDrawing::from_squares(color, from, to))
 }
 
@@ -613,12 +621,20 @@ fn parse_csl_item(item: &str) -> Option<BoardDrawing> {
         return None;
     }
     let color = DrawingColor::from_pgn_code(char::from(bytes[0]))?;
-    let square = Square::from_ascii(&bytes[1..3]).ok()?;
+    let square = parse_square_ascii(&bytes[1..3])?;
     Some(BoardDrawing::Circle { color, square })
 }
 
-fn push_unique_drawing(annotations: &mut NodeAnnotations, drawing: BoardDrawing) {
-    if !annotations.drawings.contains(&drawing) {
+/// Insert `drawing`, replacing any existing drawing with the same geometry (last wins)
+/// so each node keeps at most one drawing per square/arrow geometry.
+fn upsert_drawing(annotations: &mut NodeAnnotations, drawing: BoardDrawing) {
+    if let Some(existing) = annotations
+        .drawings
+        .iter_mut()
+        .find(|existing| existing.same_geometry(drawing))
+    {
+        *existing = drawing;
+    } else {
         annotations.drawings.push(drawing);
     }
 }
@@ -627,8 +643,12 @@ fn push_prose_chunk(prose: &mut String, chunk: &str) {
     if chunk.is_empty() {
         return;
     }
-    let ends_with_ws = prose.chars().last().is_some_and(char::is_whitespace);
-    let to_push = if ends_with_ws {
+    let to_push = if prose.ends_with('\n') {
+        chunk
+            .strip_prefix('\n')
+            .unwrap_or(chunk)
+            .trim_start_matches([' ', '\t'])
+    } else if prose.chars().last().is_some_and(char::is_whitespace) {
         chunk.trim_start_matches([' ', '\t'])
     } else {
         chunk
@@ -850,29 +870,48 @@ fn format_node_comment(ann: &NodeAnnotations) -> Option<String> {
     }
 }
 
-/// Emit `[%csl ...]` and `[%cal ...]` commands grouped by contiguous runs of circles vs arrows,
-/// keeping compact tags while preserving exact drawing order across round trips.
+/// Emit at most one `[%csl ...]` (all circles) and one `[%cal ...]` (all arrows) in order,
+/// placing whichever drawing kind appears first ahead of the other so both Lichess (`csl` then
+/// `cal`) and Chess.com (`cal` then `csl`) ordering round-trip cleanly without duplicate tags.
 fn format_drawing_commands(drawings: &[BoardDrawing], out: &mut Vec<String>) {
-    let mut i = 0usize;
-    while i < drawings.len() {
-        match drawings[i] {
-            BoardDrawing::Circle { .. } => {
-                let mut items = Vec::new();
-                while let Some(&BoardDrawing::Circle { color, square }) = drawings.get(i) {
-                    items.push(format!("{}{}", color.pgn_code(), square));
-                    i += 1;
-                }
-                out.push(format!("[%csl {}]", items.join(",")));
+    let mut circles = Vec::new();
+    let mut arrows = Vec::new();
+    let mut first_is_arrow = None;
+
+    for &drawing in drawings {
+        match drawing {
+            BoardDrawing::Circle { color, square } => {
+                first_is_arrow.get_or_insert(false);
+                circles.push(format!("{}{}", color.pgn_code(), square));
             }
-            BoardDrawing::Arrow { .. } => {
-                let mut items = Vec::new();
-                while let Some(&BoardDrawing::Arrow { color, from, to }) = drawings.get(i) {
-                    items.push(format!("{}{}{}", color.pgn_code(), from, to));
-                    i += 1;
-                }
-                out.push(format!("[%cal {}]", items.join(",")));
+            BoardDrawing::Arrow { color, from, to } if from == to => {
+                first_is_arrow.get_or_insert(false);
+                circles.push(format!("{}{}", color.pgn_code(), from));
+            }
+            BoardDrawing::Arrow { color, from, to } => {
+                first_is_arrow.get_or_insert(true);
+                arrows.push(format!("{}{}{}", color.pgn_code(), from, to));
             }
         }
+    }
+
+    let emit_csl = |out: &mut Vec<String>| {
+        if !circles.is_empty() {
+            out.push(format!("[%csl {}]", circles.join(",")));
+        }
+    };
+    let emit_cal = |out: &mut Vec<String>| {
+        if !arrows.is_empty() {
+            out.push(format!("[%cal {}]", arrows.join(",")));
+        }
+    };
+
+    if first_is_arrow == Some(true) {
+        emit_cal(out);
+        emit_csl(out);
+    } else {
+        emit_csl(out);
+        emit_cal(out);
     }
 }
 
@@ -1361,5 +1400,325 @@ mod tests {
                 .uci_position_command(*tree960.main_line().last().expect("last"))
                 .expect("uci")
         );
+    }
+
+    #[test]
+    fn drawings_consolidate_interleaved_shapes_and_round_trip_all_colours() {
+        let mut tree = GameTree::new();
+        let root = tree.root();
+        let e4 = tree.add_san_move(root, "e4").expect("1. e4");
+        let e5 = tree.add_san_move(e4, "e5").expect("1... e5");
+        let c5 = tree.add_san_move(e4, "c5").expect("1... c5");
+
+        // Root node: interleaved circles and arrows across all 4 colours, starting with a circle.
+        {
+            let root_ann = tree.annotations_mut(root).expect("root ann");
+            root_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Green,
+                square: Square::E4,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Red,
+                from: Square::E2,
+                to: Square::E4,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Yellow,
+                square: Square::D5,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Blue,
+                from: Square::G1,
+                to: Square::F3,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Red,
+                square: Square::C5,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Yellow,
+                from: Square::F1,
+                to: Square::C4,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Blue,
+                square: Square::F7,
+            });
+            root_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Green,
+                from: Square::D2,
+                to: Square::D4,
+            });
+            root_ann.set_comment("Opening board overview.");
+        }
+
+        // Main-line move: interleaved starting with an arrow, plus eval/clock/extra tags and prose.
+        {
+            let e4_ann = tree.annotations_mut(e4).expect("e4 ann");
+            e4_ann.set_eval(Some("0.22".to_string()));
+            e4_ann.set_clock(Some("0:09:58".to_string()));
+            e4_ann.push_extra_command("emt", "0:00:02");
+            e4_ann.push_extra_command("wdl", "320,560,120");
+            e4_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Green,
+                from: Square::E4,
+                to: Square::D5,
+            });
+            e4_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Red,
+                square: Square::F7,
+            });
+            e4_ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Blue,
+                from: Square::F1,
+                to: Square::B5,
+            });
+            e4_ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Yellow,
+                square: Square::E4,
+            });
+            e4_ann.set_comment("Controls d5 and opens the diagonal.");
+        }
+
+        // Variation move: degenerate Arrow with `from == to` normalizes to `[%csl ...]`.
+        {
+            let c5_ann = tree.annotations_mut(c5).expect("c5 ann");
+            c5_ann.drawings.push(BoardDrawing::Arrow {
+                color: DrawingColor::Blue,
+                from: Square::D4,
+                to: Square::D4,
+            });
+            c5_ann.set_pre_comment("Sicilian alternative");
+            c5_ann.set_comment("Fights for d4.");
+        }
+
+        // 1... e5 has prose only (no drawings); verify no empty `[%csl]`/`[%cal]` is emitted.
+        tree.annotations_mut(e5)
+            .expect("e5 ann")
+            .set_comment("Classical reply.");
+
+        let pgn = tree.to_pgn();
+        // Root emits exactly one [%csl] then one [%cal] (circle-first).
+        assert!(pgn.contains(
+            "{ [%csl Ge4,Yd5,Rc5,Bf7] [%cal Re2e4,Bg1f3,Yf1c4,Gd2d4] Opening board overview. }"
+        ));
+        // 1. e4 emits exactly one [%cal] then one [%csl] (arrow-first), preserving all other tags.
+        assert!(pgn.contains(
+            "{ [%eval 0.22] [%clk 0:09:58] [%cal Ge4d5,Bf1b5] [%csl Rf7,Ye4] [%emt 0:00:02] [%wdl 320,560,120] Controls d5 and opens the diagonal. }"
+        ));
+        // Variation normalizes degenerate arrow to [%csl Bd4].
+        assert!(pgn.contains("{ [%csl Bd4] Fights for d4. }"));
+        assert!(pgn.contains("1... e5 { Classical reply. }"));
+
+        // Re-parse and verify idempotent serialization.
+        let reparsed = parse_pgn(&pgn).expect("reparse drawings PGN");
+        assert_eq!(reparsed.to_pgn(), pgn);
+
+        let rep_root = reparsed.annotations(reparsed.root()).expect("root ann");
+        assert_eq!(rep_root.comment, "Opening board overview.");
+        assert_eq!(rep_root.drawings.len(), 8);
+
+        let rep_e4 = reparsed.main_line()[1];
+        let rep_e4_ann = reparsed.annotations(rep_e4).expect("e4 ann");
+        assert_eq!(rep_e4_ann.eval.as_deref(), Some("0.22"));
+        assert_eq!(rep_e4_ann.clock.as_deref(), Some("0:09:58"));
+        assert_eq!(
+            rep_e4_ann.extra_commands,
+            vec![
+                CommentCommand::new("emt", "0:00:02"),
+                CommentCommand::new("wdl", "320,560,120"),
+            ]
+        );
+        assert_eq!(rep_e4_ann.comment, "Controls d5 and opens the diagonal.");
+        assert_eq!(
+            rep_e4_ann.drawings,
+            vec![
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Green,
+                    from: Square::E4,
+                    to: Square::D5,
+                },
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Blue,
+                    from: Square::F1,
+                    to: Square::B5,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Red,
+                    square: Square::F7,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Yellow,
+                    square: Square::E4,
+                },
+            ]
+        );
+
+        let rep_c5 = reparsed.node(rep_e4).expect("e4").children()[1];
+        let rep_c5_ann = reparsed.annotations(rep_c5).expect("c5 ann");
+        assert_eq!(rep_c5_ann.pre_comment, "Sicilian alternative");
+        assert_eq!(rep_c5_ann.comment, "Fights for d4.");
+        assert_eq!(
+            rep_c5_ann.drawings,
+            vec![BoardDrawing::Circle {
+                color: DrawingColor::Blue,
+                square: Square::D4,
+            }]
+        );
+    }
+
+    #[test]
+    fn drawings_deduplicate_override_colour_and_handle_casing_wrapping_and_malformed_items() {
+        // Covers:
+        // - Multiple consecutive comments on one move (`{ ... } { ... }`)
+        // - Lowercase colours & uppercase square files (`ge2e4`, `RE2E4`, `bD5`)
+        // - Same-geometry override across tags (`Ge2e4` -> `Re2e4`) and `[%cal Ge4e4]` + `[%csl Ye4]`
+        // - Spaces around commas, duplicate/trailing commas, empty `[%cal]`/`[%csl]`, line-wrapped tags
+        // - Adjacent tags without spaces (`[%csl Gd4][%cal Bf1c4]`)
+        // - Unknown/malformed drawing tokens preserved in `extra_commands`
+        // - Prose before, between, after, multiline with tag on its own line, `{`, `[Note]`, `[%]`
+        let pgn = "\
+1. e4 \
+{ First sentence. [%eval 0.15] [%cal ge2e4, , Ge2e4, RE2E4, Oe7e5, Gi2e4, Ge2e9] [%cal ] [%csl ] } \
+{ [%cal\nGe4e4,\nBf1c4] [%csl Ye4 , bD5 , Cz9, bad] [%csl Gd4][%cal Yg1f3] \
+Line 1\n[%emt 0:00:03]\nLine 2 [Note] [%] {brace } *";
+
+        let tree = parse_pgn(pgn).expect("valid PGN with complex drawing comments");
+        let e4 = tree.main_line()[1];
+        let ann = tree.annotations(e4).expect("e4 ann");
+
+        assert_eq!(ann.eval.as_deref(), Some("0.15"));
+        assert_eq!(
+            ann.drawings,
+            vec![
+                // `ge2e4` -> `Ge2e4` -> overridden in place by `RE2E4`
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Red,
+                    from: Square::E2,
+                    to: Square::E4,
+                },
+                // `Ge4e4` parsed as circle on e4 -> overridden in place by `Ye4`
+                BoardDrawing::Circle {
+                    color: DrawingColor::Yellow,
+                    square: Square::E4,
+                },
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Blue,
+                    from: Square::F1,
+                    to: Square::C4,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Blue,
+                    square: Square::D5,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Green,
+                    square: Square::D4,
+                },
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Yellow,
+                    from: Square::G1,
+                    to: Square::F3,
+                },
+            ]
+        );
+        assert_eq!(
+            ann.extra_commands,
+            vec![
+                CommentCommand::new("cal", "Oe7e5,Gi2e4,Ge2e9"),
+                CommentCommand::new("csl", "Cz9,bad"),
+                CommentCommand::new("emt", "0:00:03"),
+            ]
+        );
+        assert_eq!(
+            ann.comment,
+            "First sentence. Line 1\nLine 2 [Note] [%] {brace"
+        );
+
+        // Verify round-trip preserves every drawing, extra command, and prose line.
+        let serialized = tree.to_pgn();
+        assert!(serialized.contains("[%cal Re2e4,Bf1c4,Yg1f3]"));
+        assert!(serialized.contains("[%csl Ye4,Bd5,Gd4]"));
+        assert!(serialized.contains("[%emt 0:00:03]"));
+        let reparsed = parse_pgn(&serialized).expect("reparse complex drawings PGN");
+        let rep_ann = reparsed.annotations(reparsed.main_line()[1]).expect("ann");
+        assert_eq!(rep_ann.eval, ann.eval);
+        assert_eq!(rep_ann.comment, ann.comment);
+        assert_eq!(rep_ann.extra_commands, ann.extra_commands);
+        assert_eq!(rep_ann.drawings.len(), ann.drawings.len());
+        assert_eq!(reparsed.to_pgn(), serialized);
+    }
+
+    #[test]
+    fn root_only_and_custom_fen_drawings_round_trip_cleanly() {
+        // Headerless, moveless diagram with drawings only on root node.
+        let mut diagram = GameTree::new();
+        {
+            let ann = diagram.annotations_mut(diagram.root()).expect("root ann");
+            ann.toggle_drawing(BoardDrawing::Circle {
+                color: DrawingColor::Green,
+                square: Square::E4,
+            });
+            ann.toggle_drawing(BoardDrawing::Arrow {
+                color: DrawingColor::Red,
+                from: Square::E2,
+                to: Square::E4,
+            });
+        }
+        let pgn = diagram.to_pgn();
+        assert_eq!(pgn, "{ [%csl Ge4] [%cal Re2e4] } *");
+        let reparsed = parse_pgn(&pgn).expect("reparse root-only diagram");
+        assert_eq!(
+            reparsed.annotations(reparsed.root()).expect("root"),
+            diagram.annotations(diagram.root()).expect("root")
+        );
+
+        // Custom Black-to-move FEN with root drawings, move drawings, and trailing post-variation drawings.
+        let fen_pgn = "\
+[SetUp \"1\"]
+[FEN \"8/8/4k3/8/4P3/4K3/8/8 b - - 0 40\"]
+[Result \"*\"]
+
+{ [%csl Ge5,Yd4] [%cal Be6e5] Key opposition squares. }
+40... Ke5 { [%eval 4.80] [%cal Ge6e5] } (40... Kd6 { [%csl Rd6] Loses immediately. }) { [%csl Ge4] Holds briefly. } *";
+        let fen_tree = parse_pgn(fen_pgn).expect("custom FEN drawings PGN");
+        let root_ann = fen_tree.annotations(fen_tree.root()).expect("root ann");
+        assert_eq!(root_ann.comment, "Key opposition squares.");
+        assert_eq!(root_ann.drawings.len(), 3);
+
+        let ke5 = fen_tree.main_line()[1];
+        let ke5_ann = fen_tree.annotations(ke5).expect("Ke5 ann");
+        assert_eq!(ke5_ann.eval.as_deref(), Some("4.80"));
+        assert_eq!(ke5_ann.comment, "Holds briefly.");
+        assert_eq!(
+            ke5_ann.drawings,
+            vec![
+                BoardDrawing::Arrow {
+                    color: DrawingColor::Green,
+                    from: Square::E6,
+                    to: Square::E5,
+                },
+                BoardDrawing::Circle {
+                    color: DrawingColor::Green,
+                    square: Square::E4,
+                },
+            ]
+        );
+
+        let kd6 = fen_tree.node(fen_tree.root()).expect("root").children()[1];
+        let kd6_ann = fen_tree.annotations(kd6).expect("Kd6 ann");
+        assert_eq!(kd6_ann.comment, "Loses immediately.");
+        assert_eq!(
+            kd6_ann.drawings,
+            vec![BoardDrawing::Circle {
+                color: DrawingColor::Red,
+                square: Square::D6,
+            }]
+        );
+
+        let serialized = fen_tree.to_pgn();
+        let fen_round_trip = parse_pgn(&serialized).expect("reparse custom FEN tree");
+        assert_eq!(fen_round_trip, fen_tree);
+        assert_eq!(fen_round_trip.to_pgn(), serialized);
     }
 }
