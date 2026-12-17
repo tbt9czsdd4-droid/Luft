@@ -1,23 +1,23 @@
-# Handoff: 2026-12-17, after M8.3 (M8 complete — awaiting milestone review)
+# Handoff: 2026-12-17, after M8 sign-off (ready for M9.1)
 
 ## State
-- Milestone: **M8 Link import** (3/3 complete: **M8.1**, **M8.2**, **M8.3** all done).
-- **Milestone gate:** Stop and wait for the user's M8 review & manual/visual check before starting **M9.1**.
+- Milestone: **M8 Link import** (3/3 complete and signed off by user).
+- Next milestone: **M9 Polish and release**, starting at **M9.1**.
 - Build and tests: green (`./scripts/check.sh`, 247 offline tests passing, 4 `#[ignore]` live tests; `dev-mcp` feature also compiles cleanly).
 
 ## User Blockers
-- None (pending M8 milestone gate review before M9.1).
+Before writing code for **M9.1**, confirm these shortcut & persistence choices with the user:
+1. **Default shortcuts review (`crates/app/src/keymap.rs`):** Confirm or refine `Home`/`End` (first/last move), `Up`/`Down` (prev/next variation), `Backspace` (variation branch point), `Ctrl+R` (return to main line), and whether `Import from Link...` or other actions (e.g. Clear NAG / `Alt+0`, focus comment editor, remove auto-annotations) should have default bindings.
+2. **TOML `[shortcuts]` persistence format:** Proposed `[shortcuts]` table in `config.toml` storing only overrides from defaults, keyed by stable `snake_case` action names (e.g. `first_move = "Home"`, `copy_pgn = "Primary+Shift+C"`, `""` = explicitly unbound; accepting `Primary`/`Ctrl`/`Cmd` on parse and writing `Primary`).
+3. **Conflict handling in Preferences -> Shortcuts:** Reassign and clear the conflicting action with an inline notice vs block until unbound.
 
-## Done in M8.3
-- **Smart Paste (`Ctrl+V`):** Updated `crates/app/src/paste.rs` to parse detected URLs through `parse_chess_url` into `ParsedPaste::Link(ChessLink)` (replacing the M2.5 `PasteUrlKind` stub) and return `PasteError::InvalidLink` suggesting PGN paste for unsupported hosts or non-game URLs.
-- **Action bus & `AppState`:** Added `OpenLinkImport`, `CloseLinkImport`, `ImportLink`, `CancelLinkImport`, `LinkImported`, and `LinkImportFailed` in `crates/app/src/action.rs` and `crates/app/src/state.rs`, plus `MenuCommand::ImportLink` (`File -> Import from Link...`) in `crates/app/src/menu.rs`.
-  - Single-game imports load directly; multi-chapter Lichess studies without a chapter ID open the game picker; linked Lichess study chapters select `initial_game_index` directly while keeping all chapters loaded in `PgnStore`.
-- **UI & worker integration:** Added the `Import from Link...` modal dialog (auto-focused URL field, Paste button, live target hint, inline error banner, `Enter` submit / `Esc` close, modal-safe `Ctrl+C`/`Ctrl+V` shortcuts) and non-blocking side-panel progress/cancel bar in `crates/app/ui/main.slint`.
-  - Wired `LinkImportSink` / `LinkImportWorker` into `UiController` in `crates/app/src/main.rs`, polling `poll_link_import` on the 60 ms timer, ignoring stale/cancelled request IDs, and cancelling in-flight imports on `Cancel` or game replacement.
-- **Tests:** Updated unit tests in `paste.rs`, `menu.rs`, `state.rs`, and added `headless_link_import_via_smart_paste_and_file_menu_dialog` in `main.rs`.
+## Done in M8 (signed off)
+- **M8.1** (`crates/app/src/link_import.rs`): Lichess game/study/chapter and Chess.com live/daily/analysis URL parser and classifier.
+- **M8.2** (`crates/app/src/link_fetch.rs`): Blocking `ureq` (`rustls` + `gzip`) HTTP worker with custom `User-Agent`, Lichess PGN export, and Chess.com callback -> PubAPI monthly archive matching.
+- **M8.3** (`paste.rs`, `state.rs`, `menu.rs`, `main.rs`, `main.slint`): Smart Paste (`Ctrl+V`) and `File -> Import from Link...` dialog with non-blocking side-panel progress/cancel bar, direct linked-chapter selection, and clear failure hints.
 
 ## Next
-- After user approves the **M8** milestone gate, start **M9.1** in `ROADMAP.md` (review default keyboard shortcuts with the user first, then implement remappable keymap persistence, Preferences -> Shortcuts key editing, and `?` cheat-sheet overlay).
+- Confirm the **M9.1** shortcut/TOML decisions above with the user, then implement **M9.1** in `ROADMAP.md` (refined defaults, remappable keymap persistence in TOML, interactive key editing in Preferences -> Shortcuts, and `?` shortcut cheat-sheet overlay).
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
