@@ -12,26 +12,31 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
-    AssetSource, BoardCoordinates, BoardPointerController, BoardPreview, BoardTheme, ConfigStore,
-    DEFAULT_PIECE_SET, DrainReport, Effect, EngineKindOverride, EngineProbeEvent, EngineProbeKey,
-    EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent,
-    FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover, MenuCommand, Modifiers,
-    MoveContextCommand, MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget, PieceSet,
-    PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer,
+    AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates, BoardPointerController,
+    BoardPreview, BoardTheme, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, Effect,
+    EngineKindOverride, EngineProbeEvent, EngineProbeKey, EngineProbeWorker, EngineProfile,
+    EngineSession, EvalBarPlacement, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker,
+    GameAnalysisForm, Key, KeyChord, Keymap, LineHover, MAX_EVENTS_PER_DRAIN, MOVETIME_PRESETS,
+    MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS,
+    PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
+    UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
     effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
-    format_cli_args, format_engine_node_limit, format_loss, format_node_limit_input,
-    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
-    infer_engine_name_from_path, nibbler_default_for_option, normalize_uci_option_override,
-    option_invalidates_analysis_cache, outside_coordinate_labels, parse_cli_args,
-    parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
-    parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
-    project_analysis_rows, project_menu_state, project_move_context_menu, project_move_list,
-    project_promotion_choices, project_shortcuts_overview, project_squares,
+    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
+    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
+    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
+    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
+    outside_coordinate_labels, parse_cli_args, parse_engine_node_limit, parse_loss_input,
+    parse_node_limit, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
+    piece_set_display_name, project_analysis_rows, project_menu_state, project_move_context_menu,
+    project_move_list, project_promotion_choices, project_shortcuts_overview, project_squares,
     project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, step_hash_mb_bounded,
+    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
-use luft_core::{EngineKind, Nag, NodeId, Square};
-use luft_engine::{EngineIdentity, SearchLimit, SearchRequest, UciOptionKind};
+use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
+use luft_engine::{
+    BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
+    EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
+};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
@@ -41,10 +46,10 @@ mod ui {
 }
 
 use ui::{
-    AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, BoardThemeOption, BoardThemeRow,
-    EngineMenuItem, EngineProfileItem, EvalBar, GamePickerItem, MainWindow, MenuChoice,
-    MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
-    PromotionChoice, PvMove, ShortcutItem, UciOptionRow,
+    AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardSquare, BoardThemeOption,
+    BoardThemeRow, EngineMenuItem, EngineProfileItem, EvalBar, GamePickerItem, MainWindow,
+    MenuChoice, MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow,
+    PreviewSquare, PromotionChoice, PvMove, ShortcutItem, UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -461,6 +466,38 @@ enum EngineProbeState {
 /// Launches an engine profile (real process, or a scripted session in tests).
 type EngineFactory = Box<dyn Fn(&EngineProfile) -> Result<EngineSession>>;
 
+/// Where an active whole-game batch analysis is executing.
+enum BatchBackend {
+    /// Driven on `UiController::engine` (warm session, avoids reloading weights/binary).
+    WarmSession,
+    /// Driven on a dedicated background worker thread for a non-active engine profile.
+    Dedicated {
+        runner: BatchRunner,
+        events: std::sync::mpsc::Receiver<BatchEvent>,
+    },
+}
+
+/// Live state for an in-flight whole-game batch analysis.
+struct ActiveBatch {
+    engine_name: String,
+    backend: BatchBackend,
+    annotate_options: AutoAnnotateOptions,
+    tracker: Option<BatchAnnotationTracker>,
+    progress: BatchProgress,
+    summary: AutoAnnotateSummary,
+    follow_board: bool,
+    cancelling: bool,
+}
+
+fn shutdown_batch_runner_in_background(runner: BatchRunner) {
+    let spawned = std::thread::Builder::new()
+        .name("luft-batch-shutdown".into())
+        .spawn(move || runner.shutdown());
+    if let Err(err) = spawned {
+        eprintln!("luft: could not shut batch runner down in background: {err}");
+    }
+}
+
 /// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
 /// clipboard handle, file I/O worker, engine session, analysis cache, and cached move-list lookup.
 struct UiController {
@@ -479,9 +516,15 @@ struct UiController {
     clipboard: Box<dyn ClipboardSink>,
     file_io: Box<dyn FileIoSink>,
     engine_factory: EngineFactory,
-    /// Launched lazily on the first `Space`.
+    /// Launched lazily on the first `Space` (or warm batch run for the active profile).
     engine: Option<EngineSession>,
     analysis: AnalysisCache,
+    /// Engine name that populated `analysis` when no interactive `EngineSession` is active.
+    last_analysis_engine_name: Option<String>,
+    /// Persistent session form values for the Whole-Game Analysis dialog.
+    game_analysis_form: GameAnalysisForm,
+    /// Currently running whole-game batch analysis, if any.
+    active_batch: Option<ActiveBatch>,
     /// Move (UCI) of each engine arrowhead square as last drawn, for one-click play.
     head_moves: Vec<(Square, String)>,
     /// Analysis panel rows as last shown (hover and clicks refer to them by position).
@@ -545,6 +588,9 @@ impl UiController {
             engine_factory: Box::new(EngineSession::spawn),
             engine: None,
             analysis: AnalysisCache::new(),
+            last_analysis_engine_name: None,
+            game_analysis_form: GameAnalysisForm::default(),
+            active_batch: None,
             head_moves: Vec::new(),
             analysis_rows: Vec::new(),
             analysis_rows_model: Rc::new(VecModel::default()),
@@ -594,6 +640,8 @@ impl UiController {
         self.sync_move_list(window);
         self.sync_menu(window);
         self.sync_game_picker(window);
+        self.sync_game_analysis_dialog(window, false);
+        self.sync_batch_progress(window);
         self.sync_window_title(window);
         self.sync_engine_menu(window);
         self.sync_analysis_view(window);
@@ -649,6 +697,7 @@ impl UiController {
         window.set_menu_has_multiple_games(menu.has_multiple_games);
         window.set_menu_board_flipped(menu.board_flipped);
         window.set_menu_has_drawings(menu.has_drawings);
+        window.set_menu_has_auto_annotations(menu.has_auto_annotations);
         window.set_menu_can_go_back(menu.can_go_back);
         window.set_menu_can_go_forward(menu.can_go_forward);
         window.set_menu_can_prev_variation(menu.can_prev_variation);
@@ -698,7 +747,29 @@ impl UiController {
 
     /// Analysis panel: name, state, progress, and the ranked lines of the current node.
     fn sync_analysis_view(&mut self, window: &MainWindow) {
-        let Some(session) = &self.engine else {
+        let current = self.state.current_node_id();
+        let header_status = if let Some(session) = &self.engine {
+            Some(format!(
+                "{} · {}",
+                session.display_name(),
+                session.state_label()
+            ))
+        } else if let Some(batch) = &self.active_batch {
+            let state = if batch.cancelling {
+                "cancelling"
+            } else {
+                "analysing game"
+            };
+            Some(format!("{} · {state}", batch.engine_name))
+        } else if let Some(name) = self.last_analysis_engine_name.as_deref()
+            && self.analysis.get(current).is_some()
+        {
+            Some(format!("{name} · cached"))
+        } else {
+            None
+        };
+
+        let Some(mut status) = header_status else {
             window.set_engine_visible(false);
             self.analysis_rows.clear();
             update_model_in_place(&self.analysis_rows_model, []);
@@ -706,8 +777,6 @@ impl UiController {
             return;
         };
         window.set_engine_visible(true);
-        let mut status = format!("{} · {}", session.display_name(), session.state_label());
-        let current = self.state.current_node_id();
         self.analysis_rows.clear();
         if let Some(analysis) = self.analysis.get(current) {
             let progress = format_progress(analysis);
@@ -888,6 +957,21 @@ impl UiController {
 
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
     fn sync_engine(&mut self, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            if self.state.analysis_enabled() {
+                self.state.apply(Action::SetAnalysis(false));
+                self.sync_menu(window);
+                Self::set_status_banner(
+                    window,
+                    "Whole-game analysis is running — cancel it first to start interactive analysis.",
+                    false,
+                );
+            }
+            self.sync_analysis_view(window);
+            self.sync_engine_arrows(window);
+            self.sync_eval_bar(window);
+            return;
+        }
         if self.state.analysis_enabled() && self.engine.is_none() {
             self.start_engine(window);
         }
@@ -957,50 +1041,92 @@ impl UiController {
             if let Some(session) = self.engine.take() {
                 session.shutdown_in_background();
             }
+            self.last_analysis_engine_name = None;
             self.state.apply(Action::SetAnalysis(false));
             self.sync_menu(window);
         }
     }
 
     fn poll_engine(&mut self, window: &MainWindow) {
-        let Some(session) = &mut self.engine else {
-            return;
-        };
-        let had_identity = session.identity().is_some();
-        let report = session.drain(&mut self.analysis);
-        let newly_ready = if !had_identity {
-            session
-                .identity()
-                .cloned()
-                .map(|id| (session.profile_id().to_owned(), id))
-        } else {
-            None
-        };
-        self.handle_engine_report(&report, window);
-        if let Some((profile_id, identity)) = newly_ready {
-            if let Some(profile) = self.config.config().engine_by_id(&profile_id) {
-                let key = EngineProbeKey::from_profile(profile);
-                self.probe_cache
-                    .insert(key, EngineProbeState::Ready(identity));
-            }
-            if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+        let mut batch_events = Vec::new();
+
+        if let Some(session) = &mut self.engine {
+            let had_identity = session.identity().is_some();
+            let mut report = session.drain(&mut self.analysis);
+            batch_events.append(&mut report.batch_events);
+            let newly_ready = if !had_identity {
+                session
+                    .identity()
+                    .cloned()
+                    .map(|id| (session.profile_id().to_owned(), id))
+            } else {
+                None
+            };
+            self.handle_engine_report(&report, window);
+            if let Some((profile_id, identity)) = newly_ready {
+                if let Some(profile) = self.config.config().engine_by_id(&profile_id) {
+                    let key = EngineProbeKey::from_profile(profile);
+                    self.probe_cache
+                        .insert(key, EngineProbeState::Ready(identity.clone()));
+                }
+                if let Some(batch) = &mut self.active_batch
+                    && matches!(batch.backend, BatchBackend::WarmSession)
+                    && let Some(name) = identity.name.as_deref().filter(|s| !s.is_empty())
+                {
+                    batch.engine_name = name.to_owned();
+                    self.last_analysis_engine_name = Some(name.to_owned());
+                    self.sync_batch_progress(window);
+                }
+                if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+                    self.sync_engine_preferences(&pref, false);
+                }
+                if self.state.game_analysis_open() {
+                    self.sync_game_analysis_dialog(window, false);
+                }
+            } else if (report.status_changed || self.engine.is_none())
+                && let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade)
+            {
                 self.sync_engine_preferences(&pref, false);
             }
-        } else if (report.status_changed || self.engine.is_none())
-            && let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade)
+            if report.analysis_changed || report.status_changed || self.engine.is_none() {
+                self.sync_analysis_view(window);
+            }
+            if report.analysis_changed || self.engine.is_none() {
+                self.sync_engine_arrows(window);
+                self.sync_eval_bar(window);
+            }
+        }
+
+        if let Some(batch) = &mut self.active_batch
+            && let BatchBackend::Dedicated { events, .. } = &mut batch.backend
         {
-            self.sync_engine_preferences(&pref, false);
+            for _ in 0..MAX_EVENTS_PER_DRAIN {
+                match events.try_recv() {
+                    Ok(ev) => batch_events.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let already_finished = batch_events
+                            .iter()
+                            .any(|e| matches!(e, BatchEvent::Finished(_)));
+                        if !already_finished {
+                            batch_events.push(BatchEvent::Finished(BatchOutcome::Failed {
+                                error: "Batch analysis worker stopped unexpectedly".to_owned(),
+                                completed: batch.progress.completed,
+                                total: batch.progress.total,
+                            }));
+                        }
+                        break;
+                    }
+                }
+            }
         }
-        if report.analysis_changed || report.status_changed || self.engine.is_none() {
-            self.sync_analysis_view(window);
-        }
-        if report.analysis_changed || self.engine.is_none() {
-            self.sync_engine_arrows(window);
-            self.sync_eval_bar(window);
+
+        if !batch_events.is_empty() {
+            self.process_batch_events(batch_events, window);
         }
     }
 
-    fn poll_engine_probes(&mut self) {
+    fn poll_engine_probes(&mut self, window: &MainWindow) {
         let events = self.engine_probes.drain_events();
         if events.is_empty() {
             return;
@@ -1014,6 +1140,510 @@ impl UiController {
         }
         if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
             self.sync_engine_preferences(&pref, false);
+        }
+        if self.state.game_analysis_open() {
+            self.sync_game_analysis_dialog(window, false);
+        }
+    }
+
+    fn known_kind_for_profile(&self, profile: &EngineProfile) -> Option<EngineKind> {
+        let discovered = self.discovered_identity_for_profile(profile);
+        inferred_engine_kind(profile, discovered.as_ref())
+    }
+
+    fn sync_game_analysis_dialog(&mut self, window: &MainWindow, trigger_probe: bool) {
+        let open = self.state.game_analysis_open();
+        window.set_game_analysis_open(open);
+        if !open {
+            return;
+        }
+
+        self.game_analysis_form
+            .ensure_engine_selected(self.config.config());
+        let selected_profile = self
+            .config
+            .config()
+            .engine_by_id(&self.game_analysis_form.engine_id)
+            .cloned();
+
+        if trigger_probe
+            && let Some(profile) = &selected_profile
+            && !profile.path.as_os_str().is_empty()
+            && self.discovered_identity_for_profile(profile).is_none()
+        {
+            let key = EngineProbeKey::from_profile(profile);
+            if !self.probe_cache.contains_key(&key) {
+                self.probe_cache
+                    .insert(key.clone(), EngineProbeState::Probing);
+                self.engine_probes.start_probe(key);
+            }
+        }
+
+        let known_kind = selected_profile
+            .as_ref()
+            .and_then(|p| self.known_kind_for_profile(p));
+        self.game_analysis_form.clamp_limit_for_kind(known_kind);
+
+        let engines: Vec<BatchEngineChoice> = self
+            .config
+            .config()
+            .engines
+            .iter()
+            .map(|profile| {
+                let missing_path = profile.path.as_os_str().is_empty();
+                let badge = if profile.kind == EngineKindOverride::Auto {
+                    match self.known_kind_for_profile(profile) {
+                        Some(EngineKind::AlphaBeta) => "Auto · Alpha-Beta".to_owned(),
+                        Some(EngineKind::Mcts) => "Auto · MCTS".to_owned(),
+                        None => profile.kind.title().to_owned(),
+                    }
+                } else {
+                    profile.kind.title().to_owned()
+                };
+                BatchEngineChoice {
+                    id: SharedString::from(profile.id.as_str()),
+                    title: SharedString::from(profile.display_name()),
+                    badge: SharedString::from(badge),
+                    selected: profile.id == self.game_analysis_form.engine_id,
+                    missing_path,
+                }
+            })
+            .collect();
+        window.set_game_analysis_engines(ModelRc::new(VecModel::from(engines)));
+
+        let preview = self.game_analysis_form.preview(
+            self.state.tree(),
+            selected_profile.as_ref(),
+            known_kind,
+            self.active_batch.is_some(),
+        );
+
+        let (limit_label, limit_placeholder, presets): (&str, &str, Vec<SharedString>) =
+            match self.game_analysis_form.limit_kind {
+                BatchLimitKind::MoveTime => (
+                    "Seconds per move",
+                    "e.g. 1, 0.5, 500ms",
+                    MOVETIME_PRESETS
+                        .iter()
+                        .map(|(lbl, _)| SharedString::from(*lbl))
+                        .collect(),
+                ),
+                BatchLimitKind::Depth => (
+                    "Search depth (plies)",
+                    "e.g. 16",
+                    DEPTH_PRESETS
+                        .iter()
+                        .map(|(lbl, _)| SharedString::from(*lbl))
+                        .collect(),
+                ),
+                BatchLimitKind::Nodes => (
+                    "Nodes per position",
+                    "e.g. 10k, 100k, 1M",
+                    NODES_PRESETS
+                        .iter()
+                        .map(|(lbl, _)| SharedString::from(*lbl))
+                        .collect(),
+                ),
+            };
+
+        window.set_game_analysis_subtitle(SharedString::from(preview.subtitle));
+        window.set_game_analysis_limit_kind(self.game_analysis_form.limit_kind.index());
+        window.set_game_analysis_hide_depth(preview.hide_depth);
+        window.set_game_analysis_limit_label(SharedString::from(limit_label));
+        window.set_game_analysis_limit_placeholder(SharedString::from(limit_placeholder));
+        let limit_text = self.game_analysis_form.active_limit_text();
+        if window.get_game_analysis_limit_text().as_str() != limit_text {
+            window.set_game_analysis_limit_text(SharedString::from(limit_text));
+        }
+        window.set_game_analysis_limit_presets(ModelRc::new(VecModel::from(presets)));
+        window.set_game_analysis_limit_preset_index(self.game_analysis_form.active_preset_index());
+        window.set_game_analysis_sides_index(sides_to_index(self.game_analysis_form.sides));
+        window.set_game_analysis_full_game(self.game_analysis_form.full_game);
+        if window.get_game_analysis_start_move().as_str()
+            != self.game_analysis_form.start_move_text.as_str()
+        {
+            window.set_game_analysis_start_move(SharedString::from(
+                self.game_analysis_form.start_move_text.as_str(),
+            ));
+        }
+        if window.get_game_analysis_end_move().as_str()
+            != self.game_analysis_form.end_move_text.as_str()
+        {
+            window.set_game_analysis_end_move(SharedString::from(
+                self.game_analysis_form.end_move_text.as_str(),
+            ));
+        }
+        window.set_game_analysis_start_placeholder(SharedString::from(
+            preview.first_move.to_string(),
+        ));
+        window.set_game_analysis_end_placeholder(SharedString::from(preview.last_move.to_string()));
+        window.set_game_analysis_direction_index(direction_to_index(
+            self.game_analysis_form.direction,
+        ));
+        window.set_game_analysis_auto_dir_label(SharedString::from(preview.auto_direction_label));
+        window.set_game_analysis_follow_board(self.game_analysis_form.follow_board);
+        window.set_game_analysis_emit_eval(self.game_analysis_form.emit_eval);
+        window.set_game_analysis_emit_nags(self.game_analysis_form.emit_nags);
+        window.set_game_analysis_emit_notes(self.game_analysis_form.emit_notes);
+        window.set_game_analysis_emit_variations(self.game_analysis_form.emit_variations);
+        window.set_game_analysis_summary(SharedString::from(preview.summary_text));
+        window.set_game_analysis_error(SharedString::from(preview.error_text));
+        window.set_game_analysis_can_start(preview.can_start);
+    }
+
+    fn sync_batch_progress(&self, window: &MainWindow) {
+        let Some(batch) = &self.active_batch else {
+            window.set_batch_running(false);
+            window.set_batch_cancelling(false);
+            window.set_batch_title(SharedString::new());
+            window.set_batch_progress(0.0);
+            window.set_batch_detail(SharedString::new());
+            window.set_batch_tally(SharedString::new());
+            return;
+        };
+        window.set_batch_running(true);
+        window.set_batch_cancelling(batch.cancelling);
+        let title = if batch.cancelling {
+            format!("Cancelling · {}", batch.engine_name)
+        } else {
+            format!("Analysing game · {}", batch.engine_name)
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let progress = if batch.tracker.is_none() {
+            0.0_f32
+        } else {
+            batch.progress.fraction() as f32
+        };
+        let detail = if batch.tracker.is_none() {
+            "Starting engine…".to_owned()
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let pct = (batch.progress.fraction() * 100.0).round() as u32;
+            format!(
+                "{} / {} positions ({pct}%)",
+                batch.progress.completed, batch.progress.total
+            )
+        };
+        window.set_batch_title(SharedString::from(title));
+        window.set_batch_progress(progress);
+        window.set_batch_detail(SharedString::from(detail));
+        window.set_batch_tally(SharedString::from(format_error_tally(&batch.summary)));
+        window.set_batch_follow_board(batch.follow_board);
+    }
+
+    fn start_game_analysis(&mut self, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            self.sync_game_analysis_dialog(window, false);
+            return;
+        }
+        self.game_analysis_form
+            .ensure_engine_selected(self.config.config());
+        let Some(profile) = self
+            .config
+            .config()
+            .engine_by_id(&self.game_analysis_form.engine_id)
+            .cloned()
+        else {
+            self.sync_game_analysis_dialog(window, false);
+            return;
+        };
+        let known_kind = self.known_kind_for_profile(&profile);
+        let preview =
+            self.game_analysis_form
+                .preview(self.state.tree(), Some(&profile), known_kind, false);
+        if !preview.can_start {
+            self.sync_game_analysis_dialog(window, false);
+            return;
+        }
+        let (batch_options, annotate_options) =
+            match self.game_analysis_form.build_options(known_kind) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    self.sync_game_analysis_dialog(window, false);
+                    return;
+                }
+            };
+
+        // Close dialog and pause any active interactive analysis.
+        self.state.apply(Action::CloseGameAnalysis);
+        self.sync_game_analysis_dialog(window, false);
+        if self.state.analysis_enabled() {
+            self.state.apply(Action::SetAnalysis(false));
+        }
+
+        let use_warm_session = self
+            .engine
+            .as_ref()
+            .is_some_and(|s| s.profile_id() == profile.id && s.failure().is_none())
+            || (self.engine.is_none()
+                && self
+                    .config
+                    .config()
+                    .active_engine_profile()
+                    .is_some_and(|p| p.id == profile.id));
+
+        if use_warm_session {
+            if self.engine.is_none() {
+                match (self.engine_factory)(&profile) {
+                    Ok(session) => {
+                        self.analysis.clear();
+                        self.engine = Some(session);
+                    }
+                    Err(err) => {
+                        let msg = format!("Failed to start engine for game analysis: {err:#}");
+                        eprintln!("luft: {msg}");
+                        Self::set_status_banner(window, &msg, true);
+                        self.sync_menu(window);
+                        return;
+                    }
+                }
+            }
+            let coordinator =
+                match BatchCoordinator::for_main_line(self.state.tree(), batch_options) {
+                    Ok(coord) => coord,
+                    Err(err) => {
+                        Self::set_status_banner(window, &err.to_string(), true);
+                        self.sync_menu(window);
+                        return;
+                    }
+                };
+            let Some(session) = &mut self.engine else {
+                return;
+            };
+            let engine_name = session.display_name().to_owned();
+            let mut report = session.start_batch(coordinator, &mut self.analysis);
+            let initial_events = std::mem::take(&mut report.batch_events);
+            self.last_analysis_engine_name = Some(engine_name.clone());
+            self.active_batch = Some(ActiveBatch {
+                engine_name,
+                backend: BatchBackend::WarmSession,
+                annotate_options,
+                tracker: None,
+                progress: BatchProgress::default(),
+                summary: AutoAnnotateSummary::default(),
+                follow_board: self.game_analysis_form.follow_board,
+                cancelling: false,
+            });
+            self.handle_engine_report(&report, window);
+            self.process_batch_events(initial_events, window);
+        } else {
+            // Pause the active interactive session so two engines never compete for CPU/GPU.
+            if let Some(session) = &mut self.engine {
+                let report = session.set_desired(None, &mut self.analysis);
+                self.handle_engine_report(&report, window);
+            }
+            let mut spec = EngineSpec::new(profile.path.clone(), profile.args.clone());
+            spec.options = profile
+                .uci_options
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_uci_value()))
+                .collect();
+            spec.kind_override = profile.kind.forced_kind();
+            let search_config = SearchConfig {
+                analysis_defaults: profile.nibbler_defaults,
+                profile_option_names: profile.uci_options.keys().cloned().collect(),
+                ..SearchConfig::default()
+            };
+            let (runner, events) =
+                match BatchRunner::spawn(spec, search_config, self.state.tree(), batch_options) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let msg = format!("Failed to start game analysis: {err}");
+                        eprintln!("luft: {msg}");
+                        Self::set_status_banner(window, &msg, true);
+                        self.sync_menu(window);
+                        return;
+                    }
+                };
+            self.analysis.clear();
+            let engine_name = profile.display_name().to_owned();
+            self.last_analysis_engine_name = Some(engine_name.clone());
+            self.active_batch = Some(ActiveBatch {
+                engine_name,
+                backend: BatchBackend::Dedicated { runner, events },
+                annotate_options,
+                tracker: None,
+                progress: BatchProgress::default(),
+                summary: AutoAnnotateSummary::default(),
+                follow_board: self.game_analysis_form.follow_board,
+                cancelling: false,
+            });
+        }
+
+        Self::clear_status_banner(window);
+        self.sync_batch_progress(window);
+        self.sync_menu(window);
+        self.sync_analysis_view(window);
+        self.sync_engine_arrows(window);
+        self.sync_eval_bar(window);
+    }
+
+    fn cancel_game_analysis(&mut self, window: &MainWindow) {
+        let Some(batch) = &mut self.active_batch else {
+            return;
+        };
+        if batch.cancelling {
+            return;
+        }
+        batch.cancelling = true;
+        match &batch.backend {
+            BatchBackend::WarmSession => {
+                if let Some(session) = &mut self.engine {
+                    let mut report = session.cancel_batch(&mut self.analysis);
+                    let events = std::mem::take(&mut report.batch_events);
+                    self.handle_engine_report(&report, window);
+                    self.process_batch_events(events, window);
+                }
+            }
+            BatchBackend::Dedicated { runner, .. } => {
+                runner.cancel();
+            }
+        }
+        self.sync_batch_progress(window);
+        self.sync_analysis_view(window);
+    }
+
+    fn abort_active_batch_for_game_change(&mut self, window: &MainWindow) {
+        let Some(batch) = self.active_batch.take() else {
+            return;
+        };
+        match batch.backend {
+            BatchBackend::WarmSession => {
+                if let Some(session) = &mut self.engine {
+                    let report = session.cancel_batch(&mut self.analysis);
+                    self.handle_engine_report(&report, window);
+                }
+            }
+            BatchBackend::Dedicated { runner, .. } => {
+                runner.cancel();
+                shutdown_batch_runner_in_background(runner);
+            }
+        }
+        self.sync_batch_progress(window);
+    }
+
+    fn process_batch_events(&mut self, events: Vec<BatchEvent>, window: &MainWindow) {
+        let mut needs_board = false;
+        let mut needs_move_list = false;
+        let mut needs_analysis = false;
+        let mut needs_menu = false;
+        let mut needs_progress = false;
+        let mut needs_window_title = false;
+        let mut finished_banner: Option<(String, bool)> = None;
+
+        for event in events {
+            match event {
+                BatchEvent::Search(action) => {
+                    if self.analysis.apply(&action).is_some() {
+                        needs_analysis = true;
+                    }
+                }
+                BatchEvent::Started { plan, progress } => {
+                    self.analysis.set_kind(plan.kind);
+                    let follow_node = if let Some(batch) = &mut self.active_batch {
+                        batch.tracker = Some(BatchAnnotationTracker::new(
+                            plan,
+                            batch.annotate_options.clone(),
+                        ));
+                        batch.progress = progress;
+                        needs_progress = true;
+                        batch
+                            .follow_board
+                            .then_some(progress.current_node)
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    if let Some(node) = follow_node
+                        && self.state.follow_batch_node(node)
+                    {
+                        self.line_hover = None;
+                        self.preview = None;
+                        needs_board = true;
+                        needs_move_list = true;
+                        needs_analysis = true;
+                        needs_menu = true;
+                    }
+                }
+                BatchEvent::Progress(progress) => {
+                    let follow_node = if let Some(batch) = &mut self.active_batch {
+                        batch.progress = progress;
+                        needs_progress = true;
+                        batch
+                            .follow_board
+                            .then_some(progress.current_node)
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    if let Some(node) = follow_node
+                        && self.state.follow_batch_node(node)
+                    {
+                        self.line_hover = None;
+                        self.preview = None;
+                        needs_board = true;
+                        needs_move_list = true;
+                        needs_analysis = true;
+                        needs_menu = true;
+                    }
+                }
+                BatchEvent::PositionCompleted(result) => {
+                    if let Some(batch) = &mut self.active_batch
+                        && let Some(tracker) = &mut batch.tracker
+                    {
+                        let update = self.state.apply_batch_position(tracker, &result);
+                        batch.summary = update.summary;
+                        if update.tree_changed {
+                            needs_move_list = true;
+                            needs_window_title = true;
+                            needs_menu = true;
+                        }
+                    }
+                    needs_progress = true;
+                    needs_analysis = true;
+                }
+                BatchEvent::Finished(outcome) => {
+                    if let Some(batch) = self.active_batch.take() {
+                        if let BatchBackend::Dedicated { runner, .. } = batch.backend {
+                            shutdown_batch_runner_in_background(runner);
+                        }
+                        finished_banner =
+                            Some(format_batch_outcome_message(&outcome, &batch.summary));
+                    }
+                    needs_progress = true;
+                    needs_analysis = true;
+                    needs_board = true;
+                    needs_move_list = true;
+                    needs_menu = true;
+                }
+            }
+        }
+
+        if let Some((msg, is_error)) = finished_banner {
+            Self::set_status_banner(window, &msg, is_error);
+        }
+        if needs_progress {
+            self.sync_batch_progress(window);
+        }
+        if needs_board {
+            self.sync_board(window);
+        }
+        if needs_move_list {
+            self.sync_move_list(window);
+        }
+        if needs_window_title {
+            self.sync_window_title(window);
+        }
+        if needs_menu {
+            self.sync_menu(window);
+        }
+        if needs_analysis {
+            self.sync_analysis_view(window);
+            self.sync_engine_arrows(window);
+            self.sync_eval_bar(window);
+        }
+        if self.state.game_analysis_open() {
+            self.sync_game_analysis_dialog(window, false);
         }
     }
 
@@ -1851,9 +2481,21 @@ impl UiController {
             self.sync_preferences(&pref, false, trigger_probe);
             pref.set_save_error(save_err.map(SharedString::from).unwrap_or_default());
         }
+        if self.state.game_analysis_open() {
+            self.sync_game_analysis_dialog(window, false);
+        }
     }
 
     fn switch_engine(&mut self, id: &str, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            Self::set_status_banner(
+                window,
+                "Whole-game analysis is running — cancel it first to switch engines.",
+                false,
+            );
+            self.sync_engine_menu(window);
+            return;
+        }
         if self.config.config().engine_by_id(id).is_none() {
             Self::set_status_banner(window, &format!("Unknown engine profile \"{id}\""), true);
             return;
@@ -2089,6 +2731,7 @@ impl UiController {
         let mut needs_board = false;
         let mut needs_move_list = false;
         let mut needs_game_picker = false;
+        let mut needs_game_analysis_dialog = false;
         let mut needs_window_title = false;
         let mut status_update: Option<(&str, bool)> = None;
         let mut game_replaced = false;
@@ -2096,6 +2739,7 @@ impl UiController {
         let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
         let mut play_engine_line = None;
+        let mut cancel_batch = false;
 
         for effect in effects {
             match effect {
@@ -2110,10 +2754,24 @@ impl UiController {
                 Effect::SyncGamePicker => {
                     needs_game_picker = true;
                 }
+                Effect::SyncGameAnalysisDialog => {
+                    needs_game_analysis_dialog = true;
+                }
+                Effect::CancelGameAnalysis => {
+                    cancel_batch = true;
+                }
                 Effect::SyncWindowTitle => {
                     needs_window_title = true;
                 }
                 Effect::PositionChanged(_) => {
+                    // User navigated manually: pause live batch board-following so we don't yank
+                    // the board away from the position they chose to inspect.
+                    if let Some(batch) = &mut self.active_batch
+                        && batch.follow_board
+                    {
+                        batch.follow_board = false;
+                        self.sync_batch_progress(window);
+                    }
                     // The board shows the new position, not a preview from the old one.
                     self.line_hover = None;
                     self.preview = None;
@@ -2174,6 +2832,8 @@ impl UiController {
                     }
                 }
                 Effect::GameReplaced => {
+                    self.abort_active_batch_for_game_change(window);
+                    self.last_analysis_engine_name = None;
                     self.line_hover = None;
                     self.preview = None;
                     self.last_comment_node = None;
@@ -2182,6 +2842,7 @@ impl UiController {
                     needs_board = true;
                     needs_move_list = true;
                     needs_game_picker = true;
+                    needs_game_analysis_dialog = true;
                     needs_window_title = true;
                 }
                 Effect::CopyToClipboard(text) => {
@@ -2257,11 +2918,22 @@ impl UiController {
         if needs_game_picker {
             self.sync_game_picker(window);
         }
+        if needs_game_analysis_dialog {
+            self.sync_game_analysis_dialog(window, true);
+        }
         if needs_window_title {
             self.sync_window_title(window);
         }
-        if needs_board || needs_move_list || needs_game_picker || needs_analysis_view {
+        if needs_board
+            || needs_move_list
+            || needs_game_picker
+            || needs_game_analysis_dialog
+            || needs_analysis_view
+        {
             self.sync_menu(window);
+        }
+        if cancel_batch {
+            self.cancel_game_analysis(window);
         }
         if game_replaced {
             // `NodeId`s restart in a new tree: cached analysis no longer applies.
@@ -2636,7 +3308,7 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 return;
             };
             let mut ctrl = controller.borrow_mut();
-            if !ctrl.state.game_picker_open() {
+            if !ctrl.state.modal_open() {
                 ctrl.play_shown_line(row, plies, &win);
             }
         });
@@ -2678,6 +3350,279 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                     .borrow_mut()
                     .dispatch(&win, Action::CloseGamePicker);
             }
+        });
+    }
+
+    // --- Whole-Game Analysis dialog & batch progress callbacks (M7.3) ---
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_closed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::CloseGameAnalysis);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_engine_selected(move |id| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let known_kind = ctrl
+                .config
+                .config()
+                .engine_by_id(id.as_str())
+                .cloned()
+                .and_then(|p| ctrl.known_kind_for_profile(&p));
+            ctrl.game_analysis_form
+                .select_engine(id.to_string(), known_kind);
+            ctrl.sync_game_analysis_dialog(&win, true);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_limit_kind_selected(move |idx| {
+            let Some(kind) = BatchLimitKind::from_index(idx) else {
+                return;
+            };
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.limit_kind = kind;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_limit_text_changed(move |text| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form
+                .set_active_limit_text(text.to_string());
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_limit_preset_selected(move |idx| {
+            let (Some(win), Ok(idx)) = (win_weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.select_limit_preset(idx);
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_sides_selected(move |idx| {
+            let (Some(win), Some(sides)) = (win_weak.upgrade(), sides_from_index(idx)) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.sides = sides;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_full_game_changed(move |full| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.full_game = full;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_start_move_changed(move |text| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.start_move_text = text.to_string();
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_end_move_changed(move |text| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.end_move_text = text.to_string();
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_direction_selected(move |idx| {
+            let (Some(win), Some(dir)) = (win_weak.upgrade(), direction_from_index(idx)) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.direction = dir;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_follow_toggled(move |follow| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.follow_board = follow;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_emit_eval_toggled(move |emit| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.emit_eval = emit;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_emit_nags_toggled(move |emit| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.emit_nags = emit;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_emit_notes_toggled(move |emit| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.emit_notes = emit;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_emit_variations_toggled(move |emit| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.game_analysis_form.emit_variations = emit;
+            ctrl.sync_game_analysis_dialog(&win, false);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_open_preferences(move || {
+            if let Some(win) = win_weak.upgrade() {
+                let mut ctrl = controller.borrow_mut();
+                ctrl.dispatch(&win, Action::CloseGameAnalysis);
+                ctrl.dispatch(&win, Action::OpenPreferences);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_analysis_start_requested(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().start_game_analysis(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_batch_cancel_requested(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::CancelGameAnalysis);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_batch_follow_toggled(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let follow_node = if let Some(batch) = &mut ctrl.active_batch {
+                batch.follow_board = !batch.follow_board;
+                batch
+                    .follow_board
+                    .then_some(batch.progress.current_node)
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(node) = follow_node
+                && ctrl.state.follow_batch_node(node)
+            {
+                ctrl.line_hover = None;
+                ctrl.preview = None;
+                ctrl.sync_board(&win);
+                ctrl.sync_move_list(&win);
+                ctrl.sync_menu(&win);
+                ctrl.sync_analysis_view(&win);
+                ctrl.sync_engine_arrows(&win);
+                ctrl.sync_eval_bar(&win);
+            }
+            ctrl.sync_batch_progress(&win);
         });
     }
 
@@ -2759,7 +3704,7 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 let Some(action) = ctrl.keymap.lookup(chord, text_input_focused).cloned() else {
                     return false;
                 };
-                if ctrl.state.game_picker_open() && action != Action::CancelInteraction {
+                if ctrl.state.modal_open() && action != Action::CancelInteraction {
                     return true;
                 }
                 let Some(win) = win_weak.upgrade() else {
@@ -4308,7 +5253,7 @@ fn main() -> Result<()> {
             if let Some(win) = win_weak.upgrade() {
                 let mut ctrl = controller.borrow_mut();
                 ctrl.poll_file_io(&win);
-                ctrl.poll_engine_probes();
+                ctrl.poll_engine_probes(&win);
             }
         });
     }
@@ -6152,7 +7097,7 @@ mod tests {
             key: sf_key,
             result: Ok(sf_identity.clone()),
         });
-        controller.borrow_mut().poll_engine_probes();
+        controller.borrow_mut().poll_engine_probes(&window);
         assert_eq!(pref.get_engine_uci_probe_status(), 2); // Ready
         assert!(pref.get_engine_show_hash_shortcut());
         assert!(pref.get_engine_show_multipv_shortcut());
@@ -6259,7 +7204,7 @@ mod tests {
             key: lc0_key,
             result: Ok(lc0_identity),
         });
-        controller.borrow_mut().poll_engine_probes();
+        controller.borrow_mut().poll_engine_probes(&window);
         assert!(!pref.get_engine_show_hash_shortcut());
         assert!(!pref.get_engine_show_multipv_shortcut());
         assert!(pref.get_engine_show_lc0_shortcuts());
@@ -6783,5 +7728,307 @@ mod tests {
 
         let _ = std::fs::remove_file(&config_path);
         let _ = std::fs::remove_file(&pgn_path);
+    }
+
+    #[test]
+    fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
+        use luft_engine::{EngineEvent, parse_line};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::sync::mpsc;
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m73_batch_{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&config_path);
+
+        let mut cfg_store = ConfigStore::in_memory(config_path.clone());
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: "/opt/stockfish".into(),
+                kind: EngineKindOverride::AlphaBeta,
+                ..EngineProfile::default()
+            })
+            .expect("sf");
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "lc0".to_owned(),
+                name: "Lc0".to_owned(),
+                path: "/opt/lc0".into(),
+                kind: EngineKindOverride::Mcts,
+                ..EngineProfile::default()
+            })
+            .expect("lc0");
+        cfg_store.set_active_engine("sf").expect("active sf");
+
+        type LaunchedEngines = Rc<RefCell<Vec<(String, mpsc::Sender<EngineEvent>)>>>;
+        let link = RecordingLink::default();
+        let launched: LaunchedEngines = Rc::new(RefCell::new(Vec::new()));
+        let link_for_factory = link.clone();
+        let launched_for_factory = Rc::clone(&launched);
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = mpsc::channel();
+            launched_for_factory
+                .borrow_mut()
+                .push((profile.id.clone(), tx));
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard {
+                    writes: Rc::new(RefCell::new(Vec::new())),
+                    next_read: Rc::new(RefCell::new(None)),
+                    read_count: Rc::new(RefCell::new(0)),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Build Fool's mate: 1. f3 e5 2. g4 Qh4# with a manual comment on 2. g4.
+        for san in ["f3", "e5", "g4", "Qh4#"] {
+            controller
+                .borrow_mut()
+                .dispatch(&window, Action::PlaySanMove(san.to_owned()));
+        }
+        let main_line = controller.borrow().state.tree().main_line();
+        let (root_id, f3_id, e5_id, g4_id, _qh4_id) = (
+            main_line[0],
+            main_line[1],
+            main_line[2],
+            main_line[3],
+            main_line[4],
+        );
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(g4_id));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SetComment("User note on g4.".to_owned()));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(root_id));
+        assert!(!window.get_menu_has_auto_annotations());
+
+        // Open Whole-Game Analysis dialog via Ctrl+Shift+A.
+        let (ctrl_mod, meta_mod) = if cfg!(target_os = "macos") {
+            (false, true)
+        } else {
+            (true, false)
+        };
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("a"),
+            ctrl_mod,
+            meta_mod,
+            false,
+            true,
+            false,
+        ));
+        assert!(window.get_game_analysis_open());
+        assert!(!window.get_game_analysis_hide_depth());
+        assert!(window.get_game_analysis_can_start());
+        assert_eq!(
+            window.get_game_analysis_auto_dir_label().as_str(),
+            "Auto (Backwards)"
+        );
+
+        // Select Depth (index 1) for Stockfish, then switch to Lc0: Depth must hide and reset!
+        window.invoke_game_analysis_limit_kind_selected(1);
+        assert_eq!(window.get_game_analysis_limit_kind(), 1);
+        window.invoke_game_analysis_engine_selected(SharedString::from("lc0"));
+        assert!(window.get_game_analysis_hide_depth());
+        assert_eq!(window.get_game_analysis_limit_kind(), 0);
+        assert_eq!(
+            window.get_game_analysis_auto_dir_label().as_str(),
+            "Auto (Forwards)"
+        );
+
+        // Switch back to Stockfish, pick Depth 12, and start the batch analysis.
+        window.invoke_game_analysis_engine_selected(SharedString::from("sf"));
+        assert!(!window.get_game_analysis_hide_depth());
+        window.invoke_game_analysis_limit_kind_selected(1);
+        window.invoke_game_analysis_limit_preset_selected(0); // "12"
+        assert_eq!(window.get_game_analysis_limit_text().as_str(), "12");
+        window.invoke_game_analysis_start_requested();
+
+        assert!(!window.get_game_analysis_open());
+        assert!(window.get_batch_running());
+        assert!(window.get_batch_follow_board());
+        assert_eq!(launched.borrow().len(), 1);
+        assert_eq!(launched.borrow()[0].0, "sf");
+
+        let sf_tx = launched.borrow()[0].1.clone();
+        sf_tx
+            .send(EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 1,
+                    name: Some("Stockfish 17".to_owned()),
+                    author: None,
+                    kind: EngineKind::AlphaBeta,
+                    options: Vec::new(),
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            })
+            .expect("ready");
+        controller.borrow_mut().poll_engine(&window);
+
+        // Live board following jumped to step 0 (`g4`, backwards order).
+        assert_eq!(controller.borrow().state.current_node_id(), g4_id);
+        assert_eq!(window.get_batch_detail().as_str(), "0 / 4 positions (0%)");
+        let sent = link.take();
+        assert!(sent.iter().any(|l| l == "go depth 12"), "{sent:?}");
+
+        // Complete step 0 (`g4`): Black has mate in 1 (`Qh4#`).
+        sf_tx
+            .send(EngineEvent::Line(parse_line(
+                "info depth 12 multipv 1 score mate 1 pv d8h4",
+            )))
+            .expect("info g4");
+        sf_tx
+            .send(EngineEvent::Line(parse_line("bestmove d8h4")))
+            .expect("bm g4");
+        controller.borrow_mut().poll_engine(&window);
+
+        // Cache populated for `g4`, progress advanced to 1/4, board followed to `e5`.
+        assert!(controller.borrow().analysis.get(g4_id).is_some());
+        assert_eq!(controller.borrow().state.current_node_id(), e5_id);
+        assert_eq!(window.get_batch_detail().as_str(), "1 / 4 positions (25%)");
+
+        // Manual navigation pauses live following; clicking Follow re-enables it.
+        window.invoke_nav_first();
+        assert_eq!(controller.borrow().state.current_node_id(), root_id);
+        assert!(!window.get_batch_follow_board());
+        window.invoke_batch_follow_toggled();
+        assert!(window.get_batch_follow_board());
+        assert_eq!(controller.borrow().state.current_node_id(), e5_id);
+
+        // Complete step 1 (`e5`, White to move, equal -0.20 with best `d2d4`):
+        // streams Blunder (`??`), note, and best-line variation onto `g4`!
+        sf_tx
+            .send(EngineEvent::Line(parse_line(
+                "info depth 12 multipv 1 score cp -20 pv d2d4",
+            )))
+            .expect("info e5");
+        sf_tx
+            .send(EngineEvent::Line(parse_line("bestmove d2d4")))
+            .expect("bm e5");
+        controller.borrow_mut().poll_engine(&window);
+        assert_eq!(controller.borrow().state.current_node_id(), f3_id);
+        assert_eq!(window.get_batch_tally().as_str(), "?? 1");
+        assert!(window.get_menu_has_auto_annotations());
+
+        // Complete steps 2 (`f3`) and 3 (`root`).
+        sf_tx
+            .send(EngineEvent::Line(parse_line(
+                "info depth 12 multipv 1 score cp 50 pv e7e5",
+            )))
+            .expect("info f3");
+        sf_tx
+            .send(EngineEvent::Line(parse_line("bestmove e7e5")))
+            .expect("bm f3");
+        sf_tx
+            .send(EngineEvent::Line(parse_line(
+                "info depth 12 multipv 1 score cp 20 pv e2e4",
+            )))
+            .expect("info root");
+        sf_tx
+            .send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("bm root");
+        controller.borrow_mut().poll_engine(&window);
+
+        assert!(!window.get_batch_running());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Game analysis complete (4 positions)")
+        );
+        assert!(controller.borrow().analysis.get(root_id).is_some());
+        assert!(controller.borrow().analysis.get(f3_id).is_some());
+        assert!(controller.borrow().analysis.get(e5_id).is_some());
+        assert!(controller.borrow().analysis.get(g4_id).is_some());
+
+        // Verify g4 kept the user comment alongside the auto-generated note, NAG, and variation.
+        {
+            let ctrl = controller.borrow();
+            let g4_ann = ctrl.state.tree().node(g4_id).expect("g4").annotations();
+            assert!(g4_ann.comment.contains("User note on g4."));
+            assert!(g4_ann.comment.contains("Blunder. d4 was best."));
+            assert_eq!(g4_ann.move_nag(), Some(Nag::BLUNDER));
+            assert_eq!(
+                ctrl.state.tree().node(e5_id).expect("e5").children().len(),
+                2
+            );
+        }
+
+        // Invoke "Remove Auto-Annotations" from Engine menu: strips generated annotations only.
+        window.invoke_menu_action(SharedString::from("remove-auto-annotations"));
+        assert!(!window.get_menu_has_auto_annotations());
+        {
+            let ctrl = controller.borrow();
+            let g4_ann = ctrl.state.tree().node(g4_id).expect("g4").annotations();
+            assert_eq!(g4_ann.comment, "User note on g4.");
+            assert_eq!(g4_ann.move_nag(), None);
+            assert_eq!(g4_ann.eval, None);
+            assert_eq!(
+                ctrl.state.tree().node(e5_id).expect("e5").children().len(),
+                1
+            );
+        }
+
+        // Start a second run on the already-warm Stockfish session (no second spawn!) and cancel.
+        window.invoke_menu_action(SharedString::from("whole-game-analysis"));
+        assert!(window.get_game_analysis_open());
+        window.invoke_game_analysis_start_requested();
+        assert_eq!(
+            launched.borrow().len(),
+            1,
+            "warm session must be reused without respawning"
+        );
+        assert!(window.get_batch_running());
+        let _ = link.take();
+        window.invoke_batch_cancel_requested();
+        assert!(window.get_batch_cancelling());
+        assert_eq!(link.take(), ["stop"]);
+
+        sf_tx
+            .send(EngineEvent::Line(parse_line("bestmove d8h4")))
+            .expect("cancel bm");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(!window.get_batch_running());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Game analysis cancelled."
+        );
+
+        let _ = std::fs::remove_file(&config_path);
     }
 }

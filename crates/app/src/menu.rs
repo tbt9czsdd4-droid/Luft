@@ -37,6 +37,8 @@ pub enum MenuCommand {
     ShowEngineStats,
     // Engine
     ToggleAnalysis,
+    WholeGameAnalysis,
+    RemoveAutoAnnotations,
     /// Play the first move of the analysis line with this 0-based rank (`0..=3`).
     PlayEngineLine(u8),
     // Navigate
@@ -56,7 +58,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -81,6 +83,8 @@ impl MenuCommand {
         Self::EvalBarSide(EvalBarSide::Right),
         Self::ShowEngineStats,
         Self::ToggleAnalysis,
+        Self::WholeGameAnalysis,
+        Self::RemoveAutoAnnotations,
         Self::PlayEngineLine(0),
         Self::PlayEngineLine(1),
         Self::PlayEngineLine(2),
@@ -129,6 +133,8 @@ impl MenuCommand {
             },
             Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
+            Self::WholeGameAnalysis => "whole-game-analysis",
+            Self::RemoveAutoAnnotations => "remove-auto-annotations",
             Self::PlayEngineLine(rank) => match rank {
                 0 => "play-engine-line-1",
                 1 => "play-engine-line-2",
@@ -176,6 +182,8 @@ impl MenuCommand {
             "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
             "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
+            "whole-game-analysis" => Some(Self::WholeGameAnalysis),
+            "remove-auto-annotations" => Some(Self::RemoveAutoAnnotations),
             "play-engine-line-1" => Some(Self::PlayEngineLine(0)),
             "play-engine-line-2" => Some(Self::PlayEngineLine(1)),
             "play-engine-line-3" => Some(Self::PlayEngineLine(2)),
@@ -216,6 +224,8 @@ impl MenuCommand {
             Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
             Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
+            Self::WholeGameAnalysis => Action::OpenGameAnalysis,
+            Self::RemoveAutoAnnotations => Action::RemoveAutoAnnotations,
             Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
@@ -252,6 +262,8 @@ impl MenuCommand {
             Self::EvalBarSide(side) => side.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
+            Self::WholeGameAnalysis => "Whole-Game Analysis...",
+            Self::RemoveAutoAnnotations => "Remove Auto-Annotations",
             Self::PlayEngineLine(rank) => match rank {
                 0 => "Play Best Move",
                 1 => "Play 2nd Line",
@@ -299,7 +311,9 @@ impl MenuCommand {
             | Self::EvalBarSide(_)
             | Self::ShowEngineStats
             | Self::ToggleAnalysis
+            | Self::WholeGameAnalysis
             | Self::PlayEngineLine(_) => true,
+            Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::ClearDrawings => menu_state.has_drawings,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
@@ -433,6 +447,7 @@ pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
     pub has_drawings: bool,
+    pub has_auto_annotations: bool,
     pub analysis_enabled: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
@@ -458,6 +473,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
         has_drawings: !state.current_annotations().drawings.is_empty(),
+        has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
@@ -506,6 +522,7 @@ mod tests {
                     | MenuCommand::ShowNextMoveArrow
                     | MenuCommand::ArrowLabel(_)
                     | MenuCommand::EvalBarSide(_)
+                    | MenuCommand::RemoveAutoAnnotations
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
             } else {

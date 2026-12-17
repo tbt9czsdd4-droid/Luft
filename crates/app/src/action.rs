@@ -139,6 +139,14 @@ pub enum Action {
     PlayEngineLine(usize),
     /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).
     ToggleEngineStats,
+    /// Open the Whole-Game Analysis dialog (`Ctrl+Shift+A`).
+    OpenGameAnalysis,
+    /// Close the Whole-Game Analysis dialog without starting a run.
+    CloseGameAnalysis,
+    /// Cancel an in-progress whole-game batch analysis.
+    CancelGameAnalysis,
+    /// Strip all Luft-generated auto-annotations from the current game without touching user edits.
+    RemoveAutoAnnotations,
 
     // --- Preferences ---
     /// Open or focus the Preferences window (`Ctrl+,`).

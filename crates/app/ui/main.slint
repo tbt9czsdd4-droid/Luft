@@ -111,6 +111,14 @@ export struct EngineMenuItem {
     active: bool,
 }
 
+export struct BatchEngineChoice {
+    id: string,
+    title: string,
+    badge: string,
+    selected: bool,
+    missing-path: bool,
+}
+
 // One radio-style menu choice; `id` is the `menu-action` command id.
 export struct MenuChoice {
     id: string,
@@ -184,6 +192,141 @@ component NagChip inherits Rectangle {
     }
 }
 
+component DialogOptionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 5px;
+    background: !enabled ? #20242b
+        : active ? #2563eb
+        : (opt-touch.pressed ? #3b4452 : (opt-touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: active ? #3b82f6 : #39414e;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? #64748b : (root.active ? #ffffff : #e2e8f0);
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    opt-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component DialogCheckChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: checked ? #1e3a8a : (chk-touch.has-hover ? #2d3440 : #242933);
+    border-width: 1px;
+    border-color: checked ? #3b82f6 : #39414e;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: start;
+
+        Text {
+            text: root.checked ? "✓" : "○";
+            color: root.checked ? #93c5fd : #64748b;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            color: root.checked ? #f8fafc : #cbd5e1;
+            font-size: 11px;
+            font-weight: root.checked ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    chk-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component DialogTextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    callback edited(string);
+    callback accepted(string);
+
+    height: 28px;
+    border-radius: 5px;
+    background: #181b21;
+    border-width: 1px;
+    border-color: field-input.has-focus ? #3b82f6 : #39414e;
+    clip: true;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            field-input.focus();
+        }
+    }
+
+    if root.text == "" : Text {
+        x: 8px;
+        width: Math.max(0px, parent.width - 16px);
+        height: parent.height;
+        text: root.placeholder;
+        color: #64748b;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    field-input := TextInput {
+        x: 8px;
+        width: Math.max(0px, parent.width - 16px);
+        height: parent.height;
+        text <=> root.text;
+        color: #f1f5f9;
+        font-size: 12px;
+        single-line: true;
+        vertical-alignment: center;
+        selection-background-color: #2563eb;
+        selection-foreground-color: #ffffff;
+
+        edited => {
+            root.edited(self.text);
+        }
+
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
@@ -246,6 +389,7 @@ export component MainWindow inherits Window {
     in property <bool> menu-has-multiple-games: false;
     in-out property <bool> menu-board-flipped: false;
     in property <bool> menu-has-drawings: false;
+    in property <bool> menu-has-auto-annotations: false;
     in property <bool> menu-can-go-back: false;
     in property <bool> menu-can-go-forward: false;
     in property <bool> menu-can-prev-variation: false;
@@ -278,6 +422,45 @@ export component MainWindow inherits Window {
     in property <string> game-picker-subtitle: "";
     in property <[GamePickerItem]> game-picker-items;
 
+    // Whole-Game Analysis dialog state.
+    in property <bool> game-analysis-open: false;
+    in property <string> game-analysis-subtitle: "";
+    in property <[BatchEngineChoice]> game-analysis-engines;
+    in property <int> game-analysis-limit-kind: 0;
+    in property <bool> game-analysis-hide-depth: false;
+    in property <string> game-analysis-limit-label: "Seconds per move";
+    in property <string> game-analysis-limit-placeholder: "e.g. 1, 0.5, 500ms";
+    in-out property <string> game-analysis-limit-text: "1";
+    in property <[string]> game-analysis-limit-presets;
+    in property <int> game-analysis-limit-preset-index: 2;
+    in property <int> game-analysis-sides-index: 0;
+    in property <bool> game-analysis-full-game: true;
+    in-out property <string> game-analysis-start-move: "";
+    in-out property <string> game-analysis-end-move: "";
+    in property <string> game-analysis-start-placeholder: "1";
+    in property <string> game-analysis-end-placeholder: "40";
+    in property <int> game-analysis-direction-index: 0;
+    in property <string> game-analysis-auto-dir-label: "Auto";
+    in property <bool> game-analysis-follow-board: true;
+    in property <bool> game-analysis-emit-eval: true;
+    in property <bool> game-analysis-emit-nags: true;
+    in property <bool> game-analysis-emit-notes: true;
+    in property <bool> game-analysis-emit-variations: true;
+    in property <string> game-analysis-summary: "";
+    in property <string> game-analysis-error: "";
+    in property <bool> game-analysis-can-start: false;
+
+    // Active whole-game batch analysis progress bar state.
+    in property <bool> batch-running: false;
+    in property <bool> batch-cancelling: false;
+    in property <string> batch-title: "";
+    in property <float> batch-progress: 0.0;
+    in property <string> batch-detail: "";
+    in property <string> batch-tally: "";
+    in property <bool> batch-follow-board: true;
+
+    property <bool> modal-open: root.game-picker-open || root.game-analysis-open;
+
     // Non-fatal status / error banner in the move panel.
     in property <string> status-banner-text: "";
     in property <bool> status-banner-is-error: false;
@@ -302,6 +485,25 @@ export component MainWindow inherits Window {
     callback game-picker-requested();
     callback game-picker-selected(int);
     callback game-picker-closed();
+    callback game-analysis-closed();
+    callback game-analysis-engine-selected(string);
+    callback game-analysis-limit-kind-selected(int);
+    callback game-analysis-limit-text-changed(string);
+    callback game-analysis-limit-preset-selected(int);
+    callback game-analysis-sides-selected(int);
+    callback game-analysis-full-game-changed(bool);
+    callback game-analysis-start-move-changed(string);
+    callback game-analysis-end-move-changed(string);
+    callback game-analysis-direction-selected(int);
+    callback game-analysis-follow-toggled(bool);
+    callback game-analysis-emit-eval-toggled(bool);
+    callback game-analysis-emit-nags-toggled(bool);
+    callback game-analysis-emit-notes-toggled(bool);
+    callback game-analysis-emit-variations-toggled(bool);
+    callback game-analysis-open-preferences();
+    callback game-analysis-start-requested();
+    callback batch-cancel-requested();
+    callback batch-follow-toggled();
     callback status-banner-dismissed();
     callback comment-edited(string);
     callback move-nag-toggled(int);
@@ -352,7 +554,7 @@ export component MainWindow inherits Window {
     }
 
     function open-move-context-menu(node-id: int, px: length, py: length) {
-        if (node-id >= 0 && !root.game-picker-open) {
+        if (node-id >= 0 && !root.modal-open) {
             key-handler.focus();
             root.move-context-menu-prepare(node-id);
             move-context-menu.show({ x: px, y: py });
@@ -369,7 +571,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "New Game";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: @keys(Control + N);
                 activated => {
                     key-handler.focus();
@@ -379,7 +581,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Open PGN...";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: @keys(Control + O);
                 activated => {
                     key-handler.focus();
@@ -389,7 +591,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Save PGN";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: @keys(Control + S);
                 activated => {
                     key-handler.focus();
@@ -399,7 +601,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Save PGN As...";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 activated => {
                     key-handler.focus();
                     root.menu-action("save-pgn-as");
@@ -410,7 +612,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Choose Game...";
-                enabled: !root.game-picker-open && root.menu-has-multiple-games;
+                enabled: !root.modal-open && root.menu-has-multiple-games;
                 activated => {
                     key-handler.focus();
                     root.menu-action("choose-game");
@@ -423,7 +625,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Copy FEN";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(Control + C);
                 activated => {
                     key-handler.focus();
@@ -433,7 +635,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Copy PGN";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: @keys(Control + Shift + C);
                 activated => {
                     key-handler.focus();
@@ -445,7 +647,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Smart Paste";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(Control + V);
                 activated => {
                     key-handler.focus();
@@ -457,7 +659,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Preferences...";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: @keys(Control + ",");
                 activated => {
                     key-handler.focus();
@@ -471,7 +673,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Flip Board";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-board-flipped;
                 shortcut: root.comment-focused ? @keys() : @keys(F);
@@ -483,7 +685,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Clear Drawings";
-                enabled: !root.game-picker-open && root.menu-has-drawings;
+                enabled: !root.modal-open && root.menu-has-drawings;
                 shortcut: root.comment-focused ? @keys() : @keys(C);
                 activated => {
                     key-handler.focus();
@@ -495,7 +697,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Engine Arrows";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-engine-arrows;
                 shortcut: root.comment-focused ? @keys() : @keys(A);
@@ -507,7 +709,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Played-Move Arrow";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-next-move-arrow;
                 activated => {
@@ -521,7 +723,7 @@ export component MainWindow inherits Window {
 
                 for choice in root.arrow-label-choices : MenuItem {
                     title: choice.title;
-                    enabled: !root.game-picker-open;
+                    enabled: !root.modal-open;
                     checkable: true;
                     checked: choice.active;
                     activated => {
@@ -535,7 +737,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Evaluation Bar";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-eval-bar;
                 shortcut: root.comment-focused ? @keys() : @keys(B);
@@ -550,7 +752,7 @@ export component MainWindow inherits Window {
 
                 for choice in root.eval-bar-side-choices : MenuItem {
                     title: choice.title;
-                    enabled: !root.game-picker-open;
+                    enabled: !root.modal-open;
                     checkable: true;
                     checked: choice.active;
                     activated => {
@@ -564,7 +766,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Lc0 Statistics";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-engine-stats;
                 activated => {
@@ -579,7 +781,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Analyse";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-analysis-enabled;
                 shortcut: root.comment-focused ? @keys() : @keys(Space);
@@ -589,11 +791,30 @@ export component MainWindow inherits Window {
                 }
             }
 
+            MenuItem {
+                title: "Whole-Game Analysis...";
+                enabled: !root.modal-open;
+                shortcut: @keys(Control + Shift + A);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("whole-game-analysis");
+                }
+            }
+
+            MenuItem {
+                title: "Remove Auto-Annotations";
+                enabled: !root.modal-open && root.menu-has-auto-annotations;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("remove-auto-annotations");
+                }
+            }
+
             MenuSeparator {}
 
             MenuItem {
                 title: "Play Best Move";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(F1);
                 activated => {
                     key-handler.focus();
@@ -603,7 +824,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 2nd Line";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(F2);
                 activated => {
                     key-handler.focus();
@@ -613,7 +834,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 3rd Line";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(F3);
                 activated => {
                     key-handler.focus();
@@ -623,7 +844,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 4th Line";
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 shortcut: root.comment-focused ? @keys() : @keys(F4);
                 activated => {
                     key-handler.focus();
@@ -640,7 +861,7 @@ export component MainWindow inherits Window {
 
             for profile in root.engine-profiles : MenuItem {
                 title: profile.title;
-                enabled: !root.game-picker-open;
+                enabled: !root.modal-open;
                 checkable: true;
                 checked: profile.active;
                 activated => {
@@ -655,7 +876,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "First Move";
-                enabled: !root.game-picker-open && root.menu-can-go-back;
+                enabled: !root.modal-open && root.menu-can-go-back;
                 shortcut: root.comment-focused ? @keys() : @keys(Home);
                 activated => {
                     key-handler.focus();
@@ -665,7 +886,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Previous Move";
-                enabled: !root.game-picker-open && root.menu-can-go-back;
+                enabled: !root.modal-open && root.menu-can-go-back;
                 shortcut: root.comment-focused ? @keys() : @keys(LeftArrow);
                 activated => {
                     key-handler.focus();
@@ -675,7 +896,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Next Move";
-                enabled: !root.game-picker-open && root.menu-can-go-forward;
+                enabled: !root.modal-open && root.menu-can-go-forward;
                 shortcut: root.comment-focused ? @keys() : @keys(RightArrow);
                 activated => {
                     key-handler.focus();
@@ -685,7 +906,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Last Move";
-                enabled: !root.game-picker-open && root.menu-can-go-forward;
+                enabled: !root.modal-open && root.menu-can-go-forward;
                 shortcut: root.comment-focused ? @keys() : @keys(End);
                 activated => {
                     key-handler.focus();
@@ -697,7 +918,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Previous Variation";
-                enabled: !root.game-picker-open && root.menu-can-prev-variation;
+                enabled: !root.modal-open && root.menu-can-prev-variation;
                 shortcut: root.comment-focused ? @keys() : @keys(UpArrow);
                 activated => {
                     key-handler.focus();
@@ -707,7 +928,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Next Variation";
-                enabled: !root.game-picker-open && root.menu-can-next-variation;
+                enabled: !root.modal-open && root.menu-can-next-variation;
                 shortcut: root.comment-focused ? @keys() : @keys(DownArrow);
                 activated => {
                     key-handler.focus();
@@ -719,7 +940,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Variation Branch Point";
-                enabled: !root.game-picker-open && root.menu-is-in-variation;
+                enabled: !root.modal-open && root.menu-is-in-variation;
                 shortcut: root.comment-focused ? @keys() : @keys(Backspace);
                 activated => {
                     key-handler.focus();
@@ -729,7 +950,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Return to Main Line";
-                enabled: !root.game-picker-open && root.menu-is-in-variation;
+                enabled: !root.modal-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + R);
                 activated => {
                     key-handler.focus();
@@ -743,7 +964,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Promote Variation";
-                enabled: !root.game-picker-open && root.menu-is-in-variation;
+                enabled: !root.modal-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + UpArrow);
                 activated => {
                     key-handler.focus();
@@ -753,7 +974,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Promote to Main Line";
-                enabled: !root.game-picker-open && root.menu-is-in-variation;
+                enabled: !root.modal-open && root.menu-is-in-variation;
                 shortcut: @keys(Control + L);
                 activated => {
                     key-handler.focus();
@@ -765,7 +986,7 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Delete From Here";
-                enabled: !root.game-picker-open && root.menu-can-delete-from-here;
+                enabled: !root.modal-open && root.menu-can-delete-from-here;
                 shortcut: root.comment-focused ? @keys() : @keys(Control + Backspace);
                 activated => {
                     key-handler.focus();
@@ -780,6 +1001,14 @@ export component MainWindow inherits Window {
         height: 100%;
 
         capture-key-pressed(event) => {
+            if (root.game-analysis-open) {
+                if (event.text == Key.Escape) {
+                    key-handler.focus();
+                    root.game-analysis-closed();
+                    return accept;
+                }
+                return reject;
+            }
             if (comment-input.has-focus) {
                 if (event.text == Key.Escape) {
                     key-handler.focus();
@@ -801,7 +1030,7 @@ export component MainWindow inherits Window {
                 event.modifiers.meta,
                 event.modifiers.alt,
                 event.modifiers.shift,
-                comment-input.has-focus
+                comment-input.has-focus || root.game-analysis-open
             )) {
                 accept
             } else {
@@ -1556,6 +1785,137 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // Active whole-game batch analysis progress & cancel bar.
+                if root.batch-running : Rectangle {
+                    background: #182132;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.batch-title;
+                                color: #dbeafe;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                height: 22px;
+                                border-radius: 4px;
+                                background: root.batch-follow-board ? #1d4ed8 : (follow-touch.has-hover ? #334155 : #242d3d);
+                                border-width: 1px;
+                                border-color: root.batch-follow-board ? #3b82f6 : #3b4659;
+
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+
+                                    Text {
+                                        text: root.batch-follow-board ? "Following" : "Follow";
+                                        color: root.batch-follow-board ? #ffffff : #cbd5e1;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                follow-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.batch-follow-toggled();
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 22px;
+                                border-radius: 4px;
+                                background: root.batch-cancelling ? #374151 : (cancel-touch.pressed ? #991b1b : (cancel-touch.has-hover ? #b91c1c : #7f1d1d));
+                                border-width: 1px;
+                                border-color: root.batch-cancelling ? #4b5563 : #dc2626;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+
+                                    Text {
+                                        text: root.batch-cancelling ? "Stopping…" : "Cancel";
+                                        color: root.batch-cancelling ? #9ca3af : #fee2e2;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                cancel-touch := TouchArea {
+                                    enabled: !root.batch-cancelling;
+                                    mouse-cursor: !root.batch-cancelling ? pointer : default;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.batch-cancel-requested();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Progress track & fill.
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: #0f172a;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * Math.max(0.0, Math.min(1.0, root.batch-progress));
+                                height: parent.height;
+                                border-radius: 3px;
+                                background: root.batch-cancelling ? #f59e0b : #3b82f6;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.batch-detail;
+                                color: #93c5fd;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if root.batch-tally != "" : Text {
+                                text: root.batch-tally;
+                                color: #fde68a;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #2b3a55;
+                    }
+                }
+
                 // Dismissible status / error banner.
                 if root.status-banner-text != "" : Rectangle {
                     min-height: 28px;
@@ -2302,6 +2662,625 @@ export component MainWindow inherits Window {
                             font-size: 11px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Whole-Game Analysis configuration dialog overlay (Ctrl+Shift+A).
+        if root.game-analysis-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #00000090;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    key-handler.focus();
+                    root.game-analysis-closed();
+                }
+            }
+
+            analysis-dialog-card := Rectangle {
+                width: Math.min(540px, Math.max(320px, parent.width - 48px));
+                height: Math.min(570px, Math.max(300px, parent.height - 48px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: #39414e;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: #000000b0;
+                clip: true;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 0px;
+
+                    // Header.
+                    Rectangle {
+                        height: 54px;
+                        background: #161920;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Whole-Game Analysis";
+                                    color: #f8fafc;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.game-analysis-subtitle;
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            NavButton {
+                                width: 64px;
+                                label: "Close";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.game-analysis-closed();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+                    }
+
+                    // Scrollable configuration form.
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+
+                        analysis-dialog-scroll := ScrollView {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.visible-width;
+
+                            VerticalLayout {
+                                width: analysis-dialog-scroll.visible-width;
+                                padding: 14px;
+                                spacing: 12px;
+
+                                // 1. Engine selection.
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: #222731;
+                                    border-width: 1px;
+                                    border-color: #303746;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "Engine";
+                                            color: #94a3b8;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+
+                                        if root.game-analysis-engines.length == 0 : HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "No engines configured yet.";
+                                                color: #fca5a5;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+
+                                            DialogOptionButton {
+                                                label: "Preferences…";
+                                                clicked => {
+                                                    key-handler.focus();
+                                                    root.game-analysis-open-preferences();
+                                                }
+                                            }
+                                        }
+
+                                        for eng in root.game-analysis-engines : Rectangle {
+                                            height: 34px;
+                                            border-radius: 5px;
+                                            background: eng.selected ? #1e3a8a : (eng-touch.has-hover ? #2d3440 : #1b1f27);
+                                            border-width: 1px;
+                                            border-color: eng.selected ? #3b82f6 : #323946;
+
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                spacing: 8px;
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: eng.title;
+                                                    color: eng.selected ? #ffffff : #e2e8f0;
+                                                    font-size: 12px;
+                                                    font-weight: eng.selected ? 700 : 600;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                Text {
+                                                    text: eng.missing-path ? "No binary" : eng.badge;
+                                                    color: eng.missing-path ? #fca5a5 : (eng.selected ? #bfdbfe : #94a3b8);
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            eng-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.game-analysis-engine-selected(eng.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 2. Per-move search limit (Depth hidden for MCTS).
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: #222731;
+                                    border-width: 1px;
+                                    border-color: #303746;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "Per-Move Limit";
+                                            color: #94a3b8;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Time";
+                                                active: root.game-analysis-limit-kind == 0;
+                                                clicked => {
+                                                    root.game-analysis-limit-kind-selected(0);
+                                                }
+                                            }
+
+                                            if !root.game-analysis-hide-depth : DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Depth";
+                                                active: root.game-analysis-limit-kind == 1;
+                                                clicked => {
+                                                    root.game-analysis-limit-kind-selected(1);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Nodes";
+                                                active: root.game-analysis-limit-kind == 2;
+                                                clicked => {
+                                                    root.game-analysis-limit-kind-selected(2);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 10px;
+
+                                            Text {
+                                                width: 130px;
+                                                text: root.game-analysis-limit-label;
+                                                color: #cbd5e1;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.game-analysis-limit-text;
+                                                placeholder: root.game-analysis-limit-placeholder;
+                                                edited(val) => {
+                                                    root.game-analysis-limit-text-changed(val);
+                                                }
+                                                accepted(_) => {
+                                                    if (root.game-analysis-can-start) {
+                                                        key-handler.focus();
+                                                        root.game-analysis-start-requested();
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            for preset[idx] in root.game-analysis-limit-presets : DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: preset;
+                                                active: root.game-analysis-limit-preset-index == idx;
+                                                clicked => {
+                                                    root.game-analysis-limit-preset-selected(idx);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 3. Scope & direction.
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: #222731;
+                                    border-width: 1px;
+                                    border-color: #303746;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "Scope & Direction";
+                                            color: #94a3b8;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 72px;
+                                                text: "Sides";
+                                                color: #cbd5e1;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Both";
+                                                active: root.game-analysis-sides-index == 0;
+                                                clicked => {
+                                                    root.game-analysis-sides-selected(0);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "White";
+                                                active: root.game-analysis-sides-index == 1;
+                                                clicked => {
+                                                    root.game-analysis-sides-selected(1);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Black";
+                                                active: root.game-analysis-sides-index == 2;
+                                                clicked => {
+                                                    root.game-analysis-sides-selected(2);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 72px;
+                                                text: "Moves";
+                                                color: #cbd5e1;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "All moves";
+                                                active: root.game-analysis-full-game;
+                                                clicked => {
+                                                    root.game-analysis-full-game-changed(true);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Move range";
+                                                active: !root.game-analysis-full-game;
+                                                clicked => {
+                                                    root.game-analysis-full-game-changed(false);
+                                                }
+                                            }
+                                        }
+
+                                        if !root.game-analysis-full-game : HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 72px;
+                                                text: "Range";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Text {
+                                                text: "From";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.game-analysis-start-move;
+                                                placeholder: root.game-analysis-start-placeholder;
+                                                edited(val) => {
+                                                    root.game-analysis-start-move-changed(val);
+                                                }
+                                                accepted(_) => {
+                                                    if (root.game-analysis-can-start) {
+                                                        key-handler.focus();
+                                                        root.game-analysis-start-requested();
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: "to";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.game-analysis-end-move;
+                                                placeholder: root.game-analysis-end-placeholder;
+                                                edited(val) => {
+                                                    root.game-analysis-end-move-changed(val);
+                                                }
+                                                accepted(_) => {
+                                                    if (root.game-analysis-can-start) {
+                                                        key-handler.focus();
+                                                        root.game-analysis-start-requested();
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 72px;
+                                                text: "Direction";
+                                                color: #cbd5e1;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 2;
+                                                label: root.game-analysis-auto-dir-label;
+                                                active: root.game-analysis-direction-index == 0;
+                                                clicked => {
+                                                    root.game-analysis-direction-selected(0);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Backwards";
+                                                active: root.game-analysis-direction-index == 1;
+                                                clicked => {
+                                                    root.game-analysis-direction-selected(1);
+                                                }
+                                            }
+
+                                            DialogOptionButton {
+                                                horizontal-stretch: 1;
+                                                label: "Forwards";
+                                                active: root.game-analysis-direction-index == 2;
+                                                clicked => {
+                                                    root.game-analysis-direction-selected(2);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 4. Board following & auto-annotations.
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: #222731;
+                                    border-width: 1px;
+                                    border-color: #303746;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "Board & Annotations";
+                                            color: #94a3b8;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            DialogCheckChip {
+                                                horizontal-stretch: 1;
+                                                label: "Follow board live";
+                                                checked: root.game-analysis-follow-board;
+                                                clicked => {
+                                                    root.game-analysis-follow-toggled(!root.game-analysis-follow-board);
+                                                }
+                                            }
+
+                                            DialogCheckChip {
+                                                horizontal-stretch: 1;
+                                                label: "Eval tags ([%eval])";
+                                                checked: root.game-analysis-emit-eval;
+                                                clicked => {
+                                                    root.game-analysis-emit-eval-toggled(!root.game-analysis-emit-eval);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            DialogCheckChip {
+                                                horizontal-stretch: 1;
+                                                label: "NAGs (?! ? ??)";
+                                                checked: root.game-analysis-emit-nags;
+                                                clicked => {
+                                                    root.game-analysis-emit-nags-toggled(!root.game-analysis-emit-nags);
+                                                }
+                                            }
+
+                                            DialogCheckChip {
+                                                horizontal-stretch: 1;
+                                                label: "Short notes";
+                                                checked: root.game-analysis-emit-notes;
+                                                clicked => {
+                                                    root.game-analysis-emit-notes-toggled(!root.game-analysis-emit-notes);
+                                                }
+                                            }
+
+                                            DialogCheckChip {
+                                                horizontal-stretch: 1;
+                                                label: "Best-line vars";
+                                                checked: root.game-analysis-emit-variations;
+                                                clicked => {
+                                                    root.game-analysis-emit-variations-toggled(!root.game-analysis-emit-variations);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Validation / plan preview banner.
+                    if root.game-analysis-error != "" || root.game-analysis-summary != "" : Rectangle {
+                        min-height: 30px;
+                        background: root.game-analysis-error != "" ? #3f1d24 : #182334;
+
+                        Rectangle {
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: root.game-analysis-error != "" ? #7f1d1d : #2b3a55;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.game-analysis-error != "" ? root.game-analysis-error : root.game-analysis-summary;
+                                color: root.game-analysis-error != "" ? #fecaca : #bfdbfe;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Footer with Cancel & Start Analysis buttons.
+                    Rectangle {
+                        height: 48px;
+                        background: #161920;
+
+                        Rectangle {
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #333944;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Esc to close · Strip anytime via Engine menu";
+                                color: #7c8798;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            DialogOptionButton {
+                                width: 80px;
+                                label: "Cancel";
+                                clicked => {
+                                    key-handler.focus();
+                                    root.game-analysis-closed();
+                                }
+                            }
+
+                            DialogOptionButton {
+                                width: 124px;
+                                label: "Start Analysis";
+                                active: root.game-analysis-can-start;
+                                enabled: root.game-analysis-can-start;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.game-analysis-start-requested();
+                                }
+                            }
                         }
                     }
                 }

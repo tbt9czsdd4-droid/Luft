@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use luft_engine::{
-    EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, SearchAction,
-    SearchConfig, SearchMachine, SearchRequest, SearchState, probe_engine,
+    BatchCoordinator, BatchEvent, BatchState, EngineError, EngineEvent, EngineIdentity,
+    EngineProcess, EngineSpec, SearchAction, SearchConfig, SearchMachine, SearchRequest,
+    SearchState, probe_engine,
 };
 
 use crate::analysis::AnalysisCache;
@@ -32,7 +33,7 @@ impl EngineLink for EngineProcess {
 }
 
 /// What a [`EngineSession::drain`] (or command) changed.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct DrainReport {
     /// Some node's analysis changed.
     pub analysis_changed: bool,
@@ -40,6 +41,8 @@ pub struct DrainReport {
     pub status_changed: bool,
     /// User-facing problems (crash, start failure, `info string ERROR`).
     pub errors: Vec<String>,
+    /// Batch analysis lifecycle, progress, and position-completion events.
+    pub batch_events: Vec<BatchEvent>,
 }
 
 /// A launched engine profile.
@@ -49,6 +52,7 @@ pub struct EngineSession {
     link: Box<dyn EngineLink>,
     events: Receiver<EngineEvent>,
     machine: SearchMachine,
+    batch: Option<BatchCoordinator>,
     identity: Option<EngineIdentity>,
     failure: Option<String>,
 }
@@ -90,6 +94,7 @@ impl EngineSession {
             link,
             events,
             machine: SearchMachine::new(config),
+            batch: None,
             identity: None,
             failure: None,
         }
@@ -130,7 +135,13 @@ impl EngineSession {
         self.machine.state()
     }
 
-    /// Short state text: `starting`, `analysing`, `stopping`, `idle`, or `failed`.
+    /// True while a whole-game [`BatchCoordinator`] is attached to this session.
+    pub fn is_batch_active(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    /// Short state text: `starting`, `analysing`, `analysing game`, `cancelling`, `stopping`,
+    /// `idle`, or `failed`.
     pub fn state_label(&self) -> &'static str {
         if self.failure.is_some() {
             return "failed";
@@ -138,12 +149,54 @@ impl EngineSession {
         if !self.machine.is_ready() {
             return "starting";
         }
+        if let Some(batch) = &self.batch {
+            return match batch.state() {
+                BatchState::Cancelling => "cancelling",
+                BatchState::WaitingForEngine => "starting",
+                BatchState::Running | BatchState::Finished => "analysing game",
+            };
+        }
         match self.machine.state() {
             SearchState::Running => "analysing",
             SearchState::Changing => "switching",
             SearchState::Ending => "stopping",
             SearchState::Idle => "idle",
         }
+    }
+
+    /// Attaches and starts a [`BatchCoordinator`] on this warm engine session (avoiding a
+    /// process/weights reload).
+    pub fn start_batch(
+        &mut self,
+        mut coordinator: BatchCoordinator,
+        cache: &mut AnalysisCache,
+    ) -> DrainReport {
+        let mut report = DrainReport::default();
+        let step = coordinator.start(&mut self.machine);
+        self.execute(step.search_actions, cache, &mut report);
+        report.batch_events.extend(step.events);
+        if !coordinator.is_finished() {
+            self.batch = Some(coordinator);
+        }
+        report.status_changed = true;
+        self.fail_batch_if_session_failed(&mut report);
+        report
+    }
+
+    /// Requests graceful cancellation of the attached [`BatchCoordinator`], if any.
+    pub fn cancel_batch(&mut self, cache: &mut AnalysisCache) -> DrainReport {
+        let mut report = DrainReport::default();
+        if let Some(mut batch) = self.batch.take() {
+            let step = batch.cancel(&mut self.machine);
+            self.execute(step.search_actions, cache, &mut report);
+            report.batch_events.extend(step.events);
+            if !batch.is_finished() {
+                self.batch = Some(batch);
+            }
+            report.status_changed = true;
+        }
+        self.fail_batch_if_session_failed(&mut report);
+        report
     }
 
     /// Requests a search (`None` stops).
@@ -190,14 +243,35 @@ impl EngineSession {
                     if self.failure.is_none() {
                         self.fail("Engine worker stopped unexpectedly".to_owned(), &mut report);
                     }
+                    self.fail_batch_if_session_failed(&mut report);
                     break;
                 }
             };
             self.observe(&event, cache, &mut report);
             let actions = self.machine.handle_event(&event);
-            self.execute(actions, cache, &mut report);
+            if let Some(mut batch) = self.batch.take() {
+                let step = batch.on_engine_event(&mut self.machine, &event, &actions);
+                self.execute(actions, cache, &mut report);
+                self.execute(step.search_actions, cache, &mut report);
+                report.batch_events.extend(step.events);
+                if !batch.is_finished() {
+                    self.batch = Some(batch);
+                }
+                self.fail_batch_if_session_failed(&mut report);
+            } else {
+                self.execute(actions, cache, &mut report);
+            }
         }
         report
+    }
+
+    fn fail_batch_if_session_failed(&mut self, report: &mut DrainReport) {
+        if let Some(reason) = self.failure.clone()
+            && let Some(mut batch) = self.batch.take()
+        {
+            let step = batch.fail(&mut self.machine, reason);
+            report.batch_events.extend(step.events);
+        }
     }
 
     /// Shuts the engine down on a background thread (quitting may take up to 2 s).
@@ -524,6 +598,90 @@ mod tests {
         let report = session.drain(&mut cache);
         assert_eq!(report.errors, ["Engine worker stopped unexpectedly"]);
         assert!(session.failure().is_some());
+    }
+
+    #[test]
+    fn session_runs_and_cancels_batch_while_populating_cache() {
+        use luft_engine::{BatchLimit, BatchOptions, BatchOutcome};
+
+        let (mut session, link, tx) = session();
+        let mut cache = AnalysisCache::new();
+        let mut tree = GameTree::new();
+        let e4 = tree.add_uci_move(tree.root(), "e2e4").expect("e4");
+        let e5 = tree.add_uci_move(e4, "e7e5").expect("e5");
+
+        let opts = BatchOptions {
+            limit: BatchLimit::Depth(8),
+            send_new_game: true,
+            ..BatchOptions::default()
+        };
+        let coord = BatchCoordinator::for_main_line(&tree, opts).expect("coord");
+        let start_report = session.start_batch(coord, &mut cache);
+        assert!(session.is_batch_active());
+        assert_eq!(session.state_label(), "starting");
+        assert!(start_report.batch_events.is_empty());
+
+        // Engine becomes ready: sends analysis defaults, ucinewgame, and first backwards step (e5).
+        tx.send(EngineEvent::Ready {
+            identity: identity(),
+            restarts: 0,
+        })
+        .expect("ready");
+        let r1 = session.drain(&mut cache);
+        assert_eq!(session.state_label(), "analysing game");
+        assert!(
+            r1.batch_events
+                .iter()
+                .any(|e| matches!(e, BatchEvent::Started { .. }))
+        );
+        let sent = link.take();
+        assert!(sent.iter().any(|l| l == "ucinewgame"), "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|l| l == "position startpos moves e2e4 e7e5"),
+            "{sent:?}"
+        );
+        assert!(sent.iter().any(|l| l == "go depth 8"), "{sent:?}");
+
+        // Complete step 0 (`e5`): populates `AnalysisCache` and advances to step 1 (`e4`).
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 8 multipv 1 score cp 25 pv g1f3 b8c6",
+        )))
+        .expect("info");
+        tx.send(EngineEvent::Line(parse_line("bestmove g1f3")))
+            .expect("bestmove");
+        let r2 = session.drain(&mut cache);
+        assert!(r2.analysis_changed);
+        assert!(cache.get(e5).is_some());
+        assert!(r2.batch_events.iter().any(|e| matches!(
+            e,
+            BatchEvent::PositionCompleted(res) if res.node == e5
+        )));
+        let sent2 = link.take();
+        assert!(
+            sent2.iter().any(|l| l == "position startpos moves e2e4"),
+            "{sent2:?}"
+        );
+
+        // Cancel during step 1: sends `stop`, waits for `bestmove`, emits `Cancelled`.
+        let c1 = session.cancel_batch(&mut cache);
+        assert!(session.is_batch_active());
+        assert_eq!(session.state_label(), "cancelling");
+        assert_eq!(link.take(), ["stop"]);
+        assert!(c1.batch_events.is_empty());
+
+        tx.send(EngineEvent::Line(parse_line("bestmove e7e5")))
+            .expect("bestmove");
+        let c2 = session.drain(&mut cache);
+        assert!(!session.is_batch_active());
+        assert_eq!(session.state_label(), "idle");
+        assert!(c2.batch_events.iter().any(|e| matches!(
+            e,
+            BatchEvent::Finished(BatchOutcome::Cancelled {
+                completed: 1,
+                total: 3,
+            })
+        )));
     }
 
     /// Live check of the whole pipeline (opt-in via `--ignored`; `LUFT_TEST_STOCKFISH`).

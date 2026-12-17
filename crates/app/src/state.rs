@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 use luft_core::{
     CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId,
-    PositionState, Role, Square,
+    PositionState, Role, Square, has_auto_annotations, strip_auto_annotations,
 };
+use luft_engine::BatchPositionResult;
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
+use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
@@ -38,6 +40,10 @@ pub enum Effect {
     SyncMoveList,
     /// Multi-game picker dialog visibility or active game list changed.
     SyncGamePicker,
+    /// Whole-Game Analysis dialog visibility changed.
+    SyncGameAnalysisDialog,
+    /// Request cancellation of any active whole-game batch analysis.
+    CancelGameAnalysis,
     /// Window title / file metadata (filename, game index, dirty indicator) changed.
     SyncWindowTitle,
     /// Active position changed to `NodeId`; downstream observers (e.g. engine search in M3+) should follow.
@@ -111,6 +117,7 @@ pub struct AppState {
     analysis_enabled: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
+    game_analysis_open: bool,
     dirty: bool,
     edit_revision: u64,
 }
@@ -150,6 +157,7 @@ impl AppState {
             analysis_enabled: false,
             show_engine_stats: false,
             game_picker_open: false,
+            game_analysis_open: false,
             dirty: false,
             edit_revision: 0,
         }
@@ -199,6 +207,64 @@ impl AppState {
     /// True if the multi-game picker dialog is currently open.
     pub const fn game_picker_open(&self) -> bool {
         self.game_picker_open
+    }
+
+    /// True if the Whole-Game Analysis dialog is currently open.
+    pub const fn game_analysis_open(&self) -> bool {
+        self.game_analysis_open
+    }
+
+    /// True if any modal overlay dialog is currently open in the main window.
+    pub const fn modal_open(&self) -> bool {
+        self.game_picker_open || self.game_analysis_open
+    }
+
+    /// True if the active game tree contains any Luft-generated auto-annotations (`[%luft ...]`).
+    pub fn has_auto_annotations(&self) -> bool {
+        has_auto_annotations(self.tree())
+    }
+
+    /// Apply one completed batch-analysis position to the active game tree via `tracker`.
+    ///
+    /// Preserves `AppState::current`'s live-node invariant if a previously auto-generated
+    /// variation containing `current` was pruned during re-annotation.
+    pub fn apply_batch_position(
+        &mut self,
+        tracker: &mut BatchAnnotationTracker,
+        result: &BatchPositionResult,
+    ) -> BatchAnnotationUpdate {
+        let fallback = self
+            .tree()
+            .main_line_ancestor(self.current)
+            .unwrap_or_else(|_| self.tree().root());
+        let update = tracker.on_position_completed(self.store.active_game_mut(), result);
+        if !self.tree().contains(self.current) {
+            self.current = if self.tree().contains(fallback) {
+                fallback
+            } else {
+                self.tree().root()
+            };
+            self.clear_interaction_state();
+        }
+        if update.tree_changed {
+            self.mark_dirty();
+        }
+        update
+    }
+
+    /// Move the displayed board cursor to `target` while following an active batch analysis.
+    ///
+    /// Returns `true` if the displayed node or selection changed.
+    pub fn follow_batch_node(&mut self, target: NodeId) -> bool {
+        if !self.tree().contains(target) {
+            return false;
+        }
+        let cleared = self.clear_interaction_state();
+        if self.current == target {
+            return cleared;
+        }
+        self.current = target;
+        true
     }
 
     /// Monotonic edit revision incremented on every tree/store mutation.
@@ -391,8 +457,14 @@ impl AppState {
             Action::FileIoFailed(msg) => vec![Effect::ShowError(msg)],
             Action::OpenGamePicker => {
                 if self.store.is_multi_game() && !self.game_picker_open {
+                    let mut effects = Vec::new();
+                    if self.game_analysis_open {
+                        self.game_analysis_open = false;
+                        effects.push(Effect::SyncGameAnalysisDialog);
+                    }
                     self.game_picker_open = true;
-                    vec![Effect::SyncGamePicker]
+                    effects.push(Effect::SyncGamePicker);
+                    effects
                 } else {
                     Vec::new()
                 }
@@ -603,6 +675,28 @@ impl AppState {
                 self.show_engine_stats = !self.show_engine_stats;
                 vec![Effect::SyncAnalysisView]
             }
+            Action::OpenGameAnalysis => {
+                let mut effects = Vec::new();
+                if self.game_picker_open {
+                    self.game_picker_open = false;
+                    effects.push(Effect::SyncGamePicker);
+                }
+                if !self.game_analysis_open {
+                    self.game_analysis_open = true;
+                    effects.push(Effect::SyncGameAnalysisDialog);
+                }
+                effects
+            }
+            Action::CloseGameAnalysis => {
+                if self.game_analysis_open {
+                    self.game_analysis_open = false;
+                    vec![Effect::SyncGameAnalysisDialog]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::CancelGameAnalysis => vec![Effect::CancelGameAnalysis],
+            Action::RemoveAutoAnnotations => self.remove_auto_annotations(),
             Action::OpenPreferences => vec![Effect::OpenPreferences],
             Action::UpdatePreference(update) => self.apply_preference(update),
             Action::PickEnginePath {
@@ -717,6 +811,10 @@ impl AppState {
     }
 
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.game_analysis_open {
+            self.game_analysis_open = false;
+            return vec![Effect::SyncGameAnalysisDialog];
+        }
         if self.game_picker_open {
             self.game_picker_open = false;
             return vec![Effect::SyncGamePicker];
@@ -728,12 +826,44 @@ impl AppState {
         }
     }
 
+    fn remove_auto_annotations(&mut self) -> Vec<Effect> {
+        if !has_auto_annotations(self.tree()) {
+            return vec![Effect::ShowStatus(
+                "No auto-annotations to remove.".to_owned(),
+            )];
+        }
+        let fallback = self
+            .tree()
+            .main_line_ancestor(self.current)
+            .unwrap_or_else(|_| self.tree().root());
+        let summary = strip_auto_annotations(self.store.active_game_mut());
+        let mut effects = Vec::new();
+        if !self.tree().contains(self.current) {
+            self.current = if self.tree().contains(fallback) {
+                fallback
+            } else {
+                self.tree().root()
+            };
+            self.clear_interaction_state();
+            effects.push(Effect::PositionChanged(self.current));
+            effects.push(Effect::SyncBoard);
+        }
+        if !summary.is_empty() {
+            self.mark_dirty();
+        }
+        effects.push(Effect::SyncMoveList);
+        effects.push(Effect::SyncWindowTitle);
+        effects.push(Effect::ShowStatus(format_strip_summary(&summary)));
+        effects
+    }
+
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
         self.store = PgnStore::from_tree(tree);
         self.current = self.store.active_game().root();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
+        self.game_analysis_open = false;
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
         vec![
@@ -756,6 +886,7 @@ impl AppState {
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = multi;
+        self.game_analysis_open = false;
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
 
@@ -818,6 +949,7 @@ impl AppState {
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
+        self.game_analysis_open = false;
         vec![
             Effect::GameReplaced,
             Effect::PositionChanged(self.current),
@@ -2042,5 +2174,133 @@ mod tests {
         let e5_ann = reloaded.current_annotations();
         assert!(e5_ann.drawings.is_empty());
         assert_eq!(e5_ann.comment, "Keep prose intact.");
+    }
+
+    #[test]
+    fn game_analysis_dialog_toggle_and_remove_auto_annotations_preserves_user_edits() {
+        use luft_core::{AutoAnnotateOptions, Eval, PositionAnalysis, Score};
+        use luft_engine::{BatchOptions, BatchPlan};
+
+        let mut state = AppState::new();
+        assert!(!state.game_analysis_open());
+        assert!(!state.has_auto_annotations());
+
+        assert_eq!(
+            state.apply(Action::OpenGameAnalysis),
+            vec![Effect::SyncGameAnalysisDialog]
+        );
+        assert!(state.game_analysis_open());
+        assert!(state.modal_open());
+
+        // Esc closes the Whole-Game Analysis dialog.
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncGameAnalysisDialog]
+        );
+        assert!(!state.game_analysis_open());
+
+        // Removing when none exist reports cleanly without dirtying the game.
+        let noop = state.apply(Action::RemoveAutoAnnotations);
+        assert_eq!(
+            noop,
+            vec![Effect::ShowStatus(
+                "No auto-annotations to remove.".to_owned()
+            )]
+        );
+
+        // Build 1. f3 e5 2. g4 (blunder) and annotate via BatchAnnotationTracker + user note.
+        state.apply(Action::PlaySanMove("f3".to_owned()));
+        state.apply(Action::PlaySanMove("e5".to_owned()));
+        let e5 = state.current_node_id();
+        state.apply(Action::PlaySanMove("g4".to_owned()));
+        let g4 = state.current_node_id();
+        state.apply(Action::SetComment("My manual note.".to_owned()));
+
+        let plan = BatchPlan::for_main_line(
+            state.tree(),
+            &BatchOptions::default(),
+            luft_core::EngineKind::AlphaBeta,
+        )
+        .expect("plan");
+        let mut tracker = BatchAnnotationTracker::new(plan, AutoAnnotateOptions::default());
+        let fake_search = {
+            let mut m = luft_engine::SearchMachine::new(luft_engine::SearchConfig::default());
+            let t = GameTree::new();
+            m.set_desired(
+                luft_engine::SearchRequest::for_node(
+                    &t,
+                    t.root(),
+                    luft_engine::SearchLimit::Infinite,
+                )
+                .expect("root"),
+            );
+            m.handle_event(&luft_engine::EngineEvent::Ready {
+                identity: luft_engine::EngineIdentity {
+                    pid: 1,
+                    name: None,
+                    author: None,
+                    kind: luft_core::EngineKind::AlphaBeta,
+                    options: Vec::new(),
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            })
+            .into_iter()
+            .find_map(|a| match a {
+                luft_engine::SearchAction::Started { search, .. } => Some(search),
+                _ => None,
+            })
+            .expect("search")
+        };
+
+        let res = |node, score, pv: &[&str]| BatchPositionResult {
+            node,
+            search: fake_search,
+            analysis: Some(PositionAnalysis {
+                eval: Eval {
+                    score: Some(score),
+                    ..Eval::default()
+                },
+                best_pv: pv.iter().map(|s| (*s).to_owned()).collect(),
+            }),
+            best_move: pv.first().map(|s| (*s).to_owned()),
+            depth: Some(12),
+            nodes: Some(10_000),
+        };
+
+        state.apply_batch_position(
+            &mut tracker,
+            &res(
+                g4,
+                Score::Mate {
+                    winner: Color::Black,
+                    moves: 1,
+                },
+                &["d8h4"],
+            ),
+        );
+        let upd = state.apply_batch_position(&mut tracker, &res(e5, Score::Cp(-20), &["d2d4"]));
+        assert!(upd.tree_changed);
+        assert!(state.has_auto_annotations());
+
+        // Move the cursor inside the auto-generated best-line sibling (`2. d4`) before stripping!
+        let auto_var_node = state.tree().node(e5).expect("e5").children()[1];
+        assert!(state.follow_batch_node(auto_var_node));
+        assert_eq!(state.current_node_id(), auto_var_node);
+
+        let strip_effects = state.apply(Action::RemoveAutoAnnotations);
+        assert!(!state.has_auto_annotations());
+        // Cursor safely fell back to surviving main-line ancestor (`e5`).
+        assert_eq!(state.current_node_id(), e5);
+        assert!(strip_effects.contains(&Effect::PositionChanged(e5)));
+        assert!(strip_effects.contains(&Effect::SyncBoard));
+        assert!(strip_effects.contains(&Effect::SyncMoveList));
+        // User manual comment on `g4` survived intact while auto NAG/eval/note/variation vanished.
+        let g4_ann = state.tree().node(g4).expect("g4").annotations();
+        assert_eq!(g4_ann.comment, "My manual note.");
+        assert_eq!(g4_ann.eval, None);
+        assert_eq!(g4_ann.move_nag(), None);
+        assert_eq!(state.tree().node(e5).expect("e5").children().len(), 1);
     }
 }

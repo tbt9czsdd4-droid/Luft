@@ -6,6 +6,7 @@
 pub mod action;
 pub mod analysis;
 pub mod arrows;
+pub mod batch_analysis;
 pub mod board;
 pub mod config;
 pub mod drawings;
@@ -31,6 +32,14 @@ pub use analysis::{
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
     ArrowOptions, ArrowShape, EngineArrow, HeadLabel, arrow_layer, arrow_shape, engine_arrows,
+};
+pub use batch_analysis::{
+    BatchAnnotationTracker, BatchAnnotationUpdate, BatchLimitKind, DEPTH_PRESETS, GameAnalysisForm,
+    GameAnalysisPreview, MOVETIME_PRESETS, NODES_PRESETS, direction_from_index, direction_to_index,
+    format_batch_outcome_message, format_duration_estimate, format_error_tally,
+    format_movetime_input, format_nodes_input, format_strip_summary, inferred_engine_kind,
+    parse_depth_input, parse_movetime_input, parse_nodes_input, parse_optional_move_number,
+    sides_from_index, sides_to_index,
 };
 pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,

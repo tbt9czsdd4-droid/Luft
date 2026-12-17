@@ -1,30 +1,31 @@
-# Handoff: 2026-12-17, after M7.2
+# Handoff: 2026-12-17, after M7.3
 
 ## State
-- Milestone: **M7 Game analysis and auto-annotation** (2/4 done — **M7.1** and **M7.2** complete).
-- Last commit: `M7.2: Build batch game-analysis runner in engine`.
-- Build and tests: green (`./scripts/check.sh`, 218 offline tests passing, 2 `#[ignore]` live tests).
+- Milestone: **M7 Game analysis and auto-annotation** (3/4 done — **M7.1**, **M7.2**, and **M7.3** complete).
+- Last commit: `M7.3: Add Whole-Game Analysis dialog, batch progress controls, and auto-annotation stripping`.
+- Build and tests: green (`./scripts/check.sh`, 225 offline tests passing, 2 `#[ignore]` live tests; `dev-mcp` check green).
 
-## Done in M7.2
-- `crates/engine/src/batch.rs` (re-exported from `crates/engine/src/lib.rs`):
-  - **Planning (`BatchOptions`, `MoveRange`, `BatchSides`, `BatchDirection`, `ResolvedDirection`, `BatchLimit`, `BatchTargetMove`, `BatchStep`, `BatchPlan`, `BatchError`):**
-    - Filters any contiguous tree line (or `tree.main_line()`) by 1-based inclusive fullmove range (`parent.position().fullmoves()`) and sides (`White`/`Black`/`Both`), scheduling only deduplicated non-terminal `parent`/`child` positions needed to classify those moves while recording terminal moves (`child_is_terminal`) and `skipped_terminal_nodes`.
-    - Resolves `BatchDirection::Auto` to `Backwards` for `AlphaBeta` (hash reuse) and `Forwards` for `Mcts` (subtree reuse), with explicit overrides.
-    - Enforces finite positive per-move limits (`MoveTimeMs`, `Depth`, `Nodes`) and rejects `Depth` for `Mcts` (`BatchError::DepthUnsupportedForMcts`), including when `EngineKind` is auto-detected at `Ready`.
-  - **Pure state machine (`BatchCoordinator`, `BatchState`, `BatchProgress`, `BatchPositionResult`, `BatchOutcome`, `BatchEvent`, `BatchStepOutput`):**
-    - Drives any `SearchMachine` (either a warm `EngineSession` in M7.3 or a dedicated process in `BatchRunner`), safely replacing an active interactive search (even an identical request), recovering from auto-restarts while discarding partial crash data, and failing cleanly on fatal crashes/errors.
-    - Extracts White-POV `PositionAnalysis` per completed position (`multipv 1` for alpha-beta; highest visit count `N` with merged score/WDL/Q for MCTS), ready for `luft_core::annotate_move` / `annotate_nodes`.
-    - Clean cancellation (`Running -> Cancelling` via `machine.halt()`, waiting for `bestmove` without emitting truncated results; immediate when waiting/idle).
-  - **Non-blocking runner (`BatchRunner`):**
-    - Worker-thread wrapper around `EngineProcess`, `SearchMachine`, and `BatchCoordinator`, streaming `BatchEvent`s (including forwarded `SearchAction`s for `AnalysisCache` population) with `cancel()` and clean `shutdown()`/`Drop`.
-  - Added 14 deterministic offline tests (12 unit tests including Stockfish/Lc0 fixtures and M7.1 `annotate_nodes` integration, plus 2 Unix mock-engine `BatchRunner` tests).
+## Done in M7.3
+- **Headless batch UI module (`crates/app/src/batch_analysis.rs`, re-exported from `crates/app/src/lib.rs`):**
+  - `GameAnalysisForm`, `GameAnalysisPreview`, `BatchLimitKind`, preset tables (`MOVETIME_PRESETS`, `DEPTH_PRESETS`, `NODES_PRESETS`), and input parsers/formatters (`parse_movetime_input`, `parse_depth_input`, `parse_nodes_input`, `parse_optional_move_number`).
+  - `inferred_engine_kind` hides `Depth` immediately for MCTS/Lc0 profiles (via forced kind, discovered identity, or profile/binary name) and switches away from `Depth` when selecting an MCTS engine; computes live position/move/direction/duration previews and disables Start on invalid or empty filters.
+  - `BatchAnnotationTracker` streams `luft_core::annotate_move` onto the `GameTree` as positions complete (including partial `[%eval]` streaming during backwards alpha-beta runs and terminal checkmate moves), tracks summary counts (`?!`, `?`, `??`), and formats outcome/strip status messages.
+- **Action bus, state, keymap, menu, and warm-session batching (`crates/app/src/{action,state,keymap,menu,preferences,engine_session}.rs`):**
+  - Added `Action::{OpenGameAnalysis, CloseGameAnalysis, CancelGameAnalysis, RemoveAutoAnnotations}`, `Ctrl+Shift+A` default binding (also listed in Preferences -> Shortcuts), `Engine -> Whole-Game Analysis...`, and `Engine -> Remove Auto-Annotations` (enabled only when `has_auto_annotations(tree)`).
+  - `AppState::remove_auto_annotations` strips only Luft-tagged annotations while preserving user edits and safely moving the cursor back to a surviving ancestor if viewing a pruned auto-variation.
+  - `EngineSession` now drives `BatchCoordinator` directly (`start_batch`, `cancel_batch`, `DrainReport::batch_events`), reusing a warm session for the active profile without reloading weights, while `UiController` falls back to `BatchRunner` (with background shutdown) for other profiles.
+- **Slint UI & controller (`crates/app/ui/main.slint`, `crates/app/src/main.rs`):**
+  - Whole-Game Analysis modal overlay (`Ctrl+Shift+A`, `Esc` to close) with engine picker, Time/Depth/Nodes picker (hiding Depth for MCTS), presets, Sides/Move-range/Direction controls, board-following & annotation toggles, and live preview/validation banner.
+  - Non-blocking right-panel batch progress bar with live progress, error tally (`?!`, `?`, `??`), clickable `Follow` toggle (auto-pauses on manual navigation), and graceful `Cancel`.
+  - Per-node `AnalysisCache` populates live during both warm-session and dedicated `BatchRunner` runs (and stays visible as `<engine> · cached` after a dedicated run).
+  - Added 7 offline tests (4 in `batch_analysis`, 1 in `state`, 1 in `engine_session`, 1 full headless Slint UI test in `main.rs`).
 
 ## Next
-- Start **M7.3**: build Whole-Game Analysis dialog (`Ctrl+Shift+A`) and progress/cancel controls in `crates/app` (engine and limit pickers hiding `depth` for MCTS, range/sides/direction options, live board following, per-node `AnalysisCache` population, streaming `annotate_move`, and "Remove auto-annotations" action).
+- Start **M7.4** (final task of M7; stop at M7 gate after): add a simple clickable move-number vs evaluation graph under the move list showing `E` across the main line.
 
 ## Open issues and gotchas
 - Panel stats rows elide on narrow panels; revisit if needed.
-- In M7.3, driving `BatchCoordinator` through the active `EngineSession` avoids reloading the engine/weights when analysing with the selected profile, while `BatchRunner` handles launching another profile cleanly.
+- Visual check requested from user for the M7.3 Whole-Game Analysis dialog and live progress/cancel bar.
 
 ## How to run
 - `./scripts/check.sh`

@@ -132,6 +132,7 @@ fn describe_action(action: &Action) -> Option<(ShortcutCategory, &'static str)> 
         Action::DeleteFromHere => (Variations, "Delete from here"),
 
         Action::ToggleAnalysis => (Engine, "Start / stop analysis"),
+        Action::OpenGameAnalysis => (Engine, "Whole-game analysis"),
         Action::PlayEngineLine(0) => (Engine, "Play best engine move"),
         Action::PlayEngineLine(1) => (Engine, "Play 2nd engine line"),
         Action::PlayEngineLine(2) => (Engine, "Play 3rd engine line"),

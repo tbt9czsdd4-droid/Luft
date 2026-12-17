@@ -325,6 +325,11 @@ impl Keymap {
                 scope: NoTextInput,
             },
             KeyBinding {
+                chord: KeyChord::primary_shift(Key::char('a')),
+                action: OpenGameAnalysis,
+                scope: Global,
+            },
+            KeyBinding {
                 chord: KeyChord::unmodified(Key::F(1)),
                 action: PlayEngineLine(0),
                 scope: NoTextInput,
@@ -476,6 +481,10 @@ mod tests {
             (KeyChord::unmodified(Key::char('b')), Action::ToggleEvalBar),
             (KeyChord::unmodified(Key::Escape), Action::CancelInteraction),
             (KeyChord::unmodified(Key::Space), Action::ToggleAnalysis),
+            (
+                KeyChord::primary_shift(Key::char('a')),
+                Action::OpenGameAnalysis,
+            ),
             (KeyChord::unmodified(Key::F(1)), Action::PlayEngineLine(0)),
             (KeyChord::unmodified(Key::F(2)), Action::PlayEngineLine(1)),
             (KeyChord::unmodified(Key::F(3)), Action::PlayEngineLine(2)),
@@ -576,6 +585,10 @@ mod tests {
         assert_eq!(
             keymap.lookup(KeyChord::primary(Key::char(',')), true),
             Some(&Action::OpenPreferences)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::primary_shift(Key::char('a')), true),
+            Some(&Action::OpenGameAnalysis)
         );
         assert_eq!(
             keymap.lookup(KeyChord::alt(Key::char('1')), true),
