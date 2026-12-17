@@ -130,6 +130,7 @@ pub struct EngineLogRowView {
 pub struct EngineIoLog {
     origin: Instant,
     next_seq: u64,
+    generation: u64,
     capacity: usize,
     entries: VecDeque<StoredLogEntry>,
     dropped_count: u64,
@@ -158,6 +159,7 @@ impl EngineIoLog {
         Self {
             origin: Instant::now(),
             next_seq: 1,
+            generation: 0,
             capacity,
             entries: VecDeque::with_capacity(capacity.min(256)),
             dropped_count: 0,
@@ -223,35 +225,86 @@ impl EngineIoLog {
         added
     }
 
+    /// Monotonic sequence number of the newest entry pushed so far (`0` when never pushed).
+    #[must_use]
+    pub const fn latest_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
+    /// Monotonic counter incremented on [`Self::clear`] so views know when to rebuild from scratch.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Clear all stored entries and reset the eviction counter.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dropped_count = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Whether `entry` passes the active [`Self::filter`] and [`Self::hide_info`] settings.
+    #[must_use]
+    pub fn matches_active_filter(&self, entry: &StoredLogEntry) -> bool {
+        self.filter.matches(entry.direction) && !(self.hide_info && entry.is_info_line())
     }
 
     /// Iterate entries matching the active [`Self::filter`] and [`Self::hide_info`] settings.
     pub fn filtered_entries(&self) -> impl Iterator<Item = &StoredLogEntry> {
         self.entries
             .iter()
-            .filter(|entry| self.filter.matches(entry.direction))
-            .filter(|entry| !(self.hide_info && entry.is_info_line()))
+            .filter(|entry| self.matches_active_filter(entry))
     }
 
     /// Project the newest matching rows (capped at `max_rows`) for display in Slint.
     #[must_use]
     pub fn project_rows(&self, max_rows: usize) -> Vec<EngineLogRowView> {
-        let matched: Vec<&StoredLogEntry> = self.filtered_entries().collect();
-        let start = matched.len().saturating_sub(max_rows);
-        matched[start..]
+        if max_rows == 0 {
+            return Vec::new();
+        }
+        let mut rows: Vec<EngineLogRowView> = self
+            .entries
             .iter()
-            .map(|entry| EngineLogRowView {
-                timestamp: entry.formatted_timestamp(),
-                source: entry.source.clone(),
-                badge: entry.direction_badge(),
-                direction_code: entry.direction_code(),
-                text: entry.line.clone(),
-            })
-            .collect()
+            .rev()
+            .filter(|entry| self.matches_active_filter(entry))
+            .take(max_rows)
+            .map(Self::row_view)
+            .collect();
+        rows.reverse();
+        rows
+    }
+
+    /// Project only matching entries with `seq > after_seq` (capped at the newest `max_rows`).
+    ///
+    /// Returns an empty `Vec` when no matching entries arrived after `after_seq` (for example,
+    /// when `hide_info` is active and only `info` lines were appended).
+    #[must_use]
+    pub fn project_rows_after(&self, after_seq: u64, max_rows: usize) -> Vec<EngineLogRowView> {
+        if max_rows == 0 {
+            return Vec::new();
+        }
+        let mut rows: Vec<EngineLogRowView> = self
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| entry.seq > after_seq)
+            .filter(|entry| self.matches_active_filter(entry))
+            .take(max_rows)
+            .map(Self::row_view)
+            .collect();
+        rows.reverse();
+        rows
+    }
+
+    fn row_view(entry: &StoredLogEntry) -> EngineLogRowView {
+        EngineLogRowView {
+            timestamp: entry.formatted_timestamp(),
+            source: entry.source.clone(),
+            badge: entry.direction_badge(),
+            direction_code: entry.direction_code(),
+            text: entry.line.clone(),
+        }
     }
 
     /// Concise summary line for the viewer header/footer.
@@ -408,6 +461,43 @@ mod tests {
         log.filter = EngineLogFilter::ToEngine;
         let exported = log.export_filtered_text();
         assert_eq!(exported, "[00:00.100] [SF] >> go infinite\n");
+    }
+
+    #[test]
+    fn incremental_projection_filters_by_cursor_and_clear_bumps_generation() {
+        let mut log = EngineIoLog::new();
+        assert_eq!(log.latest_seq(), 0);
+        let gen0 = log.generation();
+
+        log.push_at(
+            "SF",
+            entry(UciLogDirection::ToEngine, "go infinite"),
+            Duration::from_millis(10),
+        );
+        let seq1 = log.latest_seq();
+        assert_eq!(seq1, 1);
+
+        log.hide_info = true;
+        log.push_at(
+            "SF",
+            entry(UciLogDirection::FromEngine, "info depth 1 score cp 10"),
+            Duration::from_millis(20),
+        );
+        // Only a hidden info line arrived -> incremental delta is empty.
+        assert!(log.project_rows_after(seq1, 100).is_empty());
+
+        log.push_at(
+            "SF",
+            entry(UciLogDirection::FromEngine, "bestmove e2e4"),
+            Duration::from_millis(30),
+        );
+        let delta = log.project_rows_after(seq1, 100);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].text, "bestmove e2e4");
+
+        log.clear();
+        assert_ne!(log.generation(), gen0);
+        assert!(log.project_rows_after(0, 100).is_empty());
     }
 
     #[test]

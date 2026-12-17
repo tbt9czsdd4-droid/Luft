@@ -577,6 +577,14 @@ struct UiController {
     engine_log_window: Option<slint::Weak<EngineLogWindow>>,
     /// True while the Engine I/O Log viewer window is currently shown.
     engine_log_visible: bool,
+    /// Persistent Slint row model for the virtualized Engine I/O Log `ListView`.
+    engine_log_rows_model: Rc<VecModel<EngineLogRow>>,
+    /// Snapshot of the log buffer state currently reflected in `engine_log_rows_model`.
+    engine_log_synced_seq: u64,
+    engine_log_synced_gen: u64,
+    engine_log_synced_filter: EngineLogFilter,
+    engine_log_synced_hide_info: bool,
+    engine_log_model_initialized: bool,
     /// Optional quick action attached to the current status/error banner.
     banner_action: Option<BannerAction>,
     analysis: AnalysisCache,
@@ -662,6 +670,12 @@ impl UiController {
             engine_io_log: EngineIoLog::new(),
             engine_log_window: None,
             engine_log_visible: false,
+            engine_log_rows_model: Rc::new(VecModel::default()),
+            engine_log_synced_seq: 0,
+            engine_log_synced_gen: 0,
+            engine_log_synced_filter: EngineLogFilter::All,
+            engine_log_synced_hide_info: false,
+            engine_log_model_initialized: false,
             banner_action: None,
             analysis: AnalysisCache::new(),
             last_analysis_engine_name: None,
@@ -701,8 +715,9 @@ impl UiController {
         self.preferences = Some(pref);
     }
 
-    fn set_engine_log_window(&mut self, log_win: slint::Weak<EngineLogWindow>) {
-        self.engine_log_window = Some(log_win);
+    fn set_engine_log_window(&mut self, log_win: &EngineLogWindow) {
+        log_win.set_rows(ModelRc::from(self.engine_log_rows_model.clone()));
+        self.engine_log_window = Some(log_win.as_weak());
     }
 
     fn spawn_engine_session(&self, profile: &EngineProfile) -> Result<EngineSession> {
@@ -1869,6 +1884,7 @@ impl UiController {
         let mut needs_menu = false;
         let mut needs_progress = false;
         let mut needs_window_title = false;
+        let mut needs_engine_log = false;
         let mut finished_banner: Option<(String, bool)> = None;
 
         for event in events {
@@ -1880,7 +1896,7 @@ impl UiController {
                         .map_or("Batch", |b| b.engine_name.as_str())
                         .to_owned();
                     self.engine_io_log.push(&source, entry);
-                    self.sync_engine_log_window(true);
+                    needs_engine_log = true;
                 }
                 BatchEvent::Search(action) => {
                     if self.analysis.apply(&action).is_some() {
@@ -1995,6 +2011,9 @@ impl UiController {
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
             self.sync_eval_graph(window);
+        }
+        if needs_engine_log {
+            self.sync_engine_log_window(true);
         }
         if self.state.game_analysis_open() {
             self.sync_game_analysis_dialog(window, false);
@@ -3056,7 +3075,7 @@ impl UiController {
             .and_then(slint::Weak::upgrade)
         {
             log_win.set_copy_notice(SharedString::new());
-            self.populate_engine_log_window(&log_win, true);
+            self.populate_engine_log_window(&log_win, true, true);
             if let Err(err) = log_win.show() {
                 eprintln!("luft: failed to open Engine I/O Log window: {err}");
             } else {
@@ -3065,7 +3084,7 @@ impl UiController {
         }
     }
 
-    fn sync_engine_log_window(&self, scroll_if_auto: bool) {
+    fn sync_engine_log_window(&mut self, scroll_on_new_rows: bool) {
         if !self.engine_log_visible {
             return;
         }
@@ -3076,10 +3095,15 @@ impl UiController {
         else {
             return;
         };
-        self.populate_engine_log_window(&log_win, scroll_if_auto);
+        self.populate_engine_log_window(&log_win, scroll_on_new_rows, false);
     }
 
-    fn populate_engine_log_window(&self, log_win: &EngineLogWindow, scroll_if_auto: bool) {
+    fn populate_engine_log_window(
+        &mut self,
+        log_win: &EngineLogWindow,
+        scroll_on_new_rows: bool,
+        force_scroll: bool,
+    ) {
         log_win.set_capture_enabled(self.state.engine_io_logging());
         let status = if let Some(session) = &self.engine {
             format!("{} · {}", session.display_name(), session.state_label())
@@ -3095,23 +3119,85 @@ impl UiController {
         log_win.set_hide_info(self.engine_io_log.hide_info);
         log_win.set_auto_scroll(self.engine_io_log.auto_scroll);
 
-        let projected = self.engine_io_log.project_rows(MAX_VISIBLE_LOG_ROWS);
-        let visible_count = projected.len();
-        let rows: Vec<EngineLogRow> = projected
-            .into_iter()
-            .map(|row| EngineLogRow {
-                timestamp: SharedString::from(row.timestamp),
-                source: SharedString::from(row.source),
-                badge: SharedString::from(row.badge),
-                direction_code: row.direction_code,
-                text: SharedString::from(row.text),
-            })
-            .collect();
-        log_win.set_rows(ModelRc::new(VecModel::from(rows)));
+        let cur_seq = self.engine_io_log.latest_seq();
+        let cur_gen = self.engine_io_log.generation();
+        let cur_filter = self.engine_io_log.filter;
+        let cur_hide_info = self.engine_io_log.hide_info;
+
+        let full_rebuild = !self.engine_log_model_initialized
+            || cur_gen != self.engine_log_synced_gen
+            || cur_filter != self.engine_log_synced_filter
+            || cur_hide_info != self.engine_log_synced_hide_info
+            || cur_seq < self.engine_log_synced_seq;
+
+        let mut rows_changed = false;
+        if full_rebuild {
+            let projected = self.engine_io_log.project_rows(MAX_VISIBLE_LOG_ROWS);
+            let rows: Vec<EngineLogRow> = projected
+                .into_iter()
+                .map(|row| EngineLogRow {
+                    timestamp: SharedString::from(row.timestamp),
+                    source: SharedString::from(row.source),
+                    badge: SharedString::from(row.badge),
+                    direction_code: row.direction_code,
+                    text: SharedString::from(row.text),
+                })
+                .collect();
+            self.engine_log_rows_model.set_vec(rows);
+            log_win.set_selected_index(-1);
+            log_win.set_selected_line_text(SharedString::new());
+            rows_changed = true;
+        } else if cur_seq > self.engine_log_synced_seq {
+            let delta = self
+                .engine_io_log
+                .project_rows_after(self.engine_log_synced_seq, MAX_VISIBLE_LOG_ROWS);
+            if !delta.is_empty() {
+                let current_len = self.engine_log_rows_model.row_count();
+                let new_rows = delta.into_iter().map(|row| EngineLogRow {
+                    timestamp: SharedString::from(row.timestamp),
+                    source: SharedString::from(row.source),
+                    badge: SharedString::from(row.badge),
+                    direction_code: row.direction_code,
+                    text: SharedString::from(row.text),
+                });
+                if current_len + new_rows.len() <= MAX_VISIBLE_LOG_ROWS {
+                    for row in new_rows {
+                        self.engine_log_rows_model.push(row);
+                    }
+                } else {
+                    let drop_count = (current_len + new_rows.len()) - MAX_VISIBLE_LOG_ROWS;
+                    let mut combined =
+                        Vec::with_capacity(MAX_VISIBLE_LOG_ROWS.min(current_len + new_rows.len()));
+                    for idx in drop_count..current_len {
+                        if let Some(existing) = self.engine_log_rows_model.row_data(idx) {
+                            combined.push(existing);
+                        }
+                    }
+                    combined.extend(new_rows);
+                    self.engine_log_rows_model.set_vec(combined);
+                    // Keep any selected-line inspector text readable, but clear stale row index.
+                    let sel = log_win.get_selected_index();
+                    if sel >= 0 {
+                        let shifted = sel - drop_count as i32;
+                        log_win.set_selected_index(if shifted >= 0 { shifted } else { -1 });
+                    }
+                }
+                rows_changed = true;
+            }
+        }
+
+        self.engine_log_synced_seq = cur_seq;
+        self.engine_log_synced_gen = cur_gen;
+        self.engine_log_synced_filter = cur_filter;
+        self.engine_log_synced_hide_info = cur_hide_info;
+        self.engine_log_model_initialized = true;
+
+        let visible_count = self.engine_log_rows_model.row_count();
         log_win.set_summary_text(SharedString::from(
             self.engine_io_log.summary_text(visible_count),
         ));
-        if scroll_if_auto && self.engine_io_log.auto_scroll {
+        if self.engine_io_log.auto_scroll && (force_scroll || (scroll_on_new_rows && rows_changed))
+        {
             log_win.invoke_scroll_to_bottom();
         }
     }
@@ -6291,9 +6377,7 @@ fn wire_engine_log_callbacks(
     log_window: &EngineLogWindow,
     controller: Rc<RefCell<UiController>>,
 ) {
-    controller
-        .borrow_mut()
-        .set_engine_log_window(log_window.as_weak());
+    controller.borrow_mut().set_engine_log_window(log_window);
 
     {
         let main_weak = main_window.as_weak();
@@ -6318,7 +6402,7 @@ fn wire_engine_log_callbacks(
             ctrl.engine_io_log.filter = filter;
             if let Some(log_win) = log_weak.upgrade() {
                 log_win.set_copy_notice(SharedString::new());
-                ctrl.populate_engine_log_window(&log_win, false);
+                ctrl.populate_engine_log_window(&log_win, false, false);
             }
         });
     }
@@ -6331,7 +6415,7 @@ fn wire_engine_log_callbacks(
             ctrl.engine_io_log.hide_info = !ctrl.engine_io_log.hide_info;
             if let Some(log_win) = log_weak.upgrade() {
                 log_win.set_copy_notice(SharedString::new());
-                ctrl.populate_engine_log_window(&log_win, false);
+                ctrl.populate_engine_log_window(&log_win, false, false);
             }
         });
     }
@@ -6341,9 +6425,10 @@ fn wire_engine_log_callbacks(
         let controller = Rc::clone(&controller);
         log_window.on_auto_scroll_toggled(move || {
             let mut ctrl = controller.borrow_mut();
-            ctrl.engine_io_log.auto_scroll = !ctrl.engine_io_log.auto_scroll;
+            let auto_scroll = !ctrl.engine_io_log.auto_scroll;
+            ctrl.engine_io_log.auto_scroll = auto_scroll;
             if let Some(log_win) = log_weak.upgrade() {
-                ctrl.populate_engine_log_window(&log_win, ctrl.engine_io_log.auto_scroll);
+                ctrl.populate_engine_log_window(&log_win, false, auto_scroll);
             }
         });
     }
@@ -6377,12 +6462,32 @@ fn wire_engine_log_callbacks(
     {
         let log_weak = log_window.as_weak();
         let controller = Rc::clone(&controller);
+        log_window.on_copy_line_requested(move |line| {
+            let Some(log_win) = log_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            match ctrl.clipboard.set_text(line.as_str()) {
+                Ok(()) => {
+                    log_win.set_copy_notice(SharedString::from("Copied line"));
+                }
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    log_win.set_copy_notice(SharedString::from("Failed to copy to clipboard"));
+                }
+            }
+        });
+    }
+
+    {
+        let log_weak = log_window.as_weak();
+        let controller = Rc::clone(&controller);
         log_window.on_clear_requested(move || {
             let mut ctrl = controller.borrow_mut();
             ctrl.engine_io_log.clear();
             if let Some(log_win) = log_weak.upgrade() {
                 log_win.set_copy_notice(SharedString::new());
-                ctrl.populate_engine_log_window(&log_win, false);
+                ctrl.populate_engine_log_window(&log_win, false, false);
             }
         });
     }
@@ -10123,6 +10228,30 @@ mod tests {
         assert!(copied.contains(">> uci"), "{copied}");
         assert!(!copied.contains("info depth 12"), "{copied}");
         assert!(copied.contains("ERR fatal weights error"), "{copied}");
+
+        // Copy Line callback copies a single inspected line to the clipboard.
+        log_win.invoke_copy_line_requested(SharedString::from("[00:00.000] [Mock] >> uci"));
+        assert_eq!(
+            clip_writes.borrow().last().map(String::as_str),
+            Some("[00:00.000] [Mock] >> uci")
+        );
+
+        // Sliding window caps visible rows cleanly at MAX_VISIBLE_LOG_ROWS under a burst.
+        log_win.invoke_hide_info_toggled(); // show all again
+        {
+            let mut ctrl = controller.borrow_mut();
+            for idx in 0..(MAX_VISIBLE_LOG_ROWS + 25) {
+                ctrl.engine_io_log.push(
+                    "Mock",
+                    UciLogEntry {
+                        direction: UciLogDirection::FromEngine,
+                        line: format!("info depth {idx} score cp 12 pv e2e4"),
+                    },
+                );
+            }
+            ctrl.sync_engine_log_window(true);
+        }
+        assert_eq!(log_win.get_rows().row_count(), MAX_VISIBLE_LOG_ROWS);
 
         // Clear empties rows and summary; closing hides cleanly without crashing.
         log_win.invoke_clear_requested();

@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 
 export struct EngineLogRow {
     timestamp: string,
@@ -109,12 +109,15 @@ export component EngineLogWindow inherits Window {
     in property <[EngineLogRow]> rows;
     in property <string> summary-text: "0 lines";
     in property <string> copy-notice: "";
+    in-out property <int> selected-index: -1;
+    in-out property <string> selected-line-text: "";
 
     callback capture-toggled();
     callback filter-selected(int);
     callback hide-info-toggled();
     callback auto-scroll-toggled();
     callback copy-requested();
+    callback copy-line-requested(string);
     callback clear-requested();
     callback close-requested();
 
@@ -123,10 +126,10 @@ export component EngineLogWindow inherits Window {
     }
 
     public function scroll-to-bottom() {
-        if (log-scroll.content-height > log-scroll.visible-height) {
-            log-scroll.content-y = log-scroll.visible-height - log-scroll.content-height;
+        if (root.rows.length * 22px > log-list.visible-height) {
+            log-list.content-y = log-list.visible-height - (root.rows.length * 22px);
         } else {
-            log-scroll.content-y = 0px;
+            log-list.content-y = 0px;
         }
     }
 
@@ -301,96 +304,102 @@ export component EngineLogWindow inherits Window {
                 }
             }
 
-            // Scrollable log body.
+            // Virtualized log body (fixed 22px rows so Slint only renders the visible viewport).
             Rectangle {
                 vertical-stretch: 1;
                 background: #11141a;
                 clip: true;
 
-                log-scroll := ScrollView {
+                log-list := ListView {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
                     height: parent.height;
-                    content-width: self.visible-width;
 
-                    VerticalLayout {
-                        width: log-scroll.visible-width;
-                        padding-left: 10px;
-                        padding-right: 12px;
-                        padding-top: 6px;
-                        padding-bottom: 8px;
-                        spacing: 2px;
+                    for row[idx] in root.rows : Rectangle {
+                        width: log-list.visible-width;
+                        height: 22px;
+                        background: idx == root.selected-index ? #1e293b
+                            : row-touch.has-hover ? #1a1f29
+                            : row.direction-code == 2 ? #2a1419
+                            : row.direction-code == 3 ? #231e14
+                            : transparent;
 
-                        for row in root.rows : Rectangle {
-                            border-radius: 3px;
-                            background: row.direction-code == 2 ? #2a1419
-                                : row.direction-code == 3 ? #231e14
-                                : transparent;
+                        row-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.selected-index == idx) {
+                                    root.selected-index = -1;
+                                    root.selected-line-text = "";
+                                } else {
+                                    root.selected-index = idx;
+                                    root.selected-line-text = "[" + row.timestamp + "] " + (row.source != "" ? "[" + row.source + "] " : "") + row.badge + " " + row.text;
+                                }
+                            }
+                        }
 
-                            HorizontalLayout {
-                                padding-left: 4px;
-                                padding-right: 6px;
-                                padding-top: 2px;
-                                padding-bottom: 2px;
-                                spacing: 7px;
-                                alignment: start;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            padding-top: 3px;
+                            padding-bottom: 3px;
+                            spacing: 7px;
+                            alignment: start;
+
+                            Text {
+                                width: 68px;
+                                text: row.timestamp;
+                                color: #64748b;
+                                font-size: 11px;
+                                font-family: "monospace";
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                width: 34px;
+                                height: 16px;
+                                border-radius: 3px;
+                                background: row.direction-code == 0 ? #1e3a8a
+                                    : row.direction-code == 1 ? #14532d
+                                    : row.direction-code == 2 ? #7f1d1d
+                                    : #78350f;
 
                                 Text {
-                                    width: 68px;
-                                    text: row.timestamp;
-                                    color: #64748b;
-                                    font-size: 11px;
-                                    font-family: "monospace";
-                                    vertical-alignment: top;
-                                }
-
-                                Rectangle {
-                                    width: 34px;
-                                    height: 16px;
-                                    border-radius: 3px;
-                                    background: row.direction-code == 0 ? #1e3a8a
-                                        : row.direction-code == 1 ? #14532d
-                                        : row.direction-code == 2 ? #7f1d1d
-                                        : #78350f;
-
-                                    Text {
-                                        width: 100%;
-                                        height: 100%;
-                                        text: row.badge;
-                                        color: row.direction-code == 0 ? #bfdbfe
-                                            : row.direction-code == 1 ? #bbf7d0
-                                            : row.direction-code == 2 ? #fecaca
-                                            : #fde68a;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        font-family: "monospace";
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                if row.source != "" : Text {
-                                    width: 96px;
-                                    text: row.source;
-                                    color: #94a3b8;
-                                    font-size: 11px;
-                                    overflow: elide;
-                                    vertical-alignment: top;
-                                }
-
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: row.text;
-                                    color: row.direction-code == 0 ? #dbeafe
+                                    width: 100%;
+                                    height: 100%;
+                                    text: row.badge;
+                                    color: row.direction-code == 0 ? #bfdbfe
+                                        : row.direction-code == 1 ? #bbf7d0
                                         : row.direction-code == 2 ? #fecaca
-                                        : row.direction-code == 3 ? #fde68a
-                                        : #e2e8f0;
-                                    font-size: 11px;
+                                        : #fde68a;
+                                    font-size: 10px;
+                                    font-weight: 700;
                                     font-family: "monospace";
-                                    wrap: word-wrap;
-                                    vertical-alignment: top;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
+                            }
+
+                            if row.source != "" : Text {
+                                width: 96px;
+                                text: row.source;
+                                color: #94a3b8;
+                                font-size: 11px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: row.text;
+                                color: row.direction-code == 0 ? #dbeafe
+                                    : row.direction-code == 2 ? #fecaca
+                                    : row.direction-code == 3 ? #fde68a
+                                    : #e2e8f0;
+                                font-size: 11px;
+                                font-family: "monospace";
+                                overflow: elide;
+                                vertical-alignment: center;
                             }
                         }
                     }
@@ -419,6 +428,53 @@ export component EngineLogWindow inherits Window {
                         font-size: 11px;
                         wrap: word-wrap;
                         horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Selected line full-text inspector (only 1 wrapped Text element when a row is clicked).
+            if root.selected-line-text != "" : Rectangle {
+                background: #171b24;
+
+                Rectangle {
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #334155;
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.selected-line-text;
+                        color: #e2e8f0;
+                        font-size: 11px;
+                        font-family: "monospace";
+                        wrap: word-wrap;
+                    }
+
+                    LogActionButton {
+                        height: 24px;
+                        label: "Copy Line";
+                        clicked => {
+                            root.copy-line-requested(root.selected-line-text);
+                        }
+                    }
+
+                    LogActionButton {
+                        height: 24px;
+                        label: "×";
+                        clicked => {
+                            root.selected-index = -1;
+                            root.selected-line-text = "";
+                        }
                     }
                 }
             }
