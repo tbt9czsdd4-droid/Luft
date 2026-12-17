@@ -35,9 +35,6 @@ use luft_engine::{EngineIdentity, SearchLimit, SearchRequest, UciOptionKind};
 use slint::platform::Key as SlintKey;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
-mod spike_draw;
-mod spike_engine;
-
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ui {
     slint::include_modules!();
@@ -2361,131 +2358,125 @@ fn slint_text_to_key(text: &str, ctrl_or_meta: bool) -> Option<Key> {
     }
 }
 
-fn wire_ui_callbacks(
-    window: &MainWindow,
-    controller: Rc<RefCell<UiController>>,
-    wire_board_pointer: bool,
-) {
-    if wire_board_pointer {
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_left_down(move |nx, ny, plain_click| {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                let UiController {
-                    ref mut state,
-                    ref mut pointer,
-                    ref head_moves,
-                    ..
-                } = *ctrl;
-                let effects = pointer.on_left_down(nx, ny, plain_click, state, head_moves);
-                ctrl.apply_effects(&effects, &win);
-            });
-        }
+fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>) {
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_left_down(move |nx, ny, plain_click| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let UiController {
+                ref mut state,
+                ref mut pointer,
+                ref head_moves,
+                ..
+            } = *ctrl;
+            let effects = pointer.on_left_down(nx, ny, plain_click, state, head_moves);
+            ctrl.apply_effects(&effects, &win);
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_pointer_move(move |nx, ny| {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                let flipped = ctrl.state.board_flipped();
-                match ctrl.pointer.on_pointer_move(nx, ny, flipped) {
-                    PointerMoveUpdate::None => {}
-                    PointerMoveUpdate::GhostOnly => ctrl.sync_drag_ghost(&win),
-                    PointerMoveUpdate::BoardAndGhost => ctrl.sync_board(&win),
-                    PointerMoveUpdate::DrawingsOnly => ctrl.sync_user_drawings(&win),
-                }
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_pointer_move(move |nx, ny| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let flipped = ctrl.state.board_flipped();
+            match ctrl.pointer.on_pointer_move(nx, ny, flipped) {
+                PointerMoveUpdate::None => {}
+                PointerMoveUpdate::GhostOnly => ctrl.sync_drag_ghost(&win),
+                PointerMoveUpdate::BoardAndGhost => ctrl.sync_board(&win),
+                PointerMoveUpdate::DrawingsOnly => ctrl.sync_user_drawings(&win),
+            }
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_left_up(move |nx, ny| {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                let UiController {
-                    ref mut state,
-                    ref mut pointer,
-                    ..
-                } = *ctrl;
-                let effects = pointer.on_left_up(nx, ny, state);
-                ctrl.apply_effects(&effects, &win);
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_left_up(move |nx, ny| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let UiController {
+                ref mut state,
+                ref mut pointer,
+                ..
+            } = *ctrl;
+            let effects = pointer.on_left_up(nx, ny, state);
+            ctrl.apply_effects(&effects, &win);
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_left_cancel(move || {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                if ctrl.pointer.on_cancel() {
-                    ctrl.sync_board(&win);
-                }
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_left_cancel(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.pointer.on_cancel() {
+                ctrl.sync_board(&win);
+            }
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_right_down(move |nx, ny, ctrl_mod, meta, alt, shift| {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                let UiController {
-                    ref state,
-                    ref mut pointer,
-                    ..
-                } = *ctrl;
-                if pointer.on_right_down(nx, ny, ctrl_mod, meta, alt, shift, state) {
-                    ctrl.sync_user_drawings(&win);
-                }
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_right_down(move |nx, ny, ctrl_mod, meta, alt, shift| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let UiController {
+                ref state,
+                ref mut pointer,
+                ..
+            } = *ctrl;
+            if pointer.on_right_down(nx, ny, ctrl_mod, meta, alt, shift, state) {
+                ctrl.sync_user_drawings(&win);
+            }
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_right_up(move |nx, ny| {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                let UiController {
-                    ref mut state,
-                    ref mut pointer,
-                    ..
-                } = *ctrl;
-                let effects = pointer.on_right_up(nx, ny, state);
-                ctrl.apply_effects(&effects, &win);
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_right_up(move |nx, ny| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            let UiController {
+                ref mut state,
+                ref mut pointer,
+                ..
+            } = *ctrl;
+            let effects = pointer.on_right_up(nx, ny, state);
+            ctrl.apply_effects(&effects, &win);
+        });
+    }
 
-        {
-            let win_weak = window.as_weak();
-            let controller = Rc::clone(&controller);
-            window.on_board_right_cancel(move || {
-                let Some(win) = win_weak.upgrade() else {
-                    return;
-                };
-                let mut ctrl = controller.borrow_mut();
-                if ctrl.pointer.on_right_cancel() {
-                    ctrl.sync_user_drawings(&win);
-                }
-            });
-        }
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_board_right_cancel(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.pointer.on_right_cancel() {
+                ctrl.sync_user_drawings(&win);
+            }
+        });
     }
 
     {
@@ -4286,8 +4277,6 @@ fn main() -> Result<()> {
     let _core = luft_core::CRATE_NAME;
     let _engine_core = luft_engine::core_crate_name();
 
-    let cli = spike_engine::parse_cli_args(std::env::args().skip(1))?;
-
     let config = ConfigStore::load();
     let roots = AssetRoots::discover(config.path());
     let board = config.config().board.clone();
@@ -4308,8 +4297,8 @@ fn main() -> Result<()> {
         .set_active_theme(theme, theme_texture);
     show_startup_warnings(&window, &asset_warnings);
 
-    // Keep file I/O drain timer and temporary M0.3/M0.4 guards alive for the duration of `window.run()`.
-    wire_ui_callbacks(&window, Rc::clone(&controller), !cli.spike_draw);
+    // Keep file I/O and engine drain timers alive for the duration of `window.run()`.
+    wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
     let file_io_timer = Timer::default();
     {
@@ -4333,16 +4322,6 @@ fn main() -> Result<()> {
             }
         });
     }
-    let _spike_draw_timer = if cli.spike_draw {
-        Some(spike_draw::attach(&window))
-    } else {
-        None
-    };
-    let _spike_engine_guard = if let Some(ref engine_cli) = cli.spike_engine {
-        Some(spike_engine::attach(&window, engine_cli)?)
-    } else {
-        None
-    };
 
     window.run().context("Slint event loop exited with error")
 }
@@ -4617,7 +4596,7 @@ mod tests {
         ));
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         let press_space = || {
             sw_window.dispatch_event(WindowEvent::KeyPressed {
                 text: SharedString::from(" "),
@@ -5053,7 +5032,7 @@ mod tests {
         )));
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
 
         // Pressing Ctrl+C at root must copy the starting FEN EXACTLY ONCE (no double-fire with MenuBar shortcut).
         sw_window.dispatch_event(WindowEvent::KeyPressed {
@@ -5552,7 +5531,7 @@ mod tests {
         let window = MainWindow::new().expect("MainWindow");
         let pref = PreferencesWindow::new().expect("PreferencesWindow");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
 
         // Shortcuts tab is populated read-only and includes Ctrl+,.
@@ -5709,7 +5688,7 @@ mod tests {
         let window = MainWindow::new().expect("MainWindow");
         let pref = PreferencesWindow::new().expect("PreferencesWindow");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
 
         // Opening Preferences populates piece-set and board-theme swatch grids lazily.
@@ -5876,7 +5855,7 @@ mod tests {
         let window = MainWindow::new().expect("MainWindow");
         let pref = PreferencesWindow::new().expect("PreferencesWindow");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
 
         // Starts with zero engines.
@@ -6154,7 +6133,7 @@ mod tests {
         let window = MainWindow::new().expect("MainWindow");
         let pref = PreferencesWindow::new().expect("PreferencesWindow");
         controller.borrow_mut().sync_all(&window);
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
 
         // Startup must not probe engines until Preferences is opened.
@@ -6352,7 +6331,7 @@ mod tests {
                 events: Rc::new(RefCell::new(Vec::new())),
             }),
         )));
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         controller.borrow_mut().sync_all(&window);
 
         let drawing_argbs = || -> Vec<u32> {
@@ -6487,7 +6466,7 @@ mod tests {
                 events: Rc::new(RefCell::new(Vec::new())),
             }),
         )));
-        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
         controller.borrow_mut().sync_all(&window);
 
         // Load a PGN with prose, clock/eval tags, drawings, and a nested variation.

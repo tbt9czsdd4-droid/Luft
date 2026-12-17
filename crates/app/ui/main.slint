@@ -282,15 +282,6 @@ export component MainWindow inherits Window {
     in property <string> status-banner-text: "";
     in property <bool> status-banner-is-error: false;
 
-    // Temporary M0.3 spike properties (disabled unless launched with `--spike-draw`).
-    in property <bool> spike-draw-enabled: false;
-    in property <string> spike-status: "";
-
-    // Temporary M0.4 engine spike properties (disabled unless launched with `--spike-engine`).
-    in property <bool> spike-engine-enabled: false;
-    in property <string> spike-engine-header: "";
-    in property <string> spike-engine-info: "";
-
     // Pointer, move-list, navigation & keyboard callbacks into Rust.
     callback board-left-down(float, float, bool);
     callback board-left-up(float, float);
@@ -319,10 +310,7 @@ export component MainWindow inherits Window {
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
-    property <length> draw-hud-height: root.spike-draw-enabled ? 28px : 0px;
-    property <length> engine-hud-height: root.spike-engine-enabled ? 46px : 0px;
-    property <length> hud-height: draw-hud-height + engine-hud-height;
-    property <length> content-height: Math.max(0px, key-handler.height - hud-height);
+    property <length> content-height: Math.max(0px, key-handler.height);
     property <length> panel-width: Math.max(260px, Math.min(340px, key-handler.width * 0.31));
     property <length> board-area-width: Math.max(0px, key-handler.width - panel-width);
     // Evaluation bar beside the board; its width depends only on the window height.
@@ -2119,57 +2107,6 @@ export component MainWindow inherits Window {
             x: board-x + root.drag-x * board-size - self.width / 2;
             y: board-y + root.drag-y * board-size - self.height / 2;
             image-fit: contain;
-        }
-
-        if root.spike-draw-enabled : spike-hud := Rectangle {
-            x: 0px;
-            y: parent.height - hud-height;
-            width: parent.width;
-            height: draw-hud-height;
-            background: #15171a;
-
-            Text {
-                x: 12px;
-                width: parent.width - 24px;
-                height: parent.height;
-                vertical-alignment: center;
-                color: #d4d8df;
-                font-size: 12px;
-                overflow: elide;
-                text: root.spike-status;
-            }
-        }
-
-        if root.spike-engine-enabled : spike-engine-hud := Rectangle {
-            x: 0px;
-            y: parent.height - engine-hud-height;
-            width: parent.width;
-            height: engine-hud-height;
-            background: #111418;
-
-            Text {
-                x: 12px;
-                y: 4px;
-                width: parent.width - 24px;
-                height: 18px;
-                vertical-alignment: center;
-                color: #9ec5fe;
-                font-size: 12px;
-                overflow: elide;
-                text: root.spike-engine-header;
-            }
-
-            Text {
-                x: 12px;
-                y: 24px;
-                width: parent.width - 24px;
-                height: 18px;
-                vertical-alignment: center;
-                color: #d4d8df;
-                font-size: 11px;
-                overflow: elide;
-                text: root.spike-engine-info;
-            }
         }
 
         // Multi-game PGN picker dialog overlay.

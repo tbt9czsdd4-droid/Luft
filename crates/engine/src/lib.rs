@@ -5,7 +5,6 @@
 pub mod parse;
 pub mod process;
 pub mod search;
-pub mod spike;
 
 pub use parse::{
     EngineLine, Info, UciOption, UciOptionKind, VerboseBound, VerboseMoveStats, VerboseTarget,
