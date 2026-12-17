@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::arrows::ArrowLabel;
 use crate::eval_bar::EvalBarSide;
+use crate::file_io::PathPickTarget;
 use crate::preferences::PreferenceUpdate;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
 
@@ -144,4 +145,9 @@ pub enum Action {
     OpenPreferences,
     /// Apply and persist a setting changed in the Preferences window.
     UpdatePreference(PreferenceUpdate),
+    /// Open a non-blocking OS file or folder chooser for an engine profile field.
+    PickEnginePath {
+        target: PathPickTarget,
+        initial_dir: Option<PathBuf>,
+    },
 }

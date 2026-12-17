@@ -50,6 +50,16 @@ export struct BoardThemeRow {
     items: [BoardThemeOption],
 }
 
+export struct EngineProfileItem {
+    id: string,
+    name: string,
+    path-display: string,
+    missing-path: bool,
+    kind-badge: string,
+    is-active: bool,
+    is-selected: bool,
+}
+
 component PrefButton inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -209,7 +219,7 @@ component StepperRow inherits Rectangle {
             }
 
             Rectangle {
-                width: 62px;
+                width: 74px;
                 height: 26px;
                 border-radius: 4px;
                 background: #181b21;
@@ -248,6 +258,48 @@ component PrefCard inherits Rectangle {
         padding: 14px;
         spacing: 10px;
         @children
+    }
+}
+
+component PrefTextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    callback submitted(string);
+
+    height: 30px;
+    border-radius: 5px;
+    background: #181b21;
+    border-width: 1px;
+    border-color: field.has-focus ? #3b82f6 : #39414e;
+
+    if root.text == "" : Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder;
+        color: #64748b;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    field := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        color: #f1f5f9;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => {
+            root.submitted(root.text);
+        }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.submitted(root.text);
+            }
+        }
     }
 }
 
@@ -532,8 +584,34 @@ export component PreferencesWindow inherits Window {
     in property <[BoardThemeRow]> more-theme-rows;
     in property <string> user-assets-hint: "";
 
-    // Placeholder summary for M5.4 tab.
-    in property <string> engines-summary: "No engines configured.";
+    // Engines tab state (M5.4).
+    in property <[EngineProfileItem]> engine-profiles;
+    in property <bool> has-selected-engine: false;
+    in property <string> selected-engine-id: "";
+    in property <bool> selected-engine-is-active: false;
+    in-out property <string> engine-name-text: "";
+    in-out property <string> engine-path-text: "";
+    in-out property <string> engine-args-text: "";
+    in property <string> engine-args-error: "";
+    // 0 = Auto, 1 = Alpha-Beta, 2 = MCTS (Lc0).
+    in property <int> engine-kind-index: 0;
+    in property <bool> engine-nibbler-defaults: true;
+    in-out property <string> engine-node-limit-text: "";
+    in property <string> engine-node-limit-placeholder: "Inherit default (Unlimited)";
+    // 0 = Default, 1 = Unlimited, 2 = 1M, 3 = 5M, 4 = 10M, -1 = custom.
+    in property <int> engine-node-limit-preset: 0;
+    in property <string> engine-node-limit-error: "";
+    in property <bool> engine-show-ab-shortcuts: true;
+    in property <bool> engine-show-lc0-shortcuts: true;
+    in property <string> engine-threads-text: "Default";
+    in property <string> engine-hash-text: "Default";
+    in property <string> engine-multipv-text: "Default";
+    in-out property <string> engine-syzygy-text: "";
+    in-out property <string> engine-weights-text: "";
+    in-out property <string> engine-backend-text: "";
+    // 0 = Default, 1 = cuda-auto, 2 = cudnn-auto, 3 = blas, 4 = eigen, 5 = metal, -1 = custom.
+    in property <int> engine-backend-preset: 0;
+    in property <string> engine-extra-options-summary: "";
 
     // Analysis tab state.
     in property <bool> show-arrows: true;
@@ -565,6 +643,27 @@ export component PreferencesWindow inherits Window {
     callback highlight-last-move-toggled(bool);
     callback highlight-check-toggled(bool);
     callback show-legal-moves-toggled(bool);
+    callback engine-add-requested();
+    callback engine-selected(string);
+    callback engine-set-active-requested(string);
+    callback engine-remove-requested(string);
+    callback engine-name-submitted(string);
+    callback engine-path-submitted(string);
+    callback engine-browse-binary-requested();
+    callback engine-args-submitted(string);
+    callback engine-kind-selected(int);
+    callback engine-nibbler-defaults-toggled(bool);
+    callback engine-node-limit-submitted(string);
+    callback engine-node-limit-preset-selected(int);
+    callback engine-step-threads(int);
+    callback engine-step-hash(int);
+    callback engine-step-multipv(int);
+    callback engine-syzygy-submitted(string);
+    callback engine-browse-syzygy-requested();
+    callback engine-weights-submitted(string);
+    callback engine-browse-weights-requested();
+    callback engine-backend-submitted(string);
+    callback engine-backend-preset-selected(int);
     callback show-arrows-toggled(bool);
     callback arrow-label-selected(int);
     callback show-next-move-arrow-toggled(bool);
@@ -1177,17 +1276,30 @@ export component PreferencesWindow inherits Window {
                                 }
                             }
 
-                            // === Tab 2: Engines (M5.4–M5.5) ===
+                            // === Tab 2: Engines ===
                             if root.active-tab == 2 : VerticalLayout {
                                 spacing: 14px;
 
-                                Text {
-                                    text: "Engines";
-                                    color: #f8fafc;
-                                    font-size: 18px;
-                                    font-weight: 700;
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "Engines";
+                                        color: #f8fafc;
+                                        font-size: 18px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    PrefButton {
+                                        height: 28px;
+                                        label: "+ Add Engine";
+                                        active: true;
+                                        clicked => { root.engine-add-requested(); }
+                                    }
                                 }
 
+                                // Engine profiles list.
                                 PrefCard {
                                     Text {
                                         text: "Engine profiles";
@@ -1196,16 +1308,537 @@ export component PreferencesWindow inherits Window {
                                         font-weight: 600;
                                     }
 
-                                    Text {
-                                        text: root.engines-summary;
-                                        color: #cbd5e1;
+                                    if root.engine-profiles.length == 0 : Text {
+                                        text: "No engines configured yet. Click + Add Engine to add Stockfish, Lc0, or any UCI engine.";
+                                        color: #8b949e;
                                         font-size: 12px;
                                         wrap: word-wrap;
                                     }
 
+                                    for item in root.engine-profiles : Rectangle {
+                                        height: 52px;
+                                        border-radius: 6px;
+                                        background: item.is-selected ? #1e3a8a
+                                            : (row-touch.has-hover ? #2d3440 : #1d2128);
+                                        border-width: item.is-selected ? 2px : 1px;
+                                        border-color: item.is-selected ? #3b82f6 : #333944;
+
+                                        row-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.engine-selected(item.id); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 8px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+
+                                                    Text {
+                                                        text: item.name;
+                                                        color: #f8fafc;
+                                                        font-size: 13px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+
+                                                    Rectangle {
+                                                        height: 18px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: 4px;
+                                                        background: #2b313c;
+                                                        border-width: 1px;
+                                                        border-color: #3f4857;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 6px;
+                                                            padding-right: 6px;
+
+                                                            Text {
+                                                                text: item.kind-badge;
+                                                                color: #cbd5e1;
+                                                                font-size: 10px;
+                                                                font-weight: 600;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if item.is-active : Rectangle {
+                                                        height: 18px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: 4px;
+                                                        background: #14532d;
+                                                        border-width: 1px;
+                                                        border-color: #22c55e;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 6px;
+                                                            padding-right: 6px;
+
+                                                            Text {
+                                                                text: "Active";
+                                                                color: #dcfce7;
+                                                                font-size: 10px;
+                                                                font-weight: 700;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: item.path-display;
+                                                    color: item.missing-path ? #fca5a5 : #94a3b8;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            if !item.is-active : PrefButton {
+                                                height: 26px;
+                                                y: (parent.height - self.height) / 2;
+                                                label: "Use";
+                                                clicked => { root.engine-set-active-requested(item.id); }
+                                            }
+
+                                            PrefButton {
+                                                height: 26px;
+                                                y: (parent.height - self.height) / 2;
+                                                label: "Remove";
+                                                clicked => { root.engine-remove-requested(item.id); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Selected profile editor.
+                                if root.has-selected-engine : PrefCard {
                                     Text {
-                                        text: "Engine profile setup (binary path, arguments, Threads/Hash/WeightsFile, and dynamic UCI options) will be added in M5.4–M5.5.";
+                                        text: "Profile & Binary";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "Display name";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        PrefTextField {
+                                            text <=> root.engine-name-text;
+                                            placeholder: "e.g. Stockfish 17 or Lc0 BT4";
+                                            submitted(v) => { root.engine-name-submitted(v); }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "Engine executable";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            PrefTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.engine-path-text;
+                                                placeholder: "/usr/bin/stockfish or /path/to/lc0";
+                                                submitted(v) => { root.engine-path-submitted(v); }
+                                            }
+
+                                            PrefButton {
+                                                width: 82px;
+                                                label: "Browse...";
+                                                clicked => { root.engine-browse-binary-requested(); }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "Command-line arguments";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        PrefTextField {
+                                            text <=> root.engine-args-text;
+                                            placeholder: "Optional args (quotes supported; Lc0 gets --show-hidden automatically)";
+                                            submitted(v) => { root.engine-args-submitted(v); }
+                                        }
+
+                                        if root.engine-args-error != "" : Text {
+                                            text: root.engine-args-error;
+                                            color: #fca5a5;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Engine kind";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Auto";
+                                                active: root.engine-kind-index == 0;
+                                                clicked => { root.engine-kind-selected(0); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Alpha-Beta";
+                                                active: root.engine-kind-index == 1;
+                                                clicked => { root.engine-kind-selected(1); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "MCTS (Lc0)";
+                                                active: root.engine-kind-index == 2;
+                                                clicked => { root.engine-kind-selected(2); }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #333944;
+                                    }
+
+                                    ToggleRow {
+                                        title: "Nibbler analysis defaults";
+                                        subtitle: "Apply UCI_ShowWDL, Contempt=0, MultiPV=3 (alpha-beta) or VerboseMoveStats & MultiPV=500 (Lc0) unless overridden below";
+                                        checked: root.engine-nibbler-defaults;
+                                        toggled(v) => { root.engine-nibbler-defaults-toggled(v); }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #333944;
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Per-engine node limit";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            PrefTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.engine-node-limit-text;
+                                                placeholder: root.engine-node-limit-placeholder;
+                                                submitted(v) => { root.engine-node-limit-submitted(v); }
+                                            }
+
+                                            PrefButton {
+                                                width: 68px;
+                                                label: "Apply";
+                                                clicked => { root.engine-node-limit-submitted(root.engine-node-limit-text); }
+                                            }
+                                        }
+
+                                        if root.engine-node-limit-error != "" : Text {
+                                            text: root.engine-node-limit-error;
+                                            color: #fca5a5;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 26px;
+                                                label: "Default";
+                                                active: root.engine-node-limit-preset == 0;
+                                                clicked => { root.engine-node-limit-preset-selected(0); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 26px;
+                                                label: "Unlimited";
+                                                active: root.engine-node-limit-preset == 1;
+                                                clicked => { root.engine-node-limit-preset-selected(1); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 26px;
+                                                label: "1M";
+                                                active: root.engine-node-limit-preset == 2;
+                                                clicked => { root.engine-node-limit-preset-selected(2); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 26px;
+                                                label: "5M";
+                                                active: root.engine-node-limit-preset == 3;
+                                                clicked => { root.engine-node-limit-preset-selected(3); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 26px;
+                                                label: "10M";
+                                                active: root.engine-node-limit-preset == 4;
+                                                clicked => { root.engine-node-limit-preset-selected(4); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Common UCI option shortcuts.
+                                if root.has-selected-engine : PrefCard {
+                                    Text {
+                                        text: "Common UCI options";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Saved under uci_options and sent live to the active engine. Eval-affecting options (MultiPV, SyzygyPath, WeightsFile) invalidate cached analysis.";
                                         color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    StepperRow {
+                                        title: "Threads";
+                                        subtitle: "CPU worker threads (step down past 1 for engine default)";
+                                        value-text: root.engine-threads-text;
+                                        decrement => { root.engine-step-threads(-1); }
+                                        increment => { root.engine-step-threads(1); }
+                                    }
+
+                                    if root.engine-show-ab-shortcuts : StepperRow {
+                                        title: "Hash";
+                                        subtitle: "Transposition table size in MB (alpha-beta)";
+                                        value-text: root.engine-hash-text;
+                                        decrement => { root.engine-step-hash(-1); }
+                                        increment => { root.engine-step-hash(1); }
+                                    }
+
+                                    if root.engine-show-ab-shortcuts : StepperRow {
+                                        title: "MultiPV";
+                                        subtitle: "Number of candidate lines (Nibbler default is 3 for alpha-beta)";
+                                        value-text: root.engine-multipv-text;
+                                        decrement => { root.engine-step-multipv(-1); }
+                                        increment => { root.engine-step-multipv(1); }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "SyzygyPath";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.engine-syzygy-text;
+                                                placeholder: "Optional folder containing Syzygy tablebases";
+                                                submitted(v) => { root.engine-syzygy-submitted(v); }
+                                            }
+
+                                            PrefButton {
+                                                width: 78px;
+                                                label: "Browse...";
+                                                clicked => { root.engine-browse-syzygy-requested(); }
+                                            }
+
+                                            if root.engine-syzygy-text != "" : PrefButton {
+                                                width: 54px;
+                                                label: "Clear";
+                                                clicked => { root.engine-syzygy-submitted(""); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.engine-show-lc0-shortcuts : Rectangle {
+                                        height: 1px;
+                                        background: #333944;
+                                    }
+
+                                    if root.engine-show-lc0-shortcuts : Text {
+                                        text: "LC0 / MCTS SHORTCUTS";
+                                        color: #8b949e;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.6px;
+                                    }
+
+                                    if root.engine-show-lc0-shortcuts : VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "WeightsFile";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.engine-weights-text;
+                                                placeholder: "Path to Lc0 neural network weights (.pb.gz)";
+                                                submitted(v) => { root.engine-weights-submitted(v); }
+                                            }
+
+                                            PrefButton {
+                                                width: 78px;
+                                                label: "Browse...";
+                                                clicked => { root.engine-browse-weights-requested(); }
+                                            }
+
+                                            if root.engine-weights-text != "" : PrefButton {
+                                                width: 54px;
+                                                label: "Clear";
+                                                clicked => { root.engine-weights-submitted(""); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.engine-show-lc0-shortcuts : VerticalLayout {
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Backend";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefTextField {
+                                                horizontal-stretch: 1;
+                                                text <=> root.engine-backend-text;
+                                                placeholder: "Engine default (e.g. cuda-auto, cudnn-auto, blas, eigen, metal)";
+                                                submitted(v) => { root.engine-backend-submitted(v); }
+                                            }
+
+                                            PrefButton {
+                                                width: 64px;
+                                                label: "Apply";
+                                                clicked => { root.engine-backend-submitted(root.engine-backend-text); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "Default";
+                                                active: root.engine-backend-preset == 0;
+                                                clicked => { root.engine-backend-preset-selected(0); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "cuda-auto";
+                                                active: root.engine-backend-preset == 1;
+                                                clicked => { root.engine-backend-preset-selected(1); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "cudnn-auto";
+                                                active: root.engine-backend-preset == 2;
+                                                clicked => { root.engine-backend-preset-selected(2); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "blas";
+                                                active: root.engine-backend-preset == 3;
+                                                clicked => { root.engine-backend-preset-selected(3); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "eigen";
+                                                active: root.engine-backend-preset == 4;
+                                                clicked => { root.engine-backend-preset-selected(4); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 24px;
+                                                label: "metal";
+                                                active: root.engine-backend-preset == 5;
+                                                clicked => { root.engine-backend-preset-selected(5); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.engine-extra-options-summary != "" : Text {
+                                        text: root.engine-extra-options-summary;
+                                        color: #64748b;
                                         font-size: 11px;
                                         wrap: word-wrap;
                                     }

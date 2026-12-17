@@ -4,8 +4,8 @@
 compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in release builds.");
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,15 +13,18 @@ use anyhow::{Context, Result};
 use luft::{
     ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
     AssetSource, BoardCoordinates, BoardPointerController, BoardPreview, BoardTheme, ConfigStore,
-    DEFAULT_PIECE_SET, DrainReport, Effect, EngineProfile, EngineSession, EvalBarPlacement,
-    EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap, LineHover,
-    MenuCommand, Modifiers, MoveListView, MoveRowKind, PIECE_CODES, PieceSet, PointerMoveUpdate,
-    PreferenceUpdate, Rgb, ScorePov, arrow_layer, eval_bar_view, find_board_themes,
-    find_piece_sets, format_loss, format_node_limit_input, format_progress,
-    format_visit_share_percent, hover_is_valid, hovered_preview, outside_coordinate_labels,
-    parse_node_limit, piece_asset_code, piece_set_display_name, project_analysis_rows,
-    project_menu_state, project_move_list, project_promotion_choices, project_shortcuts_overview,
-    project_squares, promotion_role_from_index, resolve_board_theme, resolve_piece_set,
+    DEFAULT_PIECE_SET, DrainReport, Effect, EngineKindOverride, EngineProfile, EngineSession,
+    EvalBarPlacement, EvalBarSide, FileIoEvent, FileIoRequest, FileIoWorker, Key, KeyChord, Keymap,
+    LineHover, MenuCommand, Modifiers, MoveListView, MoveRowKind, PIECE_CODES, PathPickTarget,
+    PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, UciOptionValue, arrow_layer,
+    eval_bar_view, find_board_themes, find_piece_sets, format_cli_args, format_engine_node_limit,
+    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
+    hover_is_valid, hovered_preview, infer_engine_name_from_path,
+    option_invalidates_analysis_cache, outside_coordinate_labels, parse_cli_args,
+    parse_engine_node_limit, parse_node_limit, piece_asset_code, piece_set_display_name,
+    project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
+    project_shortcuts_overview, project_squares, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, step_hash_mb,
 };
 use luft_core::Square;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -38,9 +41,9 @@ mod ui {
 
 use ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, BoardSquare, BoardThemeOption, BoardThemeRow,
-    EngineMenuItem, EvalBar, GamePickerItem, MainWindow, MenuChoice, MoveListRow, MoveToken,
-    PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare, PromotionChoice, PvMove,
-    ShortcutItem,
+    EngineMenuItem, EngineProfileItem, EvalBar, GamePickerItem, MainWindow, MenuChoice,
+    MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
+    PromotionChoice, PvMove, ShortcutItem,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -73,6 +76,32 @@ const PIECE_SET_GRID_COLS: usize = 4;
 const MORE_THEME_GRID_COLS: usize = 4;
 /// Columns per row in the Preferences -> Featured themes row.
 const FEATURED_THEME_GRID_COLS: usize = 5;
+/// Per-engine node-limit preset chips (`None` = inherit default, `Some(0)` = explicit unlimited).
+const ENGINE_NODE_LIMIT_PRESETS: [Option<u64>; 5] = [
+    None,
+    Some(0),
+    Some(1_000_000),
+    Some(5_000_000),
+    Some(10_000_000),
+];
+/// Lc0 backend preset chips in Preferences -> Engines (`None` = engine default).
+const LC0_BACKEND_PRESETS: [Option<&str>; 6] = [
+    None,
+    Some("cuda-auto"),
+    Some("cudnn-auto"),
+    Some("blas"),
+    Some("eigen"),
+    Some("metal"),
+];
+/// Common UCI option shortcuts displayed directly in Preferences -> Engines (M5.4).
+const COMMON_UCI_OPTION_NAMES: [&str; 6] = [
+    "Threads",
+    "Hash",
+    "MultiPV",
+    "SyzygyPath",
+    "WeightsFile",
+    "Backend",
+];
 
 type PieceAtlas = HashMap<&'static str, Image>;
 
@@ -443,6 +472,8 @@ struct UiController {
     preview: Option<BoardPreview>,
     /// Separate Preferences window (kept hidden until opened via `Ctrl+,` or Edit menu).
     preferences: Option<slint::Weak<PreferencesWindow>>,
+    /// Profile id currently selected for editing in Preferences -> Engines.
+    selected_engine_pref_id: Option<String>,
 }
 
 impl UiController {
@@ -489,6 +520,7 @@ impl UiController {
             line_hover: None,
             preview: None,
             preferences: None,
+            selected_engine_pref_id: None,
         }
     }
 
@@ -1003,6 +1035,153 @@ impl UiController {
         ))));
     }
 
+    fn selected_engine_profile(&self) -> Option<EngineProfile> {
+        let cfg = self.config.config();
+        self.selected_engine_pref_id
+            .as_deref()
+            .and_then(|id| cfg.engine_by_id(id))
+            .or_else(|| cfg.active_engine_profile())
+            .cloned()
+    }
+
+    fn sync_engine_preferences(&mut self, pref: &PreferencesWindow) {
+        let cfg = self.config.config();
+        let active_id = cfg.active_engine_profile().map(|p| p.id.clone());
+
+        let selected_id = self
+            .selected_engine_pref_id
+            .as_deref()
+            .filter(|id| cfg.engine_by_id(id).is_some())
+            .map(str::to_owned)
+            .or_else(|| active_id.clone());
+        self.selected_engine_pref_id = selected_id.clone();
+
+        let items: Vec<EngineProfileItem> = cfg
+            .engines
+            .iter()
+            .map(|profile| {
+                let missing_path = profile.path.as_os_str().is_empty();
+                let path_display = if missing_path {
+                    "No executable set — click Browse...".to_owned()
+                } else {
+                    profile.path.display().to_string()
+                };
+                EngineProfileItem {
+                    id: SharedString::from(profile.id.as_str()),
+                    name: SharedString::from(profile.display_name()),
+                    path_display: SharedString::from(path_display),
+                    missing_path,
+                    kind_badge: SharedString::from(profile.kind.title()),
+                    is_active: active_id.as_deref() == Some(profile.id.as_str()),
+                    is_selected: selected_id.as_deref() == Some(profile.id.as_str()),
+                }
+            })
+            .collect();
+        pref.set_engine_profiles(ModelRc::new(VecModel::from(items)));
+
+        let Some(profile) = selected_id
+            .as_deref()
+            .and_then(|id| cfg.engine_by_id(id))
+            .cloned()
+        else {
+            pref.set_has_selected_engine(false);
+            pref.set_selected_engine_id(SharedString::new());
+            pref.set_selected_engine_is_active(false);
+            return;
+        };
+
+        pref.set_has_selected_engine(true);
+        pref.set_selected_engine_id(SharedString::from(profile.id.as_str()));
+        pref.set_selected_engine_is_active(active_id.as_deref() == Some(profile.id.as_str()));
+        pref.set_engine_name_text(SharedString::from(profile.name.as_str()));
+        pref.set_engine_path_text(SharedString::from(profile.path.to_string_lossy().as_ref()));
+        pref.set_engine_args_text(SharedString::from(format_cli_args(&profile.args)));
+        pref.set_engine_args_error(SharedString::new());
+
+        let kind_idx = EngineKindOverride::ALL
+            .iter()
+            .position(|&k| k == profile.kind)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_engine_kind_index(kind_idx);
+        pref.set_engine_nibbler_defaults(profile.nibbler_defaults);
+
+        let global_default_text = match cfg.analysis.effective_default_node_limit() {
+            Some(n) => format_node_limit_input(Some(n)),
+            None => "Unlimited".to_owned(),
+        };
+        pref.set_engine_node_limit_placeholder(SharedString::from(format!(
+            "Inherit default ({global_default_text})"
+        )));
+        pref.set_engine_node_limit_text(SharedString::from(format_engine_node_limit(
+            profile.node_limit,
+        )));
+        let node_preset = ENGINE_NODE_LIMIT_PRESETS
+            .iter()
+            .position(|&p| p == profile.node_limit)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(-1);
+        pref.set_engine_node_limit_preset(node_preset);
+        pref.set_engine_node_limit_error(SharedString::new());
+
+        pref.set_engine_show_ab_shortcuts(profile.kind != EngineKindOverride::Mcts);
+        pref.set_engine_show_lc0_shortcuts(profile.kind != EngineKindOverride::AlphaBeta);
+
+        let threads_text = uci_option_i64(&profile.uci_options, "Threads")
+            .map_or_else(|| "Default".to_owned(), |n| n.to_string());
+        pref.set_engine_threads_text(SharedString::from(threads_text));
+
+        let hash_text = uci_option_i64(&profile.uci_options, "Hash")
+            .map_or_else(|| "Default".to_owned(), |n| format!("{n} MB"));
+        pref.set_engine_hash_text(SharedString::from(hash_text));
+
+        let multipv_text = uci_option_i64(&profile.uci_options, "MultiPV")
+            .map_or_else(|| "Default".to_owned(), |n| n.to_string());
+        pref.set_engine_multipv_text(SharedString::from(multipv_text));
+
+        let syzygy = uci_option_string(&profile.uci_options, "SyzygyPath").unwrap_or_default();
+        pref.set_engine_syzygy_text(SharedString::from(syzygy));
+
+        let weights = uci_option_string(&profile.uci_options, "WeightsFile").unwrap_or_default();
+        pref.set_engine_weights_text(SharedString::from(weights));
+
+        let backend = uci_option_string(&profile.uci_options, "Backend").unwrap_or_default();
+        pref.set_engine_backend_text(SharedString::from(backend.as_str()));
+        let backend_preset = if backend.is_empty() {
+            0
+        } else {
+            LC0_BACKEND_PRESETS
+                .iter()
+                .position(|opt| {
+                    opt.is_some_and(|preset| preset.eq_ignore_ascii_case(backend.as_str()))
+                })
+                .and_then(|i| i32::try_from(i).ok())
+                .unwrap_or(-1)
+        };
+        pref.set_engine_backend_preset(backend_preset);
+
+        let extra_count = profile
+            .uci_options
+            .keys()
+            .filter(|k| {
+                !COMMON_UCI_OPTION_NAMES
+                    .iter()
+                    .any(|common| common.eq_ignore_ascii_case(k))
+            })
+            .count();
+        let extra_summary = if extra_count == 0 {
+            "Full dynamic UCI option controls queried from the engine arrive in M5.5.".to_owned()
+        } else if extra_count == 1 {
+            "1 additional UCI option in config.toml. Dynamic UCI option controls arrive in M5.5."
+                .to_owned()
+        } else {
+            format!(
+                "{extra_count} additional UCI options in config.toml. Dynamic UCI option controls arrive in M5.5."
+            )
+        };
+        pref.set_engine_extra_options_summary(SharedString::from(extra_summary));
+    }
+
     fn sync_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
         let cfg = self.config.config();
         let pov_idx = ScorePov::ALL
@@ -1019,18 +1198,6 @@ impl UiController {
             .unwrap_or(0);
         pref.set_eval_bar_index(eval_bar_idx);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
-
-        let engines_summary = if cfg.engines.is_empty() {
-            "No engines configured yet.".to_owned()
-        } else {
-            let names: Vec<&str> = cfg
-                .engines
-                .iter()
-                .map(EngineProfile::display_name)
-                .collect();
-            format!("{} configured: {}", cfg.engines.len(), names.join(", "))
-        };
-        pref.set_engines_summary(SharedString::from(engines_summary));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
         let label_idx = ArrowLabel::ALL
@@ -1072,6 +1239,7 @@ impl UiController {
         pref.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
 
         self.sync_board_preferences(pref, load_catalog);
+        self.sync_engine_preferences(pref);
     }
 
     fn open_preferences(&mut self) {
@@ -1185,6 +1353,134 @@ impl UiController {
                 Some(self.config.set_default_node_limit(*limit))
             }
             PreferenceUpdate::ResetAnalysisThresholds => Some(self.config.reset_arrow_thresholds()),
+            PreferenceUpdate::AddEngineProfile => {
+                let id = self.config.config().next_engine_id("engine");
+                let profile = EngineProfile {
+                    id: id.clone(),
+                    name: "New Engine".to_owned(),
+                    ..EngineProfile::default()
+                };
+                self.selected_engine_pref_id = Some(id);
+                let res = self.config.upsert_engine_profile(profile);
+                self.sync_engine_menu(window);
+                Some(res)
+            }
+            PreferenceUpdate::RemoveEngineProfile(id) => {
+                let was_running = self.engine.as_ref().is_some_and(|s| s.profile_id() == id);
+                let res = self.config.remove_engine_profile(id);
+                if self.selected_engine_pref_id.as_deref() == Some(id.as_str()) {
+                    self.selected_engine_pref_id = self
+                        .config
+                        .config()
+                        .active_engine_profile()
+                        .map(|p| p.id.clone());
+                }
+                if was_running {
+                    if let Some(session) = self.engine.take() {
+                        session.shutdown_in_background();
+                    }
+                    self.analysis.clear();
+                    if self.config.config().engines.is_empty() && self.state.analysis_enabled() {
+                        self.state.apply(Action::SetAnalysis(false));
+                        self.sync_menu(window);
+                    }
+                    self.sync_engine(window);
+                }
+                self.sync_engine_menu(window);
+                Some(res)
+            }
+            PreferenceUpdate::UpdateEngineProfile(updated) => {
+                let previous = self.config.config().engine_by_id(&updated.id).cloned();
+                let res = self.config.upsert_engine_profile(updated.clone());
+                self.sync_engine_menu(window);
+                if self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|s| s.profile_id() == updated.id)
+                {
+                    let needs_restart = previous.as_ref().is_none_or(|old| {
+                        old.path != updated.path
+                            || old.args != updated.args
+                            || old.kind != updated.kind
+                            || old.nibbler_defaults != updated.nibbler_defaults
+                    });
+                    if needs_restart {
+                        self.analysis.clear();
+                        if let Some(session) = self.engine.take() {
+                            session.shutdown_in_background();
+                        }
+                        self.sync_engine(window);
+                    } else if previous
+                        .as_ref()
+                        .is_none_or(|old| old.node_limit != updated.node_limit)
+                    {
+                        self.sync_engine(window);
+                    } else if previous.as_ref().is_none_or(|old| old.name != updated.name) {
+                        if let Some(session) = &mut self.engine {
+                            session.set_profile_name(updated.display_name().to_owned());
+                        }
+                        self.sync_analysis_view(window);
+                    }
+                }
+                Some(res)
+            }
+            PreferenceUpdate::SetEngineUciOption {
+                profile_id,
+                name,
+                value,
+            } => {
+                if let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned() {
+                    let prev_val = find_uci_option(&profile.uci_options, name).cloned();
+                    if prev_val == *value {
+                        None
+                    } else {
+                        set_uci_option_case_insensitive(
+                            &mut profile.uci_options,
+                            name,
+                            value.clone(),
+                        );
+                        let res = self.config.upsert_engine_profile(profile);
+                        if self
+                            .engine
+                            .as_ref()
+                            .is_some_and(|s| s.profile_id() == profile_id)
+                        {
+                            let invalidates = option_invalidates_analysis_cache(name);
+                            if invalidates {
+                                self.analysis.clear();
+                            }
+                            match value {
+                                Some(val) => {
+                                    let report = if let Some(session) = &mut self.engine {
+                                        session.set_option(
+                                            name,
+                                            &val.to_uci_value(),
+                                            &mut self.analysis,
+                                        )
+                                    } else {
+                                        DrainReport::default()
+                                    };
+                                    self.handle_engine_report(&report, window);
+                                    self.sync_analysis_view(window);
+                                    self.sync_engine_arrows(window);
+                                    self.sync_eval_bar(window);
+                                }
+                                None => {
+                                    // Removing an override restarts the engine so it reverts to its
+                                    // own (or Nibbler) default.
+                                    if let Some(session) = self.engine.take() {
+                                        session.shutdown_in_background();
+                                    }
+                                    self.sync_engine(window);
+                                }
+                            }
+                        }
+                        Some(res)
+                    }
+                } else {
+                    None
+                }
+            }
         };
         if let Some(Err(err)) = result {
             let msg = format!("Failed to save config: {err:#}");
@@ -1215,6 +1511,9 @@ impl UiController {
         }
         self.sync_engine_menu(window);
         self.sync_engine(window);
+        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+            self.sync_preferences(&pref, false);
+        }
     }
 
     fn set_status_banner(window: &MainWindow, message: &str, is_error: bool) {
@@ -1237,6 +1536,51 @@ impl UiController {
                 FileIoEvent::Saved { path, revision } => {
                     self.dispatch(window, Action::PgnFileSaved { path, revision });
                 }
+                FileIoEvent::PathPicked { target, path } => match target {
+                    PathPickTarget::EngineBinary { profile_id } => {
+                        if let Some(mut profile) =
+                            self.config.config().engine_by_id(&profile_id).cloned()
+                        {
+                            profile.path = path.clone();
+                            if (profile.name.trim().is_empty()
+                                || profile.name.trim() == "New Engine")
+                                && let Some(inferred) = infer_engine_name_from_path(&path)
+                            {
+                                profile.name = inferred;
+                            }
+                            self.dispatch(
+                                window,
+                                Action::UpdatePreference(PreferenceUpdate::UpdateEngineProfile(
+                                    profile,
+                                )),
+                            );
+                        }
+                    }
+                    PathPickTarget::EngineWeightsFile { profile_id } => {
+                        self.dispatch(
+                            window,
+                            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
+                                profile_id,
+                                name: "WeightsFile".to_owned(),
+                                value: Some(UciOptionValue::String(
+                                    path.to_string_lossy().into_owned(),
+                                )),
+                            }),
+                        );
+                    }
+                    PathPickTarget::EngineSyzygyPath { profile_id } => {
+                        self.dispatch(
+                            window,
+                            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
+                                profile_id,
+                                name: "SyzygyPath".to_owned(),
+                                value: Some(UciOptionValue::String(
+                                    path.to_string_lossy().into_owned(),
+                                )),
+                            }),
+                        );
+                    }
+                },
                 FileIoEvent::Cancelled => {}
                 FileIoEvent::Failed(msg) => {
                     self.dispatch(window, Action::FileIoFailed(msg));
@@ -1370,6 +1714,28 @@ impl UiController {
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::PersistPreference(update) => self.persist_preference(update, window),
+                Effect::PickEnginePath {
+                    target,
+                    initial_dir,
+                } => {
+                    let (title, pick_directory) = match target {
+                        PathPickTarget::EngineBinary { .. } => {
+                            ("Choose UCI Engine Executable", false)
+                        }
+                        PathPickTarget::EngineWeightsFile { .. } => {
+                            ("Choose Lc0 Weights File", false)
+                        }
+                        PathPickTarget::EngineSyzygyPath { .. } => {
+                            ("Choose Syzygy Tablebase Folder", true)
+                        }
+                    };
+                    self.file_io.submit(FileIoRequest::PickPath {
+                        target: target.clone(),
+                        title: title.to_owned(),
+                        initial_dir: initial_dir.clone(),
+                        pick_directory,
+                    });
+                }
                 Effect::GameReplaced => {
                     self.line_hover = None;
                     self.preview = None;
@@ -1939,6 +2305,55 @@ fn chunk_board_themes(
     rows
 }
 
+fn find_uci_option<'a>(
+    options: &'a BTreeMap<String, UciOptionValue>,
+    name: &str,
+) -> Option<&'a UciOptionValue> {
+    options
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v)
+}
+
+fn uci_option_i64(options: &BTreeMap<String, UciOptionValue>, name: &str) -> Option<i64> {
+    match find_uci_option(options, name)? {
+        UciOptionValue::Int(n) => Some(*n),
+        UciOptionValue::String(s) => s.trim().parse::<i64>().ok(),
+        UciOptionValue::Bool(_) => None,
+    }
+}
+
+fn uci_option_string(options: &BTreeMap<String, UciOptionValue>, name: &str) -> Option<String> {
+    find_uci_option(options, name).map(ToString::to_string)
+}
+
+fn set_uci_option_case_insensitive(
+    options: &mut BTreeMap<String, UciOptionValue>,
+    name: &str,
+    value: Option<UciOptionValue>,
+) {
+    let existing_keys: Vec<String> = options
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(name))
+        .cloned()
+        .collect();
+    for key in existing_keys {
+        options.remove(&key);
+    }
+    if let Some(val) = value {
+        options.insert(name.to_owned(), val);
+    }
+}
+
+fn initial_dir_for_path(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(Path::to_path_buf)
+}
+
 fn wire_preferences_callbacks(
     main_window: &MainWindow,
     pref_window: &PreferencesWindow,
@@ -2057,6 +2472,454 @@ fn wire_preferences_callbacks(
         pref_window.on_show_legal_moves_toggled(move |show| {
             dispatch_pref(
                 PreferenceUpdate::ShowLegalMoves(show),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    // --- Engines tab (M5.4) ---
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_add_requested(move || {
+            dispatch_pref(PreferenceUpdate::AddEngineProfile, &main_weak, &controller);
+        });
+    }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_selected(move |id| {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.selected_engine_pref_id = Some(id.to_string());
+            if let Some(pref) = pref_weak.upgrade() {
+                ctrl.sync_engine_preferences(&pref);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_set_active_requested(move |id| {
+            if let Some(win) = main_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::SelectEngine(id.to_string()));
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_remove_requested(move |id| {
+            dispatch_pref(
+                PreferenceUpdate::RemoveEngineProfile(id.to_string()),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_name_submitted(move |text| {
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let trimmed = text.trim().to_owned();
+            if profile.name == trimmed {
+                return;
+            }
+            profile.name = trimmed;
+            dispatch_pref(
+                PreferenceUpdate::UpdateEngineProfile(profile),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_path_submitted(move |text| {
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let next_path = PathBuf::from(text.trim());
+            if profile.path == next_path {
+                return;
+            }
+            profile.path = next_path.clone();
+            if (profile.name.trim().is_empty() || profile.name.trim() == "New Engine")
+                && let Some(inferred) = infer_engine_name_from_path(&next_path)
+            {
+                profile.name = inferred;
+            }
+            dispatch_pref(
+                PreferenceUpdate::UpdateEngineProfile(profile),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_browse_binary_requested(move || {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let initial_dir = initial_dir_for_path(&profile.path);
+            if let Some(win) = main_weak.upgrade() {
+                controller.borrow_mut().dispatch(
+                    &win,
+                    Action::PickEnginePath {
+                        target: PathPickTarget::EngineBinary {
+                            profile_id: profile.id,
+                        },
+                        initial_dir,
+                    },
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_args_submitted(move |text| {
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            match parse_cli_args(text.as_str()) {
+                Ok(args) => {
+                    if profile.args == args {
+                        if let Some(pref) = pref_weak.upgrade() {
+                            pref.set_engine_args_error(SharedString::new());
+                        }
+                        return;
+                    }
+                    profile.args = args;
+                    dispatch_pref(
+                        PreferenceUpdate::UpdateEngineProfile(profile),
+                        &main_weak,
+                        &controller,
+                    );
+                }
+                Err(err) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        pref.set_engine_args_error(SharedString::from(err));
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_kind_selected(move |idx| {
+            let Some(&kind) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| EngineKindOverride::ALL.get(i))
+            else {
+                return;
+            };
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            if profile.kind == kind {
+                return;
+            }
+            profile.kind = kind;
+            dispatch_pref(
+                PreferenceUpdate::UpdateEngineProfile(profile),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_nibbler_defaults_toggled(move |enabled| {
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            if profile.nibbler_defaults == enabled {
+                return;
+            }
+            profile.nibbler_defaults = enabled;
+            dispatch_pref(
+                PreferenceUpdate::UpdateEngineProfile(profile),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_node_limit_submitted(move |text| {
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            match parse_engine_node_limit(text.as_str()) {
+                Ok(limit) => {
+                    if profile.node_limit == limit {
+                        if let Some(pref) = pref_weak.upgrade() {
+                            pref.set_engine_node_limit_error(SharedString::new());
+                        }
+                        return;
+                    }
+                    profile.node_limit = limit;
+                    dispatch_pref(
+                        PreferenceUpdate::UpdateEngineProfile(profile),
+                        &main_weak,
+                        &controller,
+                    );
+                }
+                Err(err) => {
+                    if let Some(pref) = pref_weak.upgrade() {
+                        pref.set_engine_node_limit_error(SharedString::from(err));
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_node_limit_preset_selected(move |idx| {
+            let Some(&limit) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| ENGINE_NODE_LIMIT_PRESETS.get(i))
+            else {
+                return;
+            };
+            let Some(mut profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            if profile.node_limit == limit {
+                return;
+            }
+            profile.node_limit = limit;
+            dispatch_pref(
+                PreferenceUpdate::UpdateEngineProfile(profile),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_step_threads(move |delta| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let current = uci_option_i64(&profile.uci_options, "Threads").unwrap_or(0);
+            let next = (current + i64::from(delta)).clamp(0, 512);
+            let value = (next > 0).then_some(UciOptionValue::Int(next));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "Threads".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_step_hash(move |delta| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let current = uci_option_i64(&profile.uci_options, "Hash");
+            let value = step_hash_mb(current, delta).map(UciOptionValue::Int);
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "Hash".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_step_multipv(move |delta| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let current = uci_option_i64(&profile.uci_options, "MultiPV").unwrap_or(0);
+            let next = (current + i64::from(delta)).clamp(0, 20);
+            let value = (next > 0).then_some(UciOptionValue::Int(next));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "MultiPV".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_syzygy_submitted(move |text| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let trimmed = text.trim();
+            let value = (!trimmed.is_empty()).then(|| UciOptionValue::String(trimmed.to_owned()));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "SyzygyPath".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_browse_syzygy_requested(move || {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let initial_dir = uci_option_string(&profile.uci_options, "SyzygyPath")
+                .as_deref()
+                .and_then(|p| initial_dir_for_path(Path::new(p)));
+            if let Some(win) = main_weak.upgrade() {
+                controller.borrow_mut().dispatch(
+                    &win,
+                    Action::PickEnginePath {
+                        target: PathPickTarget::EngineSyzygyPath {
+                            profile_id: profile.id,
+                        },
+                        initial_dir,
+                    },
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_weights_submitted(move |text| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let trimmed = text.trim();
+            let value = (!trimmed.is_empty()).then(|| UciOptionValue::String(trimmed.to_owned()));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "WeightsFile".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_browse_weights_requested(move || {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let initial_dir = uci_option_string(&profile.uci_options, "WeightsFile")
+                .as_deref()
+                .and_then(|p| initial_dir_for_path(Path::new(p)))
+                .or_else(|| initial_dir_for_path(&profile.path));
+            if let Some(win) = main_weak.upgrade() {
+                controller.borrow_mut().dispatch(
+                    &win,
+                    Action::PickEnginePath {
+                        target: PathPickTarget::EngineWeightsFile {
+                            profile_id: profile.id,
+                        },
+                        initial_dir,
+                    },
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_backend_submitted(move |text| {
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let trimmed = text.trim();
+            let value = (!trimmed.is_empty()).then(|| UciOptionValue::String(trimmed.to_owned()));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "Backend".to_owned(),
+                    value,
+                },
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_backend_preset_selected(move |idx| {
+            let Some(&preset) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| LC0_BACKEND_PRESETS.get(i))
+            else {
+                return;
+            };
+            let Some(profile) = controller.borrow().selected_engine_profile() else {
+                return;
+            };
+            let value = preset.map(|s| UciOptionValue::String(s.to_owned()));
+            dispatch_pref(
+                PreferenceUpdate::SetEngineUciOption {
+                    profile_id: profile.id,
+                    name: "Backend".to_owned(),
+                    value,
+                },
                 &main_weak,
                 &controller,
             );
@@ -3738,6 +4601,234 @@ mod tests {
         assert!(on_disk.contains("highlight_last_move = false"), "{on_disk}");
         assert!(on_disk.contains("highlight_check = false"), "{on_disk}");
         assert!(on_disk.contains("show_legal_moves = false"), "{on_disk}");
+
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn engines_preferences_manage_profiles_send_live_options_and_invalidate_cache() {
+        use std::sync::mpsc::{self, Sender};
+
+        use luft_core::EngineKind;
+        use luft_engine::{EngineEvent, EngineIdentity, UciOption, UciOptionKind, parse_line};
+        use slint::Model;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path =
+            std::env::temp_dir().join(format!("luft_m54_engines_{}.toml", std::process::id()));
+        std::fs::write(&config_path, "# engines comment\nversion = 1\n")
+            .expect("write initial config");
+
+        let link = RecordingLink::default();
+        type LaunchedEngines = Rc<RefCell<Vec<(String, Sender<EngineEvent>)>>>;
+        let launched: LaunchedEngines = Rc::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            let launched = Rc::clone(&launched);
+            Box::new(move |profile: &EngineProfile| {
+                let (tx, rx) = mpsc::channel();
+                launched.borrow_mut().push((profile.id.clone(), tx));
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+
+        let file_requests: Rc<RefCell<Vec<FileIoRequest>>> = Rc::default();
+        let file_events: Rc<RefCell<Vec<FileIoEvent>>> = Rc::default();
+
+        let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+        let config = ConfigStore::load_from_path(config_path.clone());
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&dir).expect("cburnett SVGs must load"),
+                config,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::default(),
+                    read_count: Rc::default(),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::clone(&file_requests),
+                    events: Rc::clone(&file_events),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // Starts with zero engines.
+        assert_eq!(pref.get_engine_profiles().row_count(), 0);
+        assert!(!pref.get_has_selected_engine());
+
+        // Add first engine and pick its binary via the non-blocking file picker.
+        pref.invoke_engine_add_requested();
+        assert_eq!(pref.get_engine_profiles().row_count(), 1);
+        assert!(pref.get_has_selected_engine());
+        let sf_id = pref.get_selected_engine_id().to_string();
+
+        pref.invoke_engine_browse_binary_requested();
+        assert_eq!(file_requests.borrow().len(), 1);
+        file_events.borrow_mut().push(FileIoEvent::PathPicked {
+            target: PathPickTarget::EngineBinary {
+                profile_id: sf_id.clone(),
+            },
+            path: PathBuf::from("/usr/bin/stockfish"),
+        });
+        controller.borrow_mut().poll_file_io(&window);
+        assert_eq!(pref.get_engine_name_text().as_str(), "Stockfish");
+        assert_eq!(pref.get_engine_path_text().as_str(), "/usr/bin/stockfish");
+        assert_eq!(window.get_engine_profiles().row_count(), 1);
+
+        // Start analysis and feed an initial Stockfish evaluation so the cache is populated.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SetAnalysis(true));
+        assert_eq!(launched.borrow().len(), 1);
+
+        let spin = |name: &str| UciOption {
+            name: name.to_owned(),
+            kind: UciOptionKind::Spin {
+                default: Some(1),
+                min: Some(1),
+                max: Some(1024),
+            },
+        };
+        let string_opt = |name: &str| UciOption {
+            name: name.to_owned(),
+            kind: UciOptionKind::String {
+                default: String::new(),
+            },
+        };
+        let send = |idx: usize, event: EngineEvent| {
+            launched.borrow()[idx].1.send(event).expect("send");
+            controller.borrow_mut().poll_engine(&window);
+        };
+        send(
+            0,
+            EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 10,
+                    name: Some("Stockfish 19".to_owned()),
+                    author: None,
+                    kind: EngineKind::AlphaBeta,
+                    options: vec![
+                        spin("Threads"),
+                        spin("Hash"),
+                        spin("MultiPV"),
+                        string_opt("SyzygyPath"),
+                    ],
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            },
+        );
+        let _ = link.take();
+        send(
+            0,
+            EngineEvent::Line(parse_line(
+                "info depth 12 multipv 1 score cp 35 pv e2e4 e7e5",
+            )),
+        );
+        let root_id = controller.borrow().state.current_node_id();
+        assert!(controller.borrow().analysis.get(root_id).is_some());
+
+        // Performance option (`Threads` -> 1): sends stop + deferred setoption, keeps cache intact.
+        pref.invoke_engine_step_threads(1);
+        assert_eq!(pref.get_engine_threads_text().as_str(), "1");
+        assert!(
+            controller.borrow().analysis.get(root_id).is_some(),
+            "Threads change must not invalidate cached analysis"
+        );
+        assert_eq!(link.take(), ["stop"]);
+        send(0, EngineEvent::Line(parse_line("bestmove e2e4")));
+        assert_eq!(
+            link.take(),
+            [
+                "setoption name Threads value 1",
+                "position startpos",
+                "go infinite"
+            ]
+        );
+
+        // Eval-affecting option (`MultiPV` -> 1): clears cache and sends live setoption.
+        pref.invoke_engine_step_multipv(1);
+        assert_eq!(pref.get_engine_multipv_text().as_str(), "1");
+        assert!(
+            controller.borrow().analysis.get(root_id).is_none(),
+            "MultiPV change must invalidate cached analysis"
+        );
+        assert_eq!(link.take(), ["stop"]);
+        send(0, EngineEvent::Line(parse_line("bestmove e2e4")));
+        assert_eq!(
+            link.take(),
+            [
+                "setoption name MultiPV value 1",
+                "position startpos",
+                "go infinite"
+            ]
+        );
+
+        // Toggling Nibbler defaults restarts the running engine cleanly.
+        pref.invoke_engine_nibbler_defaults_toggled(false);
+        assert!(!pref.get_engine_nibbler_defaults());
+        assert_eq!(launched.borrow().len(), 2);
+
+        // Add a second profile for Lc0 (MCTS), set WeightsFile & Backend preset, and switch active.
+        pref.invoke_engine_add_requested();
+        let lc0_id = pref.get_selected_engine_id().to_string();
+        assert_ne!(lc0_id, sf_id);
+        pref.invoke_engine_name_submitted(SharedString::from("Lc0 BT4"));
+        pref.invoke_engine_path_submitted(SharedString::from("/usr/bin/lc0"));
+        pref.invoke_engine_kind_selected(2); // MCTS
+        assert!(!pref.get_engine_show_ab_shortcuts());
+        assert!(pref.get_engine_show_lc0_shortcuts());
+        pref.invoke_engine_weights_submitted(SharedString::from("/nets/bt4.pb.gz"));
+        pref.invoke_engine_backend_preset_selected(1); // cuda-auto
+        assert_eq!(pref.get_engine_backend_text().as_str(), "cuda-auto");
+        pref.invoke_engine_node_limit_preset_selected(4); // 10M
+        assert_eq!(pref.get_engine_node_limit_text().as_str(), "10M");
+
+        // Switch active engine to Lc0, then remove it -> Stockfish becomes active again.
+        pref.invoke_engine_set_active_requested(SharedString::from(lc0_id.as_str()));
+        assert_eq!(
+            controller.borrow().config.config().active_engine.as_deref(),
+            Some(lc0_id.as_str())
+        );
+        pref.invoke_engine_remove_requested(SharedString::from(lc0_id.as_str()));
+        assert_eq!(pref.get_engine_profiles().row_count(), 1);
+        assert_eq!(
+            controller.borrow().config.config().active_engine.as_deref(),
+            Some(sf_id.as_str())
+        );
+
+        // Verify config.toml preserved top comments and saved Stockfish's options.
+        let on_disk = std::fs::read_to_string(&config_path).expect("read config");
+        assert!(on_disk.contains("# engines comment"), "{on_disk}");
+        assert!(on_disk.contains("Threads = 1"), "{on_disk}");
+        assert!(on_disk.contains("MultiPV = 1"), "{on_disk}");
+        assert!(on_disk.contains("nibbler_defaults = false"), "{on_disk}");
 
         let _ = std::fs::remove_file(&config_path);
     }

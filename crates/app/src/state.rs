@@ -15,6 +15,7 @@ use crate::action::Action;
 use crate::arrows::ArrowLabel;
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
+use crate::file_io::PathPickTarget;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 use crate::preferences::PreferenceUpdate;
@@ -76,6 +77,11 @@ pub enum Effect {
     OpenPreferences,
     /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
     PersistPreference(PreferenceUpdate),
+    /// Open an OS file or folder picker off the UI thread for an engine setting.
+    PickEnginePath {
+        target: PathPickTarget,
+        initial_dir: Option<PathBuf>,
+    },
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
@@ -597,6 +603,13 @@ impl AppState {
             }
             Action::OpenPreferences => vec![Effect::OpenPreferences],
             Action::UpdatePreference(update) => self.apply_preference(update),
+            Action::PickEnginePath {
+                target,
+                initial_dir,
+            } => vec![Effect::PickEnginePath {
+                target,
+                initial_dir,
+            }],
         }
     }
 
@@ -669,6 +682,10 @@ impl AppState {
             PreferenceUpdate::DefaultNodeLimit(_) => {
                 effects.push(Effect::SyncAnalysis);
             }
+            PreferenceUpdate::AddEngineProfile
+            | PreferenceUpdate::RemoveEngineProfile(_)
+            | PreferenceUpdate::UpdateEngineProfile(_)
+            | PreferenceUpdate::SetEngineUciOption { .. } => {}
         }
         effects
     }

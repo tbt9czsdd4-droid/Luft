@@ -51,6 +51,29 @@ pub enum EngineKindOverride {
 }
 
 impl EngineKindOverride {
+    /// Every override choice in Preferences order.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::AlphaBeta, Self::Mcts];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::AlphaBeta => "Alpha-Beta",
+            Self::Mcts => "MCTS (Lc0)",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AlphaBeta => "alpha_beta",
+            Self::Mcts => "mcts",
+        }
+    }
+
     /// Forced engine kind for [`luft_core::detect_engine_kind`], or `None` to auto-detect.
     #[must_use]
     pub fn forced_kind(self) -> Option<EngineKind> {
@@ -431,6 +454,28 @@ impl AppConfig {
     /// Look up an engine profile by its stable `id`.
     pub fn engine_by_id(&self, id: &str) -> Option<&EngineProfile> {
         self.engines.iter().find(|engine| engine.id == id)
+    }
+
+    /// Mint a unique profile `id` derived from `base` (e.g. `"engine"`, `"engine-2"`).
+    #[must_use]
+    pub fn next_engine_id(&self, base: &str) -> String {
+        let slug = slugify_id(base);
+        let root = if slug.is_empty() {
+            "engine".to_owned()
+        } else {
+            slug
+        };
+        if self.engine_by_id(&root).is_none() {
+            return root;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{root}-{suffix}");
+            if self.engine_by_id(&candidate).is_none() {
+                return candidate;
+            }
+            suffix += 1;
+        }
     }
 
     /// Return the active engine profile, falling back to the first profile if none is pinned.
@@ -857,6 +902,66 @@ impl ConfigStore {
             None => remove_table_key(doc, "analysis", "default_node_limit"),
         })
     }
+
+    /// Add or update an engine profile (`[[engines]]`) in place, preserving unrelated comments.
+    ///
+    /// If no `active_engine` is set yet, pins the newly added profile as active.
+    pub fn upsert_engine_profile(&mut self, mut profile: EngineProfile) -> Result<Option<PathBuf>> {
+        if profile.id.trim().is_empty() {
+            profile.id = self.config.next_engine_id(profile.display_name());
+        }
+        if let Some(limit) = profile.node_limit {
+            profile.node_limit = Some(limit.min(i64::MAX.cast_unsigned()));
+        }
+        let existing_idx = self
+            .config
+            .engines
+            .iter()
+            .position(|existing| existing.id == profile.id);
+        if let Some(idx) = existing_idx {
+            self.config.engines[idx] = profile.clone();
+        } else {
+            self.config.engines.push(profile.clone());
+        }
+        let set_active = if self.config.active_engine.is_none() {
+            self.config.active_engine = Some(profile.id.clone());
+            Some(profile.id.clone())
+        } else {
+            None
+        };
+
+        self.patch(|doc| {
+            if let Some(active_id) = set_active.as_deref() {
+                set_value_keeping_decor(doc, "active_engine", active_id);
+            }
+            upsert_engine_table(doc, &profile);
+        })
+    }
+
+    /// Remove the engine profile with `id` from `[[engines]]`, updating `active_engine` if needed.
+    pub fn remove_engine_profile(&mut self, id: &str) -> Result<Option<PathBuf>> {
+        let Some(idx) = self.config.engines.iter().position(|e| e.id == id) else {
+            return Ok(None);
+        };
+        self.config.engines.remove(idx);
+        let active_changed = self.config.active_engine.as_deref() == Some(id);
+        if active_changed {
+            self.config.active_engine = self.config.engines.first().map(|e| e.id.clone());
+        }
+        let new_active = self.config.active_engine.clone();
+
+        self.patch(|doc| {
+            remove_engine_table(doc, id);
+            if active_changed {
+                match new_active.as_deref() {
+                    Some(next_id) => set_value_keeping_decor(doc, "active_engine", next_id),
+                    None => {
+                        doc.remove("active_engine");
+                    }
+                }
+            }
+        })
+    }
 }
 
 /// Resolve Luft's configuration file path (`LUFT_CONFIG` override or OS config dir `config.toml`).
@@ -1082,6 +1187,112 @@ fn set_table_value_keeping_decor(
 fn remove_table_key(doc: &mut toml_edit::DocumentMut, table: &str, key: &str) {
     if let Some(tbl) = doc.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
         tbl.remove(key);
+    }
+}
+
+fn set_entry_keeping_decor(
+    tbl: &mut toml_edit::Table,
+    key: &str,
+    value: impl Into<toml_edit::Value>,
+) {
+    let value = value.into();
+    if let Some(existing) = tbl.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        let decor = existing.decor().clone();
+        *existing = value;
+        *existing.decor_mut() = decor;
+    } else {
+        tbl[key] = toml_edit::value(value);
+    }
+}
+
+fn write_engine_profile_to_table(tbl: &mut toml_edit::Table, profile: &EngineProfile) {
+    set_entry_keeping_decor(tbl, "id", profile.id.as_str());
+    set_entry_keeping_decor(tbl, "name", profile.name.as_str());
+    set_entry_keeping_decor(tbl, "path", profile.path.to_string_lossy().as_ref());
+
+    if profile.args.is_empty() {
+        tbl.remove("args");
+    } else {
+        let mut arr = toml_edit::Array::new();
+        for arg in &profile.args {
+            arr.push(arg.as_str());
+        }
+        set_entry_keeping_decor(tbl, "args", arr);
+    }
+
+    set_entry_keeping_decor(tbl, "kind", profile.kind.as_toml_str());
+    set_entry_keeping_decor(tbl, "nibbler_defaults", profile.nibbler_defaults);
+
+    match profile.node_limit {
+        Some(n) => {
+            let value = i64::try_from(n).unwrap_or(i64::MAX);
+            set_entry_keeping_decor(tbl, "node_limit", value);
+        }
+        None => {
+            tbl.remove("node_limit");
+        }
+    }
+
+    if profile.uci_options.is_empty() {
+        tbl.remove("uci_options");
+    } else {
+        let mut opts = toml_edit::Table::new();
+        for (name, val) in &profile.uci_options {
+            match val {
+                UciOptionValue::Bool(b) => {
+                    opts[name.as_str()] = toml_edit::value(*b);
+                }
+                UciOptionValue::Int(i) => {
+                    opts[name.as_str()] = toml_edit::value(*i);
+                }
+                UciOptionValue::String(s) => {
+                    opts[name.as_str()] = toml_edit::value(s.as_str());
+                }
+            }
+        }
+        tbl["uci_options"] = toml_edit::Item::Table(opts);
+    }
+}
+
+fn upsert_engine_table(doc: &mut toml_edit::DocumentMut, profile: &EngineProfile) {
+    if !doc
+        .get("engines")
+        .is_some_and(toml_edit::Item::is_array_of_tables)
+    {
+        doc["engines"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    if let Some(arr) = doc
+        .get_mut("engines")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+    {
+        for tbl in arr.iter_mut() {
+            if tbl.get("id").and_then(toml_edit::Item::as_str) == Some(profile.id.as_str()) {
+                write_engine_profile_to_table(tbl, profile);
+                return;
+            }
+        }
+        let mut tbl = toml_edit::Table::new();
+        write_engine_profile_to_table(&mut tbl, profile);
+        arr.push(tbl);
+    }
+}
+
+fn remove_engine_table(doc: &mut toml_edit::DocumentMut, id: &str) {
+    let mut empty = false;
+    if let Some(arr) = doc
+        .get_mut("engines")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+    {
+        let idx = arr
+            .iter()
+            .position(|tbl| tbl.get("id").and_then(toml_edit::Item::as_str) == Some(id));
+        if let Some(idx) = idx {
+            arr.remove(idx);
+        }
+        empty = arr.is_empty();
+    }
+    if empty {
+        doc.remove("engines");
     }
 }
 
@@ -1727,6 +1938,87 @@ some_setting = true
         assert!(!reloaded.config.board.highlight_last_move);
         assert!(!reloaded.config.board.highlight_check);
         assert!(!reloaded.config.board.show_legal_moves);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_profile_upsert_and_remove_preserve_comments_and_update_active() {
+        let dir = unique_temp_dir("patch_engines");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "# header comment\nversion = 1\n\n[board]\ntheme = \"wood4\"\n",
+        )
+        .expect("write config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        let mut sf = EngineProfile {
+            id: store.config().next_engine_id("stockfish"),
+            name: "Stockfish".to_owned(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            args: vec![],
+            kind: EngineKindOverride::AlphaBeta,
+            nibbler_defaults: true,
+            node_limit: Some(0), // explicit unlimited
+            uci_options: BTreeMap::new(),
+        };
+        sf.uci_options
+            .insert("Threads".to_owned(), UciOptionValue::Int(4));
+        sf.uci_options
+            .insert("Hash".to_owned(), UciOptionValue::Int(256));
+        store.upsert_engine_profile(sf.clone()).expect("add sf");
+        assert_eq!(store.config().active_engine.as_deref(), Some("stockfish"));
+
+        let mut lc0 = EngineProfile {
+            id: store.config().next_engine_id("lc0"),
+            name: "Lc0".to_owned(),
+            path: PathBuf::from("/usr/bin/lc0"),
+            args: vec!["--minibatch-size=256".to_owned()],
+            kind: EngineKindOverride::Mcts,
+            nibbler_defaults: true,
+            node_limit: Some(10_000_000),
+            uci_options: BTreeMap::new(),
+        };
+        lc0.uci_options.insert(
+            "WeightsFile".to_owned(),
+            UciOptionValue::String("/weights/bt4.pb.gz".to_owned()),
+        );
+        lc0.uci_options.insert(
+            "Backend".to_owned(),
+            UciOptionValue::String("cuda-auto".to_owned()),
+        );
+        store.upsert_engine_profile(lc0.clone()).expect("add lc0");
+        assert_eq!(store.config().engines.len(), 2);
+
+        // Update Stockfish in place: clear Hash, change MultiPV.
+        sf.uci_options.remove("Hash");
+        sf.uci_options
+            .insert("MultiPV".to_owned(), UciOptionValue::Int(5));
+        store.upsert_engine_profile(sf.clone()).expect("update sf");
+
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(on_disk.contains("# header comment"), "{on_disk}");
+        assert!(on_disk.contains("theme = \"wood4\""), "{on_disk}");
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.engines, vec![sf.clone(), lc0.clone()]);
+        assert_eq!(reloaded.config.engines[0].node_limit, Some(0));
+
+        // Removing the active engine (`stockfish`) promotes `lc0` as active.
+        store.remove_engine_profile("stockfish").expect("remove sf");
+        assert_eq!(store.config().active_engine.as_deref(), Some("lc0"));
+        assert_eq!(store.config().engines.len(), 1);
+
+        // Removing the last engine clears both `engines` and `active_engine`.
+        store.remove_engine_profile("lc0").expect("remove lc0");
+        assert_eq!(store.config().active_engine, None);
+        assert!(store.config().engines.is_empty());
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert!(reloaded.config.engines.is_empty());
+        assert_eq!(reloaded.config.active_engine, None);
 
         let _ = fs::remove_dir_all(&dir);
     }

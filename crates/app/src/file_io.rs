@@ -17,6 +17,14 @@ use luft_core::{GameTree, parse_pgn_bytes};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Target field for an off-UI-thread native file or folder picker in Preferences -> Engines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathPickTarget {
+    EngineBinary { profile_id: String },
+    EngineWeightsFile { profile_id: String },
+    EngineSyzygyPath { profile_id: String },
+}
+
 /// Work request dispatched from the UI thread to [`FileIoWorker`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileIoRequest {
@@ -35,13 +43,20 @@ pub enum FileIoRequest {
         contents: String,
         revision: u64,
     },
+    /// Open an OS file or folder chooser dialog for an engine setting (binary, weights, Syzygy).
+    PickPath {
+        target: PathPickTarget,
+        title: String,
+        initial_dir: Option<PathBuf>,
+        pick_directory: bool,
+    },
 }
 
 impl FileIoRequest {
     const fn is_dialog(&self) -> bool {
         matches!(
             self,
-            Self::OpenPgnDialog { .. } | Self::SavePgnDialog { .. }
+            Self::OpenPgnDialog { .. } | Self::SavePgnDialog { .. } | Self::PickPath { .. }
         )
     }
 }
@@ -53,6 +68,11 @@ pub enum FileIoEvent {
     Opened { path: PathBuf, games: Vec<GameTree> },
     /// The PGN store was written to `path` for `revision`.
     Saved { path: PathBuf, revision: u64 },
+    /// A file or folder path was chosen for an engine profile field.
+    PathPicked {
+        target: PathPickTarget,
+        path: PathBuf,
+    },
     /// The user dismissed the native file dialog without selecting a path.
     Cancelled,
     /// A filesystem or PGN parsing error occurred.
@@ -234,6 +254,26 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
             Ok(()) => FileIoEvent::Saved { path, revision },
             Err(err) => FileIoEvent::Failed(format!("{err:#}")),
         },
+        FileIoRequest::PickPath {
+            target,
+            title,
+            initial_dir,
+            pick_directory,
+        } => {
+            let mut dialog = rfd::FileDialog::new().set_title(&title);
+            if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            let picked = if pick_directory {
+                dialog.pick_folder()
+            } else {
+                dialog.pick_file()
+            };
+            match picked {
+                Some(path) => FileIoEvent::PathPicked { target, path },
+                None => FileIoEvent::Cancelled,
+            }
+        }
     }
 }
 

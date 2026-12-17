@@ -97,6 +97,11 @@ impl EngineSession {
         &self.profile_id
     }
 
+    /// Update the fallback display name when the profile is renamed in Preferences.
+    pub fn set_profile_name(&mut self, name: String) {
+        self.profile_name = name;
+    }
+
     /// Engine `id name` once known, else the profile name.
     pub fn display_name(&self) -> &str {
         self.identity
@@ -150,6 +155,19 @@ impl EngineSession {
     pub fn new_game(&mut self, cache: &mut AnalysisCache) -> DrainReport {
         let mut report = DrainReport::default();
         let actions = self.machine.new_game();
+        self.execute(actions, cache, &mut report);
+        report
+    }
+
+    /// Sets a UCI option live (held until `bestmove` when a search is running, restarting it after).
+    pub fn set_option(
+        &mut self,
+        name: &str,
+        value: &str,
+        cache: &mut AnalysisCache,
+    ) -> DrainReport {
+        let mut report = DrainReport::default();
+        let actions = self.machine.set_option(name, value);
         self.execute(actions, cache, &mut report);
         report
     }

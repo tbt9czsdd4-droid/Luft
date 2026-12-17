@@ -3,11 +3,13 @@
 //! Kept headless (no Slint types) so every preference edit, threshold parser, node-limit parser,
 //! and shortcut overview row is unit-testable without opening a window.
 
+use std::path::Path;
+
 use luft_core::Nag;
 
 use crate::action::Action;
 use crate::arrows::ArrowLabel;
-use crate::config::{BoardCoordinates, EvalBarPlacement, ScorePov};
+use crate::config::{BoardCoordinates, EngineProfile, EvalBarPlacement, ScorePov, UciOptionValue};
 use crate::keymap::Keymap;
 
 /// One preference edit triggered from the Preferences window.
@@ -34,6 +36,14 @@ pub enum PreferenceUpdate {
     ArrowMinVisitShare(f64),
     DefaultNodeLimit(Option<u64>),
     ResetAnalysisThresholds,
+    AddEngineProfile,
+    RemoveEngineProfile(String),
+    UpdateEngineProfile(EngineProfile),
+    SetEngineUciOption {
+        profile_id: String,
+        name: String,
+        value: Option<UciOptionValue>,
+    },
 }
 
 /// Format a piece-set directory id (e.g. `"kiwen-suwi"`, `"cburnett"`) into a clean display label.
@@ -276,6 +286,205 @@ pub fn format_visit_share_percent(share: f64) -> String {
     format!("{pct:.1}%")
 }
 
+/// Standard Hash (MB) sizes stepped through in Preferences -> Engines.
+pub const HASH_MB_STEPS: [i64; 10] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
+
+/// Step a Hash (MB) option (`None` = engine default) up (`delta > 0`) or down (`delta < 0`).
+#[must_use]
+pub fn step_hash_mb(current: Option<i64>, delta: i32) -> Option<i64> {
+    if delta == 0 {
+        return current;
+    }
+    match current {
+        None => {
+            if delta > 0 {
+                Some(HASH_MB_STEPS[0])
+            } else {
+                None
+            }
+        }
+        Some(mb) if delta > 0 => HASH_MB_STEPS
+            .iter()
+            .copied()
+            .find(|&step| step > mb)
+            .or_else(|| HASH_MB_STEPS.last().copied()),
+        Some(mb) => HASH_MB_STEPS.iter().rev().copied().find(|&step| step < mb),
+    }
+}
+
+/// Format an engine profile's `node_limit` for the Preferences text field:
+/// - `None` (inherit `[analysis].default_node_limit`) -> `""`
+/// - `Some(0)` (explicit unlimited) -> `"unlimited"`
+/// - `Some(n)` -> `"500k"`, `"10M"`, etc.
+#[must_use]
+pub fn format_engine_node_limit(limit: Option<u64>) -> String {
+    match limit {
+        None => String::new(),
+        Some(0) => "unlimited".to_owned(),
+        Some(n) => format_node_limit_input(Some(n)),
+    }
+}
+
+/// Parse an engine profile's `node_limit` input:
+/// - `""` or `"default"` -> `Ok(None)` (inherit global default)
+/// - `"0"` or `"unlimited"` -> `Ok(Some(0))` (explicit unlimited override)
+/// - positive count (`"500k"`, `"10M"`) -> `Ok(Some(n))`
+pub fn parse_engine_node_limit(input: &str) -> Result<Option<u64>, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if trimmed == "0" || trimmed.eq_ignore_ascii_case("unlimited") {
+        return Ok(Some(0));
+    }
+    parse_node_limit(trimmed)
+}
+
+/// Split a shell-like argument string into `Vec<String>` (supporting single/double quotes and
+/// backslash escapes inside double quotes or unquoted text).
+pub fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some('"') => {
+                if ch == '"' {
+                    quote = None;
+                } else if ch == '\\'
+                    && let Some(&next) = chars.peek()
+                    && (next == '"' || next == '\\')
+                {
+                    chars.next();
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    current.push(ch);
+                }
+            },
+            Some(_) => {}
+        }
+    }
+
+    if let Some(q) = quote {
+        return Err(format!("Unclosed {q} quote in arguments"));
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Format CLI arguments back into a single editable line, quoting args containing whitespace or quotes.
+#[must_use]
+pub fn format_cli_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let needs_quotes = arg.is_empty()
+                || arg
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+            if !needs_quotes {
+                arg.clone()
+            } else {
+                let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Suggest a friendly profile display name from an engine binary path (e.g. `stockfish` -> `"Stockfish"`).
+#[must_use]
+pub fn infer_engine_name_from_path(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?.trim();
+    if stem.is_empty() {
+        return None;
+    }
+    let lower = stem.to_ascii_lowercase();
+    if lower == "lc0" || lower.starts_with("lc0-") || lower.starts_with("lc0_") {
+        return Some("Lc0".to_owned());
+    }
+    if lower == "stockfish" || lower.starts_with("stockfish-") || lower.starts_with("stockfish_") {
+        return Some("Stockfish".to_owned());
+    }
+    let mut chars = stem.chars();
+    let first = chars.next()?;
+    let mut out = first.to_uppercase().to_string();
+    out.push_str(chars.as_str());
+    Some(out)
+}
+
+/// Whether changing UCI option `name` can alter cached evaluations or PV counts and therefore
+/// must clear the per-node [`crate::AnalysisCache`].
+///
+/// Performance-only options (`Threads`, `Hash`, `Backend`, `Move Overhead`, `Ponder`, etc.)
+/// return `false` so cached analysis survives while the active search restarts with the new value.
+#[must_use]
+pub fn option_invalidates_analysis_cache(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "weightsfile"
+            | "evalfile"
+            | "evalfilesmall"
+            | "syzygypath"
+            | "syzygyprobedepth"
+            | "syzygyprobelimit"
+            | "syzygy50moverule"
+            | "multipv"
+            | "contempt"
+            | "contemptmode"
+            | "analysis contempt"
+            | "scoretype"
+            | "wdlcalibrationelo"
+            | "wdlevalobjectivity"
+            | "uci_showwdl"
+            | "uci_limitstrength"
+            | "uci_elo"
+            | "skill level"
+            | "smartpruningfactor"
+            | "policytemperature"
+            | "temperature"
+    ) || lower.starts_with("cpuct")
+        || lower.starts_with("fpu")
+        || lower.starts_with("drawscore")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +550,94 @@ mod tests {
         assert_eq!(piece_set_display_name("mpchess"), "MPChess");
         assert_eq!(piece_set_display_name("rhosgfx"), "RhosGFX");
         assert_eq!(piece_set_display_name("my_custom_set"), "My Custom Set");
+    }
+
+    #[test]
+    fn cli_args_and_engine_node_limit_round_trip_cleanly() {
+        assert_eq!(parse_cli_args(""), Ok(Vec::new()));
+        assert_eq!(
+            parse_cli_args("--threads=4 --weights=\"/my nets/bt4.pb.gz\" 'a b'"),
+            Ok(vec![
+                "--threads=4".to_owned(),
+                "--weights=/my nets/bt4.pb.gz".to_owned(),
+                "a b".to_owned(),
+            ])
+        );
+        assert!(parse_cli_args("--weights=\"unclosed").is_err());
+
+        let formatted = format_cli_args(&[
+            "--backend=cuda".to_owned(),
+            "/path with spaces/net.pb.gz".to_owned(),
+        ]);
+        assert_eq!(formatted, "--backend=cuda \"/path with spaces/net.pb.gz\"");
+        assert_eq!(
+            parse_cli_args(&formatted),
+            Ok(vec![
+                "--backend=cuda".to_owned(),
+                "/path with spaces/net.pb.gz".to_owned(),
+            ])
+        );
+
+        assert_eq!(parse_engine_node_limit(""), Ok(None));
+        assert_eq!(parse_engine_node_limit("default"), Ok(None));
+        assert_eq!(parse_engine_node_limit("0"), Ok(Some(0)));
+        assert_eq!(parse_engine_node_limit("unlimited"), Ok(Some(0)));
+        assert_eq!(parse_engine_node_limit("5M"), Ok(Some(5_000_000)));
+        assert_eq!(format_engine_node_limit(None), "");
+        assert_eq!(format_engine_node_limit(Some(0)), "unlimited");
+        assert_eq!(format_engine_node_limit(Some(5_000_000)), "5M");
+    }
+
+    #[test]
+    fn hash_stepper_name_inference_and_cache_invalidation_work() {
+        assert_eq!(step_hash_mb(None, -1), None);
+        assert_eq!(step_hash_mb(None, 1), Some(16));
+        assert_eq!(step_hash_mb(Some(16), 1), Some(32));
+        assert_eq!(step_hash_mb(Some(16), -1), None);
+        assert_eq!(step_hash_mb(Some(100), 1), Some(128));
+        assert_eq!(step_hash_mb(Some(100), -1), Some(64));
+
+        assert_eq!(
+            infer_engine_name_from_path(Path::new("/usr/bin/stockfish")),
+            Some("Stockfish".to_owned())
+        );
+        assert_eq!(
+            infer_engine_name_from_path(Path::new("/opt/lc0-v0.31/lc0")),
+            Some("Lc0".to_owned())
+        );
+        assert_eq!(
+            infer_engine_name_from_path(Path::new("/opt/berserk")),
+            Some("Berserk".to_owned())
+        );
+
+        for eval_opt in [
+            "WeightsFile",
+            "syzygypath",
+            "MultiPV",
+            "Contempt",
+            "ContemptMode",
+            "EvalFile",
+            "WDLCalibrationElo",
+            "ScoreType",
+            "CPuct",
+        ] {
+            assert!(
+                option_invalidates_analysis_cache(eval_opt),
+                "{eval_opt} should invalidate cache"
+            );
+        }
+        for perf_opt in [
+            "Threads",
+            "Hash",
+            "Backend",
+            "Move Overhead",
+            "Ponder",
+            "MinibatchSize",
+        ] {
+            assert!(
+                !option_invalidates_analysis_cache(perf_opt),
+                "{perf_opt} should not invalidate cache"
+            );
+        }
     }
 }

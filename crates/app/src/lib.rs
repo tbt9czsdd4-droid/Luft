@@ -45,7 +45,8 @@ pub use config::{
 pub use engine_session::{DrainReport, EngineLink, EngineSession, MAX_EVENTS_PER_DRAIN};
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
 pub use file_io::{
-    FileIoEvent, FileIoRequest, FileIoWorker, read_and_parse_pgn_file, write_pgn_file,
+    FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, read_and_parse_pgn_file,
+    write_pgn_file,
 };
 pub use keymap::{Key, KeyBinding, KeyChord, Keymap, Modifiers, ShortcutScope};
 pub use menu::{MenuCommand, MenuState, project_menu_state};
@@ -56,9 +57,11 @@ pub use movelist::{
 pub use paste::{ParsedPaste, PasteError, PasteUrlKind, parse_smart_paste};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preferences::{
-    PreferenceUpdate, ShortcutOverviewRow, format_loss, format_node_limit_input,
-    format_visit_share_percent, parse_node_limit, piece_set_display_name,
-    project_shortcuts_overview,
+    HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, format_cli_args,
+    format_engine_node_limit, format_loss, format_node_limit_input, format_visit_share_percent,
+    infer_engine_name_from_path, option_invalidates_analysis_cache, parse_cli_args,
+    parse_engine_node_limit, parse_node_limit, piece_set_display_name, project_shortcuts_overview,
+    step_hash_mb,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use state::{AppState, Effect, PendingPromotion};
