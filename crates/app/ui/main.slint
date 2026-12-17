@@ -194,6 +194,7 @@ export component MainWindow inherits Window {
     // Menu bar state projected from Rust `MenuState`.
     in property <bool> menu-has-multiple-games: false;
     in-out property <bool> menu-board-flipped: false;
+    in property <bool> menu-has-drawings: false;
     in property <bool> menu-can-go-back: false;
     in property <bool> menu-can-go-forward: false;
     in property <bool> menu-can-prev-variation: false;
@@ -240,10 +241,10 @@ export component MainWindow inherits Window {
     in property <string> spike-engine-info: "";
 
     // Pointer, move-list, navigation & keyboard callbacks into Rust.
-    callback board-left-down(float, float);
+    callback board-left-down(float, float, bool);
     callback board-left-up(float, float);
     callback board-left-cancel();
-    callback board-right-down(float, float);
+    callback board-right-down(float, float, bool, bool, bool, bool);
     callback board-right-up(float, float);
     callback board-right-cancel();
     callback board-pointer-move(float, float);
@@ -418,6 +419,16 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("flip-board");
+                }
+            }
+
+            MenuItem {
+                title: "Clear Drawings";
+                enabled: !root.game-picker-open && root.menu-has-drawings;
+                shortcut: @keys(C);
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("clear-drawings");
                 }
             }
 
@@ -963,9 +974,20 @@ export component MainWindow inherits Window {
                         if (event.kind == PointerEventKind.down) {
                             key-handler.focus();
                             if (event.button == PointerEventButton.right) {
-                                root.board-right-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                                root.board-right-down(
+                                    self.mouse-x / board-size,
+                                    self.mouse-y / board-size,
+                                    event.modifiers.control,
+                                    event.modifiers.meta,
+                                    event.modifiers.alt,
+                                    event.modifiers.shift
+                                );
                             } else if (event.button == PointerEventButton.left) {
-                                root.board-left-down(self.mouse-x / board-size, self.mouse-y / board-size);
+                                root.board-left-down(
+                                    self.mouse-x / board-size,
+                                    self.mouse-y / board-size,
+                                    !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt && !event.modifiers.shift
+                                );
                             }
                         } else if (event.kind == PointerEventKind.up) {
                             if (event.button == PointerEventButton.right) {

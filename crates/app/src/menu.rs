@@ -26,6 +26,7 @@ pub enum MenuCommand {
     Preferences,
     // View
     FlipBoard,
+    ClearDrawings,
     ShowEngineArrows,
     ShowNextMoveArrow,
     ArrowLabel(ArrowLabel),
@@ -53,7 +54,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::SavePgn,
@@ -64,6 +65,7 @@ impl MenuCommand {
         Self::SmartPaste,
         Self::Preferences,
         Self::FlipBoard,
+        Self::ClearDrawings,
         Self::ShowEngineArrows,
         Self::ShowNextMoveArrow,
         Self::ArrowLabel(ArrowLabel::Score),
@@ -107,6 +109,7 @@ impl MenuCommand {
             Self::SmartPaste => "smart-paste",
             Self::Preferences => "preferences",
             Self::FlipBoard => "flip-board",
+            Self::ClearDrawings => "clear-drawings",
             Self::ShowEngineArrows => "show-engine-arrows",
             Self::ShowNextMoveArrow => "show-next-move-arrow",
             Self::ArrowLabel(label) => match label {
@@ -157,6 +160,7 @@ impl MenuCommand {
             "smart-paste" => Some(Self::SmartPaste),
             "preferences" => Some(Self::Preferences),
             "flip-board" => Some(Self::FlipBoard),
+            "clear-drawings" => Some(Self::ClearDrawings),
             "show-engine-arrows" => Some(Self::ShowEngineArrows),
             "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
             "arrow-label-score" => Some(Self::ArrowLabel(ArrowLabel::Score)),
@@ -202,6 +206,7 @@ impl MenuCommand {
             Self::SmartPaste => Action::SmartPaste,
             Self::Preferences => Action::OpenPreferences,
             Self::FlipBoard => Action::FlipBoard,
+            Self::ClearDrawings => Action::ClearDrawings,
             Self::ShowEngineArrows => Action::ToggleArrows,
             Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
             Self::ArrowLabel(label) => Action::SetArrowLabel(label),
@@ -237,6 +242,7 @@ impl MenuCommand {
             Self::SmartPaste => "Smart Paste",
             Self::Preferences => "Preferences...",
             Self::FlipBoard => "Flip Board",
+            Self::ClearDrawings => "Clear Drawings",
             Self::ShowEngineArrows => "Engine Arrows",
             Self::ShowNextMoveArrow => "Played-Move Arrow",
             Self::ArrowLabel(label) => label.title(),
@@ -293,6 +299,7 @@ impl MenuCommand {
             | Self::ToggleAnalysis
             | Self::PlayEngineLine(_) => true,
             Self::ChooseGame => menu_state.has_multiple_games,
+            Self::ClearDrawings => menu_state.has_drawings,
             Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
             Self::NextMove | Self::LastMove => menu_state.can_go_forward,
             Self::PrevVariation => menu_state.can_prev_variation,
@@ -311,6 +318,7 @@ impl MenuCommand {
 pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
+    pub has_drawings: bool,
     pub analysis_enabled: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
@@ -335,6 +343,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
     MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
+        has_drawings: !state.current_annotations().drawings.is_empty(),
         analysis_enabled: state.analysis_enabled(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
@@ -417,6 +426,7 @@ mod tests {
         assert!(MenuCommand::CopyPgn.is_enabled(&root_menu));
         assert!(MenuCommand::SmartPaste.is_enabled(&root_menu));
         assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
+        assert!(!MenuCommand::ClearDrawings.is_enabled(&root_menu));
         for cmd in [
             MenuCommand::FirstMove,
             MenuCommand::PrevMove,

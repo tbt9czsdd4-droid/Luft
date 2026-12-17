@@ -1,33 +1,28 @@
-# Handoff: 2026-12-17, after M5.5 (M5 Milestone Gate)
+# Handoff: 2026-12-17, after M6.1
 
 ## State
-- Milestone: **M5 Preferences, engine settings, themes**: **complete (5/5)**. **Paused at M5 Milestone Gate** for user review before starting **M6.1** (user board drawings).
-- Last commit: `M5.5: Render dynamic UCI option widgets and editable steppers in Preferences`.
-- Build and tests: green (`./scripts/check.sh`, 192 offline tests, 3 `#[ignore]` live tests).
+- Milestone: **M6 Drawing and annotations** (1/3 done). Next task: **M6.2** (PGN `[%cal]`/`[%csl]` serialization & deserialization while preserving prose and other `[%...]` tags, with round-trip unit tests).
+- Last commit: `M6.1: Implement user board drawings with lichess modifier colours`.
+- Build and tests: green (`./scripts/check.sh`, 198 offline tests passing, 3 `#[ignore]` live tests).
 
-## Done in M5.5
-- `crates/engine/src/process.rs`, `search.rs`, `lib.rs`: added `probe_engine` (fast `uci` -> `uciok` -> `quit` handshake without `isready`, auto-relaunching Lc0 with `--show-hidden`), `EngineError::ExitedBeforeUciOk`, `SearchMachine::identity`, and non-replaying `UciOptionKind::Button` handling in `SearchMachine::flush_and_start`.
-- `crates/app/src/engine_session.rs`, `action.rs`, `state.rs`: exposed `EngineSession::identity`, added background `EngineProbeWorker` (`EngineProbeKey`, `EngineProbeEvent`), `Action::PressEngineButton` / `Effect::PressEngineButton`, and `PreferenceUpdate::ResetEngineUciOptions`.
-- `crates/app/src/preferences.rs`, `lib.rs`: added `is_hidden_uci_option` (`UCI_*`), `project_uci_option_rows` (`UciOptionWidgetKind`, `UciOptionRowView`, `UciOptionsProjection`), `normalize_uci_option_override`, `nibbler_default_for_option`, `effective_identity_for_profile`, `step_hash_mb_bounded`, and keyboard input parsers (`parse_spin_input`, `parse_loss_input`, `parse_visit_share_percent_input`).
-- `crates/app/ui/preferences.slint`, `crates/app/src/main.rs`:
-  - Upgraded `StepperRow` (`Threads`, `Hash (MB)`, `MultiPV`, and all 4 Analysis arrow thresholds) and dynamic UCI `spin` controls to support both `−`/`+` steppers and direct keyboard value entry (committing on Enter/blur with clamping and invalid snap-back).
-  - Added dark-themed `PrefDropdown` (`PopupWindow`) and `UciOptionRowItem` rendering `check`, `spin`, `combo`, `string`, and `button` options under a new `All UCI options` card with live search filter, `All` / `Modified` filter chips, per-option `Reset`, `Reset all`, and `Re-query`.
-  - Synced `Common UCI options` visibility, defaults, and bounds to discovered engine options; cached probes per `(path, args)` and reused live `EngineSession` identity.
-- Verified via headless Slint MCP screenshots (Stockfish 19 + Lc0 v0.33 mock UCI scripts, combo popup, Analysis steppers) and a fresh-install M5 Milestone Gate run (configuring piece set, board theme, Stockfish, and Lc0 purely through Preferences with no hand-edited config).
+## Done in M6.1
+- `crates/app/src/drawings.rs`, `lib.rs`: added Lichess modifier-to-colour mapping (`plain`=Green `#15781B`, `Shift`/`Ctrl`/`Cmd`=Red `#882020`, `Alt`=Blue `#003088`, `Shift`/`Ctrl`/`Cmd`+`Alt`=Yellow `#E68F00`), 800×800 SVG path builders for user arrows (round tail, `14.0` shaft width, 78% opacity committed / 55% live preview) and hollow circular rings (opposite-winding concentric arcs), and `project_user_drawings` (circles underneath arrows, live preview on top).
+- `crates/app/src/board.rs`: extended `BoardPointerController` with right-drag / right-click drawing state (`on_right_down`, `on_right_up`, `on_right_cancel`, `active_drawing_preview`, `PointerMoveUpdate::DrawingsOnly`), committing through `Action::ToggleDrawing` (toggle-off on identical redraw, recolour in place on colour change), and clearing current-node drawings via `Action::ClearDrawings` on plain non-move left-clicks while preserving drawings when selecting/dragging pieces or clicking engine arrowheads.
+- `crates/app/src/menu.rs`, `ui/main.slint`, `src/main.rs`, `src/spike_draw.rs`: passed pointer modifier flags from Slint `TouchArea` to Rust, rendered committed + live-preview user drawings on Layer 4 beneath engine arrows (hidden during line hover preview), and added `View -> Clear Drawings` (`C`, enabled when the current node has drawings).
+- Verified with new headless unit + `MainWindow` integration tests and headless Slint MCP screenshots showing all 4 colours (arrows & circles) layered beneath engine arrows, board flip, piece selection preservation, and plain left-click clearing.
 
-## Manual check for the user (M5 Milestone Gate)
-Run `cargo run -p luft`, open `Preferences` (`Ctrl+,`), and verify:
-- **Board & Pieces:** switch piece sets, board themes, coordinates, and highlights live.
-- **Engines:** add/configure Stockfish and Lc0 via `Browse...`, check that `All UCI options` discovers options (with `UCI_*` hidden), test `check`/`spin`/`combo`/`string` edits, filter search, `Modified` view, `Reset`/`Reset all`, and `Trigger` on `Clear Hash` / `ClearTree` while running.
-- **Direct keyboard entry:** click into `Threads`, `Hash (MB)` (e.g. `512 MB`), `MultiPV`, dynamic `spin` boxes, and `Analysis` arrow thresholds, type values, and press Enter/Tab to confirm clamping and live updates.
+## Manual check for the user (M6.1)
+Run `cargo run -p luft`, press `Space` (if an engine is configured) to see layering with engine arrows, and verify:
+- Right-drag draws an arrow with a translucent live preview; right-click draws a circle; modifiers select Green (none), Red (`Shift`/`Ctrl`), Blue (`Alt`), Yellow (`Shift`/`Ctrl`+`Alt`).
+- Redrawing the same arrow/circle with the same colour removes it; redrawing with another colour recolours it.
+- Flipping (`F`) rotates drawings; selecting/moving a piece preserves the node's drawings; plain left-click on an empty/opponent square, `C`, or `View -> Clear Drawings` clears them.
 
 ## Next
-Wait for user review of M5, then start **M6.1** (user board drawings: right-drag arrows, right-click circles, lichess modifier colours, clear via `C`/left-click).
+Start **M6.2**: verify/complete PGN `[%cal]` and `[%csl]` serialization and deserialization inside comments (preserving prose and other `[%...]` tags cleanly, including comments edited alongside drawings) with thorough round-trip unit tests. Note that `crates/core/src/pgn.rs` already has initial `[%cal]`/`[%csl]` parsing & serialization from M2.2/M2.3—audit all edge cases (root node drawings, multiple tags, mixed prose + tags, order/dedup, malformed items, interaction with `Action::ToggleDrawing`/`ClearDrawings` + Save/Copy PGN).
 
 ## Open issues and gotchas
-- Keep `--spike-draw`/`--spike-engine` until M6.
+- Keep `--spike-draw`/`--spike-engine` until the end of M6 (or remove once M6 is done).
 - Panel stats rows elide on narrow panels; revisit if needed.
-- Slint 1.19 uses `ScrollView.content-y` (not deprecated `viewport-y`).
 
 ## How to run
 - `./scripts/check.sh`

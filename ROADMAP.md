@@ -88,7 +88,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ## M6: Drawing and annotations
 
-- [ ] **M6.1** Implement user board drawings: right-drag arrows, right-click circles, lichess modifier colours, toggle-off on redraw, clear via `C` or plain left-click on board; render on the user-drawings layer beneath engine arrows.
+- [x] **M6.1** Implement user board drawings: right-drag arrows, right-click circles, lichess modifier colours, toggle-off on redraw, clear via `C` or plain left-click on board; render on the user-drawings layer beneath engine arrows.
 - [ ] **M6.2** Serialize and deserialize per-node drawings as `[%cal]` and `[%csl]` inside PGN comments while preserving prose and other `[%...]` tags, with round-trip unit tests.
 - [ ] **M6.3** Add annotation UI: node comment editor, NAG shortcuts (`Alt+1`–`Alt+6`), and move-list `ContextMenu` (promote, promote to main line, delete from here, edit comment, set NAG).
 

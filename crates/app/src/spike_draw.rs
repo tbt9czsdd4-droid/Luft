@@ -360,7 +360,7 @@ pub fn attach(window: &MainWindow) -> Timer {
     {
         let draw_state = Rc::clone(&draw_state);
         let sync = sync_user_drawings.clone();
-        window.on_board_right_down(move |x, y| {
+        window.on_board_right_down(move |x, y, _ctrl, _meta, _alt, _shift| {
             if let Some(sq) = SquareCoord::from_normalized(x, y) {
                 draw_state.borrow_mut().on_right_down(sq);
                 sync();
@@ -402,7 +402,7 @@ pub fn attach(window: &MainWindow) -> Timer {
     {
         let draw_state = Rc::clone(&draw_state);
         let sync = sync_user_drawings.clone();
-        window.on_board_left_down(move |_x, _y| {
+        window.on_board_left_down(move |_x, _y, _plain| {
             draw_state.borrow_mut().on_left_down();
             sync();
         });

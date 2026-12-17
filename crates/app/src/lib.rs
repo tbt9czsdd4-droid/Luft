@@ -8,6 +8,7 @@ pub mod analysis;
 pub mod arrows;
 pub mod board;
 pub mod config;
+pub mod drawings;
 pub mod engine_session;
 pub mod eval_bar;
 pub mod file_io;
@@ -41,6 +42,11 @@ pub use config::{
     CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore, EngineKindOverride, EngineProfile,
     EvalBarPlacement, GeneralConfig, ScorePov, UciOptionValue, backup_path_for, load_config,
     load_config_from_path, resolve_config_path, save_config_to_path,
+};
+pub use drawings::{
+    USER_ARROW_WIDTH, USER_DRAWING_ALPHA, USER_DRAWING_PREVIEW_ALPHA, UserDrawingPath,
+    drawing_color_from_modifiers, drawing_color_rgb, project_user_drawings, user_arrow_path,
+    user_circle_path,
 };
 pub use engine_session::{
     DrainReport, ENGINE_PROBE_TIMEOUT, EngineLink, EngineProbeEvent, EngineProbeKey,

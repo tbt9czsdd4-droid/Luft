@@ -4,10 +4,11 @@
 //! Kept headless inside `luft` lib so all board geometry and pointer transitions
 //! are unit-tested without opening a Slint window.
 
-use luft_core::{Color, File, Piece, Rank, Role, Square};
+use luft_core::{BoardDrawing, Color, DrawingColor, File, Piece, Rank, Role, Square};
 
 use crate::action::Action;
 use crate::config::BoardCoordinates;
+use crate::drawings::drawing_color_from_modifiers;
 use crate::preview::BoardPreview;
 use crate::state::{AppState, Effect, PendingPromotion};
 
@@ -246,26 +247,45 @@ struct ActivePress {
     was_already_selected: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ActiveRightDrag {
+    start: Square,
+    current: Option<Square>,
+    color: DrawingColor,
+}
+
 /// Result of a pointer move event so the UI shell knows whether to update only the drag ghost
-/// position (fast scalar path) or also re-sync the 64-square model (when drag starts or hover
-/// square changes).
+/// position (fast scalar path), only the user-drawings layer, or also re-sync the 64-square model
+/// (when drag starts or hover square changes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerMoveUpdate {
     None,
     GhostOnly,
     BoardAndGhost,
+    DrawingsOnly,
 }
 
-/// Coordinates click-click and drag-drop left-button interactions on the chess board,
+/// Coordinates left-button click-click/drag-drop move input and right-button board drawings,
 /// dispatching all chess state mutations through [`AppState::apply`].
 #[derive(Debug, Default, Clone)]
 pub struct BoardPointerController {
     press: Option<ActivePress>,
+    right_drag: Option<ActiveRightDrag>,
 }
 
 impl BoardPointerController {
     pub const fn new() -> Self {
-        Self { press: None }
+        Self {
+            press: None,
+            right_drag: None,
+        }
+    }
+
+    /// Live user drawing preview while right-dragging on the board, if the pointer is over a square.
+    pub fn active_drawing_preview(&self) -> Option<BoardDrawing> {
+        let drag = self.right_drag?;
+        let current = drag.current?;
+        Some(BoardDrawing::from_squares(drag.color, drag.start, current))
     }
 
     /// Square whose piece is actively being dragged off the board (should be hidden on its square).
@@ -289,12 +309,18 @@ impl BoardPointerController {
         })
     }
 
-    /// Reset any in-flight drag press (e.g. when a keyboard action changes the position).
+    /// Reset any in-flight left or right drag (e.g. when a keyboard action changes the position).
     pub fn reset(&mut self) -> bool {
-        self.press.take().is_some()
+        let left = self.press.take().is_some();
+        let right = self.right_drag.take().is_some();
+        left || right
     }
 
     /// Handle left mouse button press at normalized board coordinates `(nx, ny)`.
+    ///
+    /// `plain_click` is `true` when no keyboard modifiers are held; a plain non-move click on an
+    /// empty or opponent square (not an engine arrowhead or legal move) clears user drawings on
+    /// the current node while piece selection, moves, and arrowhead clicks preserve them.
     ///
     /// `head_moves` maps engine arrowhead squares to their moves (UCI): with nothing selected,
     /// pressing a head square that holds no side-to-move piece plays that move.
@@ -302,18 +328,26 @@ impl BoardPointerController {
         &mut self,
         nx: f32,
         ny: f32,
+        plain_click: bool,
         state: &mut AppState,
         head_moves: &[(Square, String)],
     ) -> Vec<Effect> {
         self.press = None;
+        let had_right_drag = self.right_drag.take().is_some();
+        let finalize = |mut effects: Vec<Effect>| {
+            if had_right_drag && !effects.contains(&Effect::SyncBoard) {
+                effects.push(Effect::SyncBoard);
+            }
+            effects
+        };
         let flipped = state.board_flipped();
         let Some(square) = normalized_to_square(nx, ny, flipped) else {
-            return state.apply(Action::CancelInteraction);
+            return finalize(state.apply(Action::CancelInteraction));
         };
 
         // Clicking the board while a promotion picker is open dismisses it.
         if state.pending_promotion().is_some() {
-            return state.apply(Action::ClickSquare(square));
+            return finalize(state.apply(Action::ClickSquare(square)));
         }
 
         if state.selected_square().is_none()
@@ -323,7 +357,7 @@ impl BoardPointerController {
                 .is_none_or(|piece| piece.color != state.current_position().turn())
             && let Some((_, uci)) = head_moves.iter().find(|(head, _)| *head == square)
         {
-            return state.apply(Action::PlayUciMove(uci.clone()));
+            return finalize(state.apply(Action::PlayUciMove(uci.clone())));
         }
 
         // If a square is already selected and this square is a legal move (including castling
@@ -343,14 +377,14 @@ impl BoardPointerController {
                         was_already_selected: true,
                     });
                 }
-                return Vec::new();
+                return finalize(Vec::new());
             }
 
             let pos = state.current_position();
             if pos.needs_promotion(selected, square)
                 || pos.resolve_ui_move(selected, square, None).is_ok()
             {
-                return state.apply(Action::ClickSquare(square));
+                return finalize(state.apply(Action::ClickSquare(square)));
             }
         }
 
@@ -369,15 +403,61 @@ impl BoardPointerController {
                 is_dragging: false,
                 was_already_selected: false,
             });
-            return state.apply(Action::ClickSquare(square));
+            return finalize(state.apply(Action::ClickSquare(square)));
         }
 
-        // Pressing on an empty or opponent square with no legal move clears selection.
-        state.apply(Action::ClickSquare(square))
+        // Pressing on an empty or opponent square with no legal move clears selection;
+        // a plain left-click also clears user drawings on the current node.
+        let mut effects = state.apply(Action::ClickSquare(square));
+        if plain_click && !state.current_annotations().drawings.is_empty() {
+            for effect in state.apply(Action::ClearDrawings) {
+                if !effects.contains(&effect) {
+                    effects.push(effect);
+                }
+            }
+        }
+        finalize(effects)
+    }
+
+    /// Handle right mouse button press at normalized board coordinates `(nx, ny)` with active
+    /// keyboard modifiers. Returns `true` if the user-drawings layer should be re-synced.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_right_down(
+        &mut self,
+        nx: f32,
+        ny: f32,
+        ctrl: bool,
+        meta: bool,
+        alt: bool,
+        shift: bool,
+        state: &AppState,
+    ) -> bool {
+        if state.pending_promotion().is_some() {
+            return self.right_drag.take().is_some();
+        }
+        let Some(square) = normalized_to_square(nx, ny, state.board_flipped()) else {
+            return self.right_drag.take().is_some();
+        };
+        let color = drawing_color_from_modifiers(ctrl, meta, alt, shift);
+        self.right_drag = Some(ActiveRightDrag {
+            start: square,
+            current: Some(square),
+            color,
+        });
+        true
     }
 
     /// Handle pointer movement at normalized board coordinates `(nx, ny)`.
     pub fn on_pointer_move(&mut self, nx: f32, ny: f32, flipped: bool) -> PointerMoveUpdate {
+        if let Some(drag) = self.right_drag.as_mut() {
+            let next = normalized_to_square(nx, ny, flipped);
+            if next != drag.current {
+                drag.current = next;
+                return PointerMoveUpdate::DrawingsOnly;
+            }
+            return PointerMoveUpdate::None;
+        }
+
         let Some(press) = self.press.as_mut() else {
             return PointerMoveUpdate::None;
         };
@@ -407,6 +487,27 @@ impl BoardPointerController {
         } else {
             PointerMoveUpdate::GhostOnly
         }
+    }
+
+    /// Handle right mouse button release at normalized board coordinates `(nx, ny)`.
+    ///
+    /// Commits a circle (when released on the starting square) or an arrow (when released on
+    /// another square) via [`Action::ToggleDrawing`]. Releasing outside the board cancels the
+    /// preview without modifying node drawings.
+    pub fn on_right_up(&mut self, nx: f32, ny: f32, state: &mut AppState) -> Vec<Effect> {
+        let Some(drag) = self.right_drag.take() else {
+            return Vec::new();
+        };
+        let Some(end) = normalized_to_square(nx, ny, state.board_flipped()) else {
+            return vec![Effect::SyncBoard];
+        };
+        let drawing = BoardDrawing::from_squares(drag.color, drag.start, end);
+        state.apply(Action::ToggleDrawing(drawing))
+    }
+
+    /// Handle right pointer cancel (e.g. window lost focus mid-drag).
+    pub fn on_right_cancel(&mut self) -> bool {
+        self.right_drag.take().is_some()
     }
 
     /// Handle left mouse button release at normalized board coordinates `(nx, ny)`.
@@ -633,15 +734,15 @@ mod tests {
 
         // A selected piece keeps click-click semantics: f3 is no target of b1, so it deselects.
         let (b1x, b1y) = square_center_norm(Square::B1, false);
-        pointer.on_left_down(b1x, b1y, &mut state, &heads);
+        pointer.on_left_down(b1x, b1y, true, &mut state, &heads);
         pointer.on_left_up(b1x, b1y, &mut state);
         assert_eq!(state.selected_square(), Some(Square::B1));
-        pointer.on_left_down(f3x, f3y, &mut state, &heads);
+        pointer.on_left_down(f3x, f3y, true, &mut state, &heads);
         assert_eq!(state.selected_square(), None);
         assert_eq!(state.current_node_id(), state.tree().root());
 
         // Nothing selected: the head plays its arrow's move.
-        let effects = pointer.on_left_down(f3x, f3y, &mut state, &heads);
+        let effects = pointer.on_left_down(f3x, f3y, true, &mut state, &heads);
         assert!(matches!(effects.first(), Some(Effect::PositionChanged(_))));
         assert_eq!(
             state.current_node().incoming().map(|m| m.san.as_str()),
@@ -652,7 +753,13 @@ mod tests {
 
         // A side-to-move piece on a head square is selected, not played over.
         let (g8x, g8y) = square_center_norm(Square::G8, false);
-        pointer.on_left_down(g8x, g8y, &mut state, &[(Square::G8, "e2e4".to_owned())]);
+        pointer.on_left_down(
+            g8x,
+            g8y,
+            true,
+            &mut state,
+            &[(Square::G8, "e2e4".to_owned())],
+        );
         assert_eq!(state.selected_square(), Some(Square::G8));
     }
 
@@ -664,7 +771,7 @@ mod tests {
         // Click e2 down + up without moving -> e2 stays selected.
         let (e2x, e2y) = square_center_norm(Square::E2, false);
         assert_eq!(
-            pointer.on_left_down(e2x, e2y, &mut state, &[]),
+            pointer.on_left_down(e2x, e2y, true, &mut state, &[]),
             vec![Effect::SyncBoard]
         );
         assert_eq!(state.selected_square(), Some(Square::E2));
@@ -672,7 +779,11 @@ mod tests {
         assert_eq!(state.selected_square(), Some(Square::E2));
 
         // Second click on e2 down + up without dragging -> deselects e2.
-        assert!(pointer.on_left_down(e2x, e2y, &mut state, &[]).is_empty());
+        assert!(
+            pointer
+                .on_left_down(e2x, e2y, true, &mut state, &[])
+                .is_empty()
+        );
         assert_eq!(
             pointer.on_left_up(e2x, e2y, &mut state),
             vec![Effect::SyncBoard]
@@ -680,7 +791,7 @@ mod tests {
         assert_eq!(state.selected_square(), None);
 
         // Drag e2 -> e4: crossing threshold activates ghost and hides e2 piece.
-        pointer.on_left_down(e2x, e2y, &mut state, &[]);
+        pointer.on_left_down(e2x, e2y, true, &mut state, &[]);
         let (e4x, e4y) = square_center_norm(Square::E4, false);
         assert_eq!(
             pointer.on_pointer_move(e4x, e4y, false),
@@ -716,7 +827,7 @@ mod tests {
 
         // Drag Black pawn e7 to an illegal square e4 -> snaps back and clears selection without error.
         let (e7x, e7y) = square_center_norm(Square::E7, false);
-        pointer.on_left_down(e7x, e7y, &mut state, &[]);
+        pointer.on_left_down(e7x, e7y, true, &mut state, &[]);
         pointer.on_pointer_move(e4x, e4y, false);
         let effects = pointer.on_left_up(e4x, e4y, &mut state);
         assert_eq!(effects, vec![Effect::SyncBoard]);
@@ -738,7 +849,7 @@ mod tests {
 
         let (a7x, a7y) = square_center_norm(Square::A7, true);
         let (a8x, a8y) = square_center_norm(Square::A8, true);
-        pointer.on_left_down(a7x, a7y, &mut state, &[]);
+        pointer.on_left_down(a7x, a7y, true, &mut state, &[]);
         pointer.on_pointer_move(a8x, a8y, true);
         let effects = pointer.on_left_up(a8x, a8y, &mut state);
         assert_eq!(effects, vec![Effect::SyncBoard]);
@@ -828,5 +939,189 @@ mod tests {
                 .iter()
                 .any(|s| s.square == Square::D8 && s.is_selected)
         );
+    }
+
+    #[test]
+    fn right_drag_draws_toggles_recolours_and_previews_with_lichess_modifiers() {
+        let mut state = AppState::new();
+        let mut pointer = BoardPointerController::new();
+
+        let (e2x, e2y) = square_center_norm(Square::E2, false);
+        let (e4x, e4y) = square_center_norm(Square::E4, false);
+        let (d4x, d4y) = square_center_norm(Square::D4, false);
+
+        // Plain right-drag e2 -> e4 produces a green arrow preview while dragging and commits on up.
+        assert!(pointer.on_right_down(e2x, e2y, false, false, false, false, &state));
+        assert_eq!(
+            pointer.active_drawing_preview(),
+            Some(BoardDrawing::Circle {
+                color: DrawingColor::Green,
+                square: Square::E2,
+            })
+        );
+        assert_eq!(
+            pointer.on_pointer_move(e2x + 0.01, e2y, false),
+            PointerMoveUpdate::None
+        );
+        assert_eq!(
+            pointer.on_pointer_move(e4x, e4y, false),
+            PointerMoveUpdate::DrawingsOnly
+        );
+        assert_eq!(
+            pointer.active_drawing_preview(),
+            Some(BoardDrawing::Arrow {
+                color: DrawingColor::Green,
+                from: Square::E2,
+                to: Square::E4,
+            })
+        );
+        assert_eq!(
+            pointer.on_right_up(e4x, e4y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(pointer.active_drawing_preview(), None);
+        assert_eq!(
+            state.current_annotations().drawings,
+            vec![BoardDrawing::Arrow {
+                color: DrawingColor::Green,
+                from: Square::E2,
+                to: Square::E4,
+            }]
+        );
+
+        // Shift+right-drag e2 -> e4 recolours the arrow in place to Red.
+        assert!(pointer.on_right_down(e2x, e2y, false, false, false, true, &state));
+        assert_eq!(
+            pointer.on_right_up(e4x, e4y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(
+            state.current_annotations().drawings,
+            vec![BoardDrawing::Arrow {
+                color: DrawingColor::Red,
+                from: Square::E2,
+                to: Square::E4,
+            }]
+        );
+
+        // Redrawing the identical red arrow toggles it off.
+        assert!(pointer.on_right_down(e2x, e2y, true, false, false, false, &state));
+        assert_eq!(
+            pointer.on_right_up(e4x, e4y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert!(state.current_annotations().drawings.is_empty());
+
+        // Alt+right-click on d4 draws a Blue circle; Shift+Alt+right-click recolours it Yellow.
+        assert!(pointer.on_right_down(d4x, d4y, false, false, true, false, &state));
+        assert_eq!(
+            pointer.on_right_up(d4x, d4y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(
+            state.current_annotations().drawings,
+            vec![BoardDrawing::Circle {
+                color: DrawingColor::Blue,
+                square: Square::D4,
+            }]
+        );
+
+        assert!(pointer.on_right_down(d4x, d4y, false, false, true, true, &state));
+        assert_eq!(
+            pointer.on_right_up(d4x, d4y, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(
+            state.current_annotations().drawings,
+            vec![BoardDrawing::Circle {
+                color: DrawingColor::Yellow,
+                square: Square::D4,
+            }]
+        );
+
+        // Releasing outside the board or cancelling leaves committed drawings untouched.
+        assert!(pointer.on_right_down(e2x, e2y, false, false, false, false, &state));
+        assert_eq!(
+            pointer.on_pointer_move(-0.1, 0.5, false),
+            PointerMoveUpdate::DrawingsOnly
+        );
+        assert_eq!(pointer.active_drawing_preview(), None);
+        assert_eq!(
+            pointer.on_right_up(-0.1, 0.5, &mut state),
+            vec![Effect::SyncBoard]
+        );
+        assert_eq!(state.current_annotations().drawings.len(), 1);
+
+        assert!(pointer.on_right_down(e2x, e2y, false, false, false, false, &state));
+        assert!(pointer.on_right_cancel());
+        assert!(!pointer.on_right_cancel());
+        assert_eq!(pointer.active_drawing_preview(), None);
+        assert_eq!(state.current_annotations().drawings.len(), 1);
+    }
+
+    #[test]
+    fn plain_non_move_left_click_clears_drawings_while_moves_and_selection_preserve_them() {
+        let mut state = AppState::new();
+        let mut pointer = BoardPointerController::new();
+        let drawing = BoardDrawing::Arrow {
+            color: DrawingColor::Green,
+            from: Square::E2,
+            to: Square::E4,
+        };
+        state.apply(Action::ToggleDrawing(drawing));
+
+        // Selecting a friendly piece (e2) preserves drawings on the current node.
+        let (e2x, e2y) = square_center_norm(Square::E2, false);
+        pointer.on_left_down(e2x, e2y, true, &mut state, &[]);
+        pointer.on_left_up(e2x, e2y, &mut state);
+        assert_eq!(state.selected_square(), Some(Square::E2));
+        assert_eq!(state.current_annotations().drawings, vec![drawing]);
+
+        // Playing a move via click-click (e2 -> e4) preserves the parent node's drawings.
+        let root = state.tree().root();
+        let (e4x, e4y) = square_center_norm(Square::E4, false);
+        pointer.on_left_down(e4x, e4y, true, &mut state, &[]);
+        assert_eq!(
+            state.tree().annotations(root).expect("root ann").drawings,
+            vec![drawing]
+        );
+        assert!(state.current_annotations().drawings.is_empty());
+
+        // Step back to root and click an engine arrowhead (f3 -> g1f3): root's drawings survive.
+        state.apply(Action::PrevMove);
+        assert_eq!(state.current_annotations().drawings, vec![drawing]);
+        let (f3x, f3y) = square_center_norm(Square::F3, false);
+        let heads = [(Square::F3, "g1f3".to_owned())];
+        pointer.on_left_down(f3x, f3y, true, &mut state, &heads);
+        assert_eq!(
+            state.tree().annotations(root).expect("root ann").drawings,
+            vec![drawing]
+        );
+
+        // Step back to root: modified left-click on empty square a4 does NOT clear drawings.
+        state.apply(Action::PrevMove);
+        let (a4x, a4y) = square_center_norm(Square::A4, false);
+        assert!(
+            pointer
+                .on_left_down(a4x, a4y, false, &mut state, &[])
+                .is_empty()
+        );
+        assert_eq!(state.current_annotations().drawings, vec![drawing]);
+
+        // Plain left-click on empty square a4 clears drawings on the current node.
+        assert_eq!(
+            pointer.on_left_down(a4x, a4y, true, &mut state, &[]),
+            vec![Effect::SyncBoard]
+        );
+        assert!(state.current_annotations().drawings.is_empty());
+
+        // Re-add drawing, click opponent piece e7 (non-move plain click) -> also clears drawings.
+        state.apply(Action::ToggleDrawing(drawing));
+        let (e7x, e7y) = square_center_norm(Square::E7, false);
+        assert_eq!(
+            pointer.on_left_down(e7x, e7y, true, &mut state, &[]),
+            vec![Effect::SyncBoard]
+        );
+        assert!(state.current_annotations().drawings.is_empty());
     }
 }

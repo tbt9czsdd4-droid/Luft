@@ -25,7 +25,7 @@ use luft::{
     parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
     parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
     project_analysis_rows, project_menu_state, project_move_list, project_promotion_choices,
-    project_shortcuts_overview, project_squares, project_uci_option_rows,
+    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
     promotion_role_from_index, resolve_board_theme, resolve_piece_set, step_hash_mb_bounded,
 };
 use luft_core::{EngineKind, Square};
@@ -639,6 +639,7 @@ impl UiController {
         let menu = project_menu_state(&self.state);
         window.set_menu_has_multiple_games(menu.has_multiple_games);
         window.set_menu_board_flipped(menu.board_flipped);
+        window.set_menu_has_drawings(menu.has_drawings);
         window.set_menu_can_go_back(menu.can_go_back);
         window.set_menu_can_go_forward(menu.can_go_forward);
         window.set_menu_can_prev_variation(menu.can_prev_variation);
@@ -792,6 +793,26 @@ impl UiController {
         if let Some(uci) = first_move {
             self.dispatch(window, Action::PlayUciLine(vec![uci]));
         }
+    }
+
+    /// User-drawn arrows and circles on Layer 4 (beneath engine arrows), hidden during line preview.
+    fn sync_user_drawings(&self, window: &MainWindow) {
+        let paths: Vec<BoardArrow> = if self.preview.is_some() {
+            Vec::new()
+        } else {
+            project_user_drawings(
+                &self.state.current_annotations().drawings,
+                self.pointer.active_drawing_preview(),
+                self.state.board_flipped(),
+            )
+            .into_iter()
+            .map(|drawing| BoardArrow {
+                fill: slint::Color::from_argb_encoded(drawing.argb()),
+                commands: SharedString::from(drawing.commands),
+            })
+            .collect()
+        };
+        window.set_user_drawings(ModelRc::new(VecModel::from(paths)));
     }
 
     /// Engine arrows (outlines and head labels) of the current node's analysis.
@@ -1955,6 +1976,7 @@ impl UiController {
             window.set_outside_file_labels(ModelRc::new(VecModel::from(file_items)));
         }
         self.sync_drag_ghost(window);
+        self.sync_user_drawings(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
 
@@ -2279,7 +2301,7 @@ fn wire_ui_callbacks(
         {
             let win_weak = window.as_weak();
             let controller = Rc::clone(&controller);
-            window.on_board_left_down(move |nx, ny| {
+            window.on_board_left_down(move |nx, ny, plain_click| {
                 let Some(win) = win_weak.upgrade() else {
                     return;
                 };
@@ -2290,7 +2312,7 @@ fn wire_ui_callbacks(
                     ref head_moves,
                     ..
                 } = *ctrl;
-                let effects = pointer.on_left_down(nx, ny, state, head_moves);
+                let effects = pointer.on_left_down(nx, ny, plain_click, state, head_moves);
                 ctrl.apply_effects(&effects, &win);
             });
         }
@@ -2308,6 +2330,7 @@ fn wire_ui_callbacks(
                     PointerMoveUpdate::None => {}
                     PointerMoveUpdate::GhostOnly => ctrl.sync_drag_ghost(&win),
                     PointerMoveUpdate::BoardAndGhost => ctrl.sync_board(&win),
+                    PointerMoveUpdate::DrawingsOnly => ctrl.sync_user_drawings(&win),
                 }
             });
         }
@@ -2340,6 +2363,57 @@ fn wire_ui_callbacks(
                 let mut ctrl = controller.borrow_mut();
                 if ctrl.pointer.on_cancel() {
                     ctrl.sync_board(&win);
+                }
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_right_down(move |nx, ny, ctrl_mod, meta, alt, shift| {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                let UiController {
+                    ref state,
+                    ref mut pointer,
+                    ..
+                } = *ctrl;
+                if pointer.on_right_down(nx, ny, ctrl_mod, meta, alt, shift, state) {
+                    ctrl.sync_user_drawings(&win);
+                }
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_right_up(move |nx, ny| {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                let UiController {
+                    ref mut state,
+                    ref mut pointer,
+                    ..
+                } = *ctrl;
+                let effects = pointer.on_right_up(nx, ny, state);
+                ctrl.apply_effects(&effects, &win);
+            });
+        }
+
+        {
+            let win_weak = window.as_weak();
+            let controller = Rc::clone(&controller);
+            window.on_board_right_cancel(move || {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let mut ctrl = controller.borrow_mut();
+                if ctrl.pointer.on_right_cancel() {
+                    ctrl.sync_user_drawings(&win);
                 }
             });
         }
@@ -4651,7 +4725,7 @@ mod tests {
         // Clicking the e4 arrowhead plays 1. e4. Navigating stops the search once; stale output
         // is dropped; then the new node is searched.
         let e4 = (4.5 / 8.0, 4.5 / 8.0);
-        window.invoke_board_left_down(e4.0, e4.1);
+        window.invoke_board_left_down(e4.0, e4.1, true);
         window.invoke_board_left_up(e4.0, e4.1);
         assert_eq!(
             controller
@@ -6110,6 +6184,136 @@ mod tests {
         assert_eq!(pref.get_min_visit_text().as_str(), "2.5%");
         pref.invoke_min_visit_submitted(SharedString::from("bad"));
         assert_eq!(pref.get_min_visit_text().as_str(), "2.5%");
+
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[test]
+    fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let config_path = std::env::temp_dir().join(format!(
+            "luft_m61_user_drawings_{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config_path);
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::in_memory(config_path.clone()),
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller), true);
+        controller.borrow_mut().sync_all(&window);
+
+        let drawing_argbs = || -> Vec<u32> {
+            let model = window.get_user_drawings();
+            (0..model.row_count())
+                .map(|i| {
+                    let c = model.row_data(i).expect("drawing").fill;
+                    (u32::from(c.alpha()) << 24)
+                        | (u32::from(c.red()) << 16)
+                        | (u32::from(c.green()) << 8)
+                        | u32::from(c.blue())
+                })
+                .collect()
+        };
+
+        let sq_center = |sq: Square, flipped: bool| {
+            let (col, row) = luft::square_to_grid(sq, flipped);
+            ((f32::from(col) + 0.5) / 8.0, (f32::from(row) + 0.5) / 8.0)
+        };
+
+        assert!(drawing_argbs().is_empty());
+        assert!(!window.get_menu_has_drawings());
+
+        // Plain right-drag e2 -> e4 shows a translucent green preview, then commits an arrow.
+        let (e2x, e2y) = sq_center(Square::E2, false);
+        let (e4x, e4y) = sq_center(Square::E4, false);
+        window.invoke_board_right_down(e2x, e2y, false, false, false, false);
+        assert_eq!(drawing_argbs(), vec![0x8c_15_78_1b]);
+        window.invoke_board_pointer_move(e4x, e4y);
+        assert_eq!(drawing_argbs(), vec![0x8c_15_78_1b]);
+        window.invoke_board_right_up(e4x, e4y);
+        assert_eq!(drawing_argbs(), vec![0xc8_15_78_1b]);
+        assert!(window.get_menu_has_drawings());
+
+        // Shift+Alt right-click on d4 commits a yellow circle (rendered beneath arrows).
+        let (d4x, d4y) = sq_center(Square::D4, false);
+        window.invoke_board_right_down(d4x, d4y, false, false, true, true);
+        window.invoke_board_right_up(d4x, d4y);
+        assert_eq!(drawing_argbs(), vec![0xc8_e6_8f_00, 0xc8_15_78_1b]);
+
+        // Flipping the board re-orients rendered drawing paths.
+        let before_flip = window
+            .get_user_drawings()
+            .row_data(0)
+            .expect("circle")
+            .commands;
+        window.invoke_menu_action(SharedString::from("flip-board"));
+        let after_flip = window
+            .get_user_drawings()
+            .row_data(0)
+            .expect("circle")
+            .commands;
+        assert_ne!(before_flip, after_flip);
+        window.invoke_menu_action(SharedString::from("flip-board"));
+
+        // Playing 1. e4 via board left-click preserves root drawings and shows an empty layer on 1. e4.
+        window.invoke_board_left_down(e2x, e2y, true);
+        window.invoke_board_left_up(e2x, e2y);
+        window.invoke_board_left_down(e4x, e4y, true);
+        window.invoke_board_left_up(e4x, e4y);
+        assert!(drawing_argbs().is_empty());
+        assert!(!window.get_menu_has_drawings());
+
+        // Navigating back to root restores the 2 committed drawings.
+        window.invoke_nav_prev();
+        assert_eq!(drawing_argbs(), vec![0xc8_e6_8f_00, 0xc8_15_78_1b]);
+        assert!(window.get_menu_has_drawings());
+
+        // Plain left-click on an empty non-move square (a4) clears drawings.
+        let (a4x, a4y) = sq_center(Square::A4, false);
+        window.invoke_board_left_down(a4x, a4y, true);
+        window.invoke_board_left_up(a4x, a4y);
+        assert!(drawing_argbs().is_empty());
+        assert!(!window.get_menu_has_drawings());
+
+        // Alt right-click draws a blue circle, and `C` (or menu clear-drawings) clears it.
+        window.invoke_board_right_down(d4x, d4y, false, false, true, false);
+        window.invoke_board_right_up(d4x, d4y);
+        assert_eq!(drawing_argbs(), vec![0xc8_00_30_88]);
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("c"),
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(drawing_argbs().is_empty());
+        assert!(!window.get_menu_has_drawings());
 
         let _ = std::fs::remove_file(&config_path);
     }
