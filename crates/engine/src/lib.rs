@@ -2,9 +2,16 @@
 //!
 //! This crate intentionally has no UI dependencies.
 
+pub mod batch;
 pub mod parse;
 pub mod process;
 pub mod search;
+
+pub use batch::{
+    BatchCoordinator, BatchDirection, BatchError, BatchEvent, BatchLimit, BatchOptions,
+    BatchOutcome, BatchPlan, BatchPositionResult, BatchProgress, BatchRunner, BatchSides,
+    BatchState, BatchStep, BatchStepOutput, BatchTargetMove, MoveRange, ResolvedDirection,
+};
 
 pub use parse::{
     EngineLine, Info, UciOption, UciOptionKind, VerboseBound, VerboseMoveStats, VerboseTarget,
