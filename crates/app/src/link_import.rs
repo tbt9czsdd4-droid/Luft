@@ -317,24 +317,30 @@ fn parse_lichess_url(parts: &UrlParts<'_>) -> Result<ChessLink, LinkParseError> 
         return parse_lichess_study_segments(&segs[2..], true);
     }
 
-    // Game export route:
+    // Game routes:
     // - /game/export/{id}[.pgn]
-    if segs.len() >= 2
-        && segs[0].eq_ignore_ascii_case("game")
-        && segs[1].eq_ignore_ascii_case("export")
-    {
-        if segs.len() != 3 {
-            return Err(LinkParseError::UnsupportedLichessUrl {
-                reason: "expected /game/export/<id>".to_string(),
-            });
-        }
-        let raw = strip_pgn_suffix(segs[2]);
-        let id = normalize_lichess_game_id(raw).ok_or_else(|| {
-            LinkParseError::UnsupportedLichessUrl {
-                reason: format!("expected an 8- or 12-character Lichess game ID, got \"{raw}\""),
+    // - /game/{id}[/white|/black]
+    if segs[0].eq_ignore_ascii_case("game") {
+        if segs
+            .get(1)
+            .is_some_and(|s| s.eq_ignore_ascii_case("export"))
+        {
+            if segs.len() != 3 {
+                return Err(LinkParseError::UnsupportedLichessUrl {
+                    reason: "expected /game/export/<id>".to_string(),
+                });
             }
-        })?;
-        return Ok(ChessLink::LichessGame { id });
+            let raw = strip_pgn_suffix(segs[2]);
+            let id = normalize_lichess_game_id(raw).ok_or_else(|| {
+                LinkParseError::UnsupportedLichessUrl {
+                    reason: format!(
+                        "expected an 8- or 12-character Lichess game ID, got \"{raw}\""
+                    ),
+                }
+            })?;
+            return Ok(ChessLink::LichessGame { id });
+        }
+        return parse_lichess_game_segments(&segs[1..], false);
     }
 
     // Embed game routes:
@@ -754,6 +760,11 @@ mod tests {
                 "https://lichess.org/game/export/AbCdEfGh1234.pgn",
                 "AbCdEfGh",
             ),
+            ("https://lichess.org/game/dOUjSbfg", "dOUjSbfg"),
+            ("https://lichess.org/game/dOUjSbfg/black", "dOUjSbfg"),
+            ("https://lichess.org/game/dOUjSbfg/white#24", "dOUjSbfg"),
+            ("https://lichess.org/game/dOUjSbfg1234/black", "dOUjSbfg"),
+            ("lichess.org/game/dOUjSbfg/black", "dOUjSbfg"),
             ("https://lichess.org/embed/game/AbCdEfGh/black", "AbCdEfGh"),
             (
                 "https://lichess.org/embed/AbCdEfGh1234?theme=auto",
@@ -1014,6 +1025,11 @@ mod tests {
             "https://lichess.org/AbCdEfGh123",    // 11 chars
             "https://lichess.org/AbCdEfGh12345",  // 13 chars
             "https://lichess.org/AbCdEfGh/extra", // not white/black
+            "https://lichess.org/game/",
+            "https://lichess.org/game/export",
+            "https://lichess.org/game/import",
+            "https://lichess.org/game/dOUjSbfg/extra",
+            "https://lichess.org/game/dOUjSbfg/black/extra",
             "https://lichess.org/study",
             "https://lichess.org/study/all/hot",
             "https://lichess.org/study/XyZ98765/short",
