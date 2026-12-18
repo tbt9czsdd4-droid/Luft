@@ -8,7 +8,7 @@ use std::path::Path;
 use luft_core::detect_engine_kind;
 use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_options};
 
-use crate::arrows::ArrowLabel;
+use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::config::{BoardCoordinates, EngineProfile, EvalBarPlacement, ScorePov, UciOptionValue};
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
@@ -28,6 +28,8 @@ pub enum PreferenceUpdate {
     HighlightCheck(bool),
     ShowLegalMoves(bool),
     ShowArrows(bool),
+    ArrowStyle(ArrowStyle),
+    KnightArrows(KnightArrowStyle),
     ArrowLabel(ArrowLabel),
     ShowNextMoveArrow(bool),
     ShowLc0Stats(bool),

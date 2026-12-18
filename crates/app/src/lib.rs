@@ -38,7 +38,9 @@ pub use analysis::{
 };
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
-    ArrowOptions, ArrowShape, EngineArrow, HeadLabel, arrow_layer, arrow_shape, engine_arrows,
+    ArrowOptions, ArrowShape, ArrowStyle, EngineArrow, HeadLabel, KnightArrowStyle,
+    StyledArrowPath, arrow_layer, arrow_layer_styled, arrow_shape, arrow_shape_styled,
+    engine_arrows, is_knight_move, preview_arrow_layer,
 };
 pub use batch_analysis::{
     BatchAnnotationTracker, BatchAnnotationUpdate, BatchLimitKind, DEPTH_PRESETS, GameAnalysisForm,

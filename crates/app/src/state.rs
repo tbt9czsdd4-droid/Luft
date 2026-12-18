@@ -13,7 +13,7 @@ use luft_core::{
 use luft_engine::BatchPositionResult;
 
 use crate::action::Action;
-use crate::arrows::ArrowLabel;
+use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
 use crate::eval_bar::EvalBarSide;
@@ -129,6 +129,8 @@ pub struct AppState {
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
+    arrow_style: ArrowStyle,
+    knight_arrow_style: KnightArrowStyle,
     arrow_label: ArrowLabel,
     show_next_move_arrow: bool,
     show_eval_bar: bool,
@@ -173,6 +175,8 @@ impl AppState {
             selected_square: None,
             pending_promotion: None,
             show_engine_arrows: true,
+            arrow_style: ArrowStyle::default(),
+            knight_arrow_style: KnightArrowStyle::default(),
             arrow_label: ArrowLabel::default(),
             show_next_move_arrow: false,
             show_eval_bar: true,
@@ -202,6 +206,8 @@ impl AppState {
         self.highlight_check = config.board.highlight_check;
         self.show_legal_moves = config.board.show_legal_moves;
         self.show_engine_arrows = config.analysis.show_arrows;
+        self.arrow_style = config.analysis.arrow_style;
+        self.knight_arrow_style = config.analysis.knight_arrows;
         self.arrow_label = config.analysis.arrow_label;
         self.show_next_move_arrow = config.analysis.show_next_move_arrow;
         self.show_engine_stats = config.analysis.show_lc0_stats;
@@ -392,6 +398,16 @@ impl AppState {
     /// Whether engine analysis arrows are enabled.
     pub const fn show_engine_arrows(&self) -> bool {
         self.show_engine_arrows
+    }
+
+    /// Visual preset for engine arrows.
+    pub const fn arrow_style(&self) -> ArrowStyle {
+        self.arrow_style
+    }
+
+    /// Routing style for knight-move engine arrows.
+    pub const fn knight_arrow_style(&self) -> KnightArrowStyle {
+        self.knight_arrow_style
     }
 
     /// What engine arrowheads show.
@@ -727,6 +743,11 @@ impl AppState {
                 self.show_engine_arrows = !self.show_engine_arrows;
                 vec![Effect::SyncBoard]
             }
+            Action::SetArrowStyle(style) => {
+                // Always re-sync: the menu radio items must reflect the choice even if unchanged.
+                self.arrow_style = style;
+                vec![Effect::SyncBoard]
+            }
             Action::SetArrowLabel(label) => {
                 // Always re-sync: the menu radio items must reflect the choice even if unchanged.
                 self.arrow_label = label;
@@ -871,6 +892,14 @@ impl AppState {
             }
             PreferenceUpdate::ShowArrows(show) => {
                 self.show_engine_arrows = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::ArrowStyle(style) => {
+                self.arrow_style = style;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::KnightArrows(knight) => {
+                self.knight_arrow_style = knight;
                 effects.push(Effect::SyncBoard);
             }
             PreferenceUpdate::ArrowLabel(label) => {

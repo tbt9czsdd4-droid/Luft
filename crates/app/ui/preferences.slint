@@ -1,5 +1,25 @@
 import { ScrollView } from "std-widgets.slint";
 
+export struct BoardArrow {
+    commands: string,
+    fill: color,
+    stroke: color,
+    stroke-width-ratio: float,
+}
+
+export struct ArrowHeadLabel {
+    // Badge centre in board fractions (0..1).
+    x: float,
+    y: float,
+    text: string,
+    fill: color,
+    text-color: color,
+    border-color: color,
+    border-width: length,
+    scale: float,
+    bare: bool,
+}
+
 export struct ShortcutItem {
     is-header: bool,
     action-id: string,
@@ -1023,6 +1043,14 @@ export component PreferencesWindow inherits Window {
 
     // Analysis tab state.
     in property <bool> show-arrows: true;
+    // 0 = Modern Sleek, 1 = Nibbler Pins, 2 = Classic Bold, 3 = Minimal, 4 = Classic.
+    in property <int> arrow-style-index: 0;
+    in property <string> arrow-style-description: "";
+    // 0 = Curved, 1 = L-Elbow, 2 = Straight.
+    in property <int> knight-arrows-index: 0;
+    in property <[PreviewSquare]> arrow-preview-squares;
+    in property <[BoardArrow]> arrow-preview-paths;
+    in property <[ArrowHeadLabel]> arrow-preview-labels;
     // 0 = Score, 1 = Winrate, 2 = Visits, 3 = Policy, 4 = Rank, 5 = None.
     in property <int> arrow-label-index: 0;
     in property <bool> show-next-move-arrow: false;
@@ -1092,6 +1120,8 @@ export component PreferencesWindow inherits Window {
     callback engine-uci-button-pressed(string);
     callback engine-uci-option-reset(string);
     callback show-arrows-toggled(bool);
+    callback arrow-style-selected(int);
+    callback knight-arrows-selected(int);
     callback arrow-label-selected(int);
     callback show-next-move-arrow-toggled(bool);
     callback show-lc0-stats-toggled(bool);
@@ -2532,6 +2562,206 @@ export component PreferencesWindow inherits Window {
                                     color: #f8fafc;
                                     font-size: 18px;
                                     font-weight: 700;
+                                }
+
+                                // Live arrow-style preview + style & knight-routing controls.
+                                PrefCard {
+                                    Text {
+                                        text: "Arrow appearance";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 16px;
+
+                                        // Embedded 4x4 live arrow preview (e4..h1) using active board theme & pieces.
+                                        Rectangle {
+                                            property <length> mini-sq: 44px;
+                                            property <length> mini-board: mini-sq * 4;
+
+                                            width: 192px;
+                                            height: 192px;
+                                            border-radius: 6px;
+                                            background: #181b21;
+                                            border-width: 1px;
+                                            border-color: #333944;
+
+                                            Rectangle {
+                                                x: 8px;
+                                                y: 8px;
+                                                width: parent.mini-board;
+                                                height: parent.mini-board;
+                                                border-radius: 2px;
+                                                clip: true;
+
+                                                if root.preview-textured : Image {
+                                                    x: -parent.width;
+                                                    y: -parent.height;
+                                                    width: parent.width * 2;
+                                                    height: parent.height * 2;
+                                                    source: root.preview-texture;
+                                                    image-fit: fill;
+                                                }
+
+                                                for sq in root.arrow-preview-squares : Rectangle {
+                                                    x: sq.col * mini-sq;
+                                                    y: sq.row * mini-sq;
+                                                    width: mini-sq;
+                                                    height: mini-sq;
+                                                    background: root.preview-textured ? transparent
+                                                        : (sq.is-light ? root.preview-light-color : root.preview-dark-color);
+
+                                                    if sq.has-piece : Image {
+                                                        source: sq.piece;
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        image-fit: contain;
+                                                    }
+                                                }
+
+                                                for arrow in root.arrow-preview-paths : Path {
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    viewbox-x: 400;
+                                                    viewbox-y: 400;
+                                                    viewbox-width: 400;
+                                                    viewbox-height: 400;
+                                                    commands: arrow.commands;
+                                                    fill: arrow.fill;
+                                                    stroke: arrow.stroke;
+                                                    stroke-width: arrow.stroke-width-ratio * mini-board * 2;
+                                                    stroke-line-join: round;
+                                                }
+
+                                                for label in root.arrow-preview-labels : Rectangle {
+                                                    height: Math.max(10px, mini-sq * 0.21 * label.scale);
+                                                    width: label.bare
+                                                        ? Math.max(mini-sq * 0.44, preview-label-text.preferred-width + 4px)
+                                                        : (preview-label-text.preferred-width + self.height * 0.65);
+                                                    x: (label.x - 0.5) * 2 * mini-board - self.width / 2;
+                                                    y: (label.y - 0.5) * 2 * mini-board - self.height / 2;
+                                                    border-radius: label.bare ? 0px : (self.height / 2);
+                                                    background: label.bare ? transparent : label.fill;
+                                                    border-width: label.bare ? 0px : label.border-width;
+                                                    border-color: label.border-color;
+
+                                                    preview-label-text := Text {
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        text: label.text;
+                                                        font-size: Math.max(7px, mini-sq * (label.bare ? 0.145 : 0.13) * label.scale);
+                                                        font-weight: 700;
+                                                        color: label.text-color;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 8px;
+
+                                            Text {
+                                                text: "Arrow style";
+                                                color: #e2e8f0;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Sleek";
+                                                    active: root.arrow-style-index == 0;
+                                                    clicked => { root.arrow-style-selected(0); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Nibbler";
+                                                    active: root.arrow-style-index == 1;
+                                                    clicked => { root.arrow-style-selected(1); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Bold";
+                                                    active: root.arrow-style-index == 2;
+                                                    clicked => { root.arrow-style-selected(2); }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Minimal";
+                                                    active: root.arrow-style-index == 3;
+                                                    clicked => { root.arrow-style-selected(3); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Classic";
+                                                    active: root.arrow-style-index == 4;
+                                                    clicked => { root.arrow-style-selected(4); }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: root.arrow-style-description;
+                                                color: #8b949e;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+
+                                            Rectangle {
+                                                height: 1px;
+                                                background: #333944;
+                                            }
+
+                                            Text {
+                                                text: "Knight arrows";
+                                                color: #e2e8f0;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Curved";
+                                                    active: root.knight-arrows-index == 0;
+                                                    clicked => { root.knight-arrows-selected(0); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "L-Elbow";
+                                                    active: root.knight-arrows-index == 1;
+                                                    clicked => { root.knight-arrows-selected(1); }
+                                                }
+
+                                                PrefButton {
+                                                    horizontal-stretch: 1;
+                                                    label: "Straight";
+                                                    active: root.knight-arrows-index == 2;
+                                                    clicked => { root.knight-arrows-selected(2); }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 PrefCard {

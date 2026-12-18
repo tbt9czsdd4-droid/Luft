@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::arrows::ArrowLabel;
+use crate::arrows::{ArrowLabel, ArrowStyle};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
@@ -131,6 +131,8 @@ pub enum Action {
     FlipBoard,
     /// Show or hide engine analysis arrows (`A`).
     ToggleArrows,
+    /// Choose the visual style of engine arrows (View menu, session only).
+    SetArrowStyle(ArrowStyle),
     /// Choose what engine arrowheads show (View menu, session only).
     SetArrowLabel(ArrowLabel),
     /// Show or hide the arrow of the move played next in the game (View menu, session only).

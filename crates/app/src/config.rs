@@ -26,7 +26,7 @@ use directories::ProjectDirs;
 use luft_core::{Color, EngineKind, Move};
 use serde::{Deserialize, Serialize};
 
-use crate::arrows::{ArrowLabel, ArrowOptions};
+use crate::arrows::{ArrowLabel, ArrowOptions, ArrowStyle, KnightArrowStyle};
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
 use crate::themes::{DEFAULT_BOARD_THEME, DEFAULT_PIECE_SET};
@@ -323,12 +323,14 @@ impl Default for GeneralConfig {
     }
 }
 
-/// `[analysis]` section: engine arrows, arrowhead labels, colour/filter thresholds,
+/// `[analysis]` section: engine arrows, visual styles, arrowhead labels, colour/filter thresholds,
 /// Lc0 stats visibility, and default per-position node limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnalysisConfig {
     pub show_arrows: bool,
+    pub arrow_style: ArrowStyle,
+    pub knight_arrows: KnightArrowStyle,
     pub arrow_label: ArrowLabel,
     pub show_next_move_arrow: bool,
     pub show_lc0_stats: bool,
@@ -345,6 +347,8 @@ impl Default for AnalysisConfig {
         let arrows = ArrowOptions::default();
         Self {
             show_arrows: true,
+            arrow_style: ArrowStyle::default(),
+            knight_arrows: KnightArrowStyle::default(),
             arrow_label: ArrowLabel::default(),
             show_next_move_arrow: false,
             show_lc0_stats: false,
@@ -911,6 +915,22 @@ impl ConfigStore {
         self.config.analysis.show_arrows = show;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "analysis", "show_arrows", show);
+        })
+    }
+
+    /// Set `[analysis].arrow_style` and persist it in place.
+    pub fn set_arrow_style(&mut self, style: ArrowStyle) -> Result<Option<PathBuf>> {
+        self.config.analysis.arrow_style = style;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "arrow_style", style.as_toml_str());
+        })
+    }
+
+    /// Set `[analysis].knight_arrows` and persist it in place.
+    pub fn set_knight_arrows(&mut self, knight: KnightArrowStyle) -> Result<Option<PathBuf>> {
+        self.config.analysis.knight_arrows = knight;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "analysis", "knight_arrows", knight.as_toml_str());
         })
     }
 
@@ -1655,6 +1675,8 @@ mod tests {
             },
             analysis: AnalysisConfig {
                 show_arrows: false,
+                arrow_style: ArrowStyle::Nibbler,
+                knight_arrows: KnightArrowStyle::Elbow,
                 arrow_label: ArrowLabel::Visits,
                 show_next_move_arrow: true,
                 show_lc0_stats: true,
@@ -1958,6 +1980,12 @@ some_setting = true
             .expect("set eval_bar");
         store.set_show_arrows(false).expect("set show_arrows");
         store
+            .set_arrow_style(ArrowStyle::Nibbler)
+            .expect("set arrow_style");
+        store
+            .set_knight_arrows(KnightArrowStyle::Elbow)
+            .expect("set knight_arrows");
+        store
             .set_arrow_label(ArrowLabel::Policy)
             .expect("set arrow_label");
         store
@@ -2000,6 +2028,11 @@ some_setting = true
 
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
+        assert_eq!(
+            reloaded.config.analysis.knight_arrows,
+            KnightArrowStyle::Elbow
+        );
         assert_eq!(reloaded.config, *store.config());
 
         // Clearing default_node_limit removes the key; reset_arrow_thresholds restores defaults.

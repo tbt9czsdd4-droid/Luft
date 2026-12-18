@@ -1,6 +1,6 @@
-//! Engine arrows: ranking, filtering, colour classes, draw order, and board geometry.
+//! Engine arrows: ranking, filtering, colour classes, draw order, visual styles, and board geometry.
 //!
-//! Follows Nibbler's `81_arrows.js` (GPL-3.0) behaviour:
+//! Follows Nibbler's `81_arrows.js` (GPL-3.0) ranking and filtering rules:
 //! - Candidates come from [`NodeAnalysis::ranked_lines`] (alpha-beta by `multipv`, MCTS by `N`).
 //! - MCTS arrows need a visit share of at least 1%; alpha-beta arrows are dropped once they lose
 //!   0.10 expected score against the best line. The best line always gets an arrow.
@@ -9,14 +9,12 @@
 //! - Only the best-ranked arrow to a square owns the head square (label + one-click move);
 //!   arrows are returned longest (Manhattan) first so long arrows sit underneath, ties with
 //!   fewer visits first.
-//! - Castling arrows run king -> king destination; knight arrows are straight.
+//! - Castling arrows run king -> king destination.
 //!
-//! Luft draws them lichess-style rather than Nibbler-style (user choice, M4.5): one
-//! semi-transparent outline per arrow (round tail, shaft, pointed head), slimmer than lichess,
-//! the best arrow widest and the others thinning with their loss.
-//!
-//! [`arrow_layer`] turns the arrows into paint-ordered paths, head labels ([`ArrowLabel`], small
-//! pills at the head base), and the one-click moves of the head squares.
+//! Visual presentation is controlled by [`ArrowStyle`] (`Sleek`, `Nibbler`, `Bold`, `Minimal`,
+//! `Classic`) and [`KnightArrowStyle`] (`Curved`, `Elbow`, `Straight`). Every arrow is built as
+//! one closed SVG outline (no double-alpha overlaps) with optional subtle dark halo stroke and
+//! style-matched [`HeadLabel`] badges.
 //!
 //! Luft's played-move arrow (optional) differs from Nibbler: when the move actually played next
 //! is not one of the kept engine arrows it is still drawn, in its own [`ArrowClass::NextMove`]
@@ -24,9 +22,12 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::f32::consts::FRAC_PI_2;
+use std::fmt::Write as _;
 
 use luft_core::{
-    Color, EngineKind, Eval, Move, PositionState, Score, Square, standard_castle_king_dest,
+    CastlingMode, Color, EngineKind, Eval, Move, PositionState, Score, Square,
+    standard_castle_king_dest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,24 +37,287 @@ use crate::board::square_to_grid;
 /// Side of the square viewbox the arrow geometry is expressed in (100 units per square).
 pub const ARROW_VIEWBOX_SIZE: f32 = 800.0;
 const SQUARE_SIZE: f32 = ARROW_VIEWBOX_SIZE / 8.0;
-/// Shaft width of the best arrow in viewbox units (10% of a square).
+/// Shaft width of the best arrow in viewbox units for [`ArrowStyle::Classic`] (10% of a square).
 pub const ARROW_BEST_WIDTH: f32 = 10.0;
-/// Shaft width of other arrows without loss; they thin linearly to [`ARROW_MIN_WIDTH`] at
-/// [`ARROW_WIDTH_LOSS_RANGE`] expected-score loss.
+/// Shaft width of other arrows without loss in [`ArrowStyle::Classic`]; they thin linearly to
+/// [`ARROW_MIN_WIDTH`] at [`ARROW_WIDTH_LOSS_RANGE`] expected-score loss.
 pub const ARROW_MAX_WIDTH: f32 = 8.0;
-/// Thinnest shaft width in viewbox units.
+/// Thinnest shaft width in viewbox units for [`ArrowStyle::Classic`].
 pub const ARROW_MIN_WIDTH: f32 = 4.0;
 /// Shaft width of an arrow whose loss is unknown (no score, or not an engine line).
 pub const ARROW_UNKNOWN_LOSS_WIDTH: f32 = 6.0;
-/// Loss at which non-best arrows reach [`ARROW_MIN_WIDTH`] (alpha-beta's hiding threshold).
+/// Loss at which non-best arrows reach minimum width (alpha-beta's hiding threshold).
 pub const ARROW_WIDTH_LOSS_RANGE: f64 = 0.10;
-/// Alpha of every engine arrow fill (70%).
+/// Alpha of every engine arrow fill in [`ArrowStyle::Classic`] (70%).
 pub const ARROW_ALPHA: u8 = 179;
-/// Pointed head: length and half base are 3x and 1.8x the shaft width, at least these.
+/// Classic pointed head minimums.
 const HEAD_MIN_LENGTH: f32 = 24.0;
 const HEAD_MIN_HALF_BASE: f32 = 13.0;
-/// Gap between the head tip and the centre of the target square.
+/// Classic gap between the head tip and the centre of the target square.
 const TIP_GAP: f32 = 2.0;
+/// Samples along a curved knight arrow centreline.
+const CURVED_KNIGHT_SEGMENTS: usize = 16;
+/// Quarter-circle corner fillet radius (in viewbox units) for L-elbow knight arrows.
+const ELBOW_CORNER_RADIUS: f32 = 28.0;
+/// Samples along the 90-degree rounded corner of an L-elbow knight arrow.
+const ELBOW_CORNER_SEGMENTS: usize = 10;
+
+/// Visual preset for engine analysis arrows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrowStyle {
+    /// Inset tails, tapered shafts, barbed chevron heads, subtle dark halo, and dark contrast badges.
+    #[default]
+    Sleek,
+    /// Clean shafts terminating in circular target pins with centred labels inside the head.
+    Nibbler,
+    /// Wider high-contrast Lichess-inspired arrows with inset tails and crisp outlines.
+    Bold,
+    /// Ultra-slim low-clutter tapered arrows with strong secondary fade and compact corner badges.
+    Minimal,
+    /// Luft's original slim translucent arrows with Nibbler colours and solid head-base pills.
+    Classic,
+}
+
+impl ArrowStyle {
+    /// Every arrow style in Preferences / View menu order.
+    pub const ALL: [Self; 5] = [
+        Self::Sleek,
+        Self::Nibbler,
+        Self::Bold,
+        Self::Minimal,
+        Self::Classic,
+    ];
+
+    /// Human-readable menu and Preferences title.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Sleek => "Modern Sleek",
+            Self::Nibbler => "Nibbler Pins",
+            Self::Bold => "Classic Bold",
+            Self::Minimal => "Minimal",
+            Self::Classic => "Classic",
+        }
+    }
+
+    /// Short one-line description shown under the selector in Preferences.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Sleek => "Inset tails, tapered barbed shafts, dark halo & high-contrast badges",
+            Self::Nibbler => "Clean shafts with circular target heads & centred labels inside",
+            Self::Bold => "Wider vivid arrows with inset tails & crisp dark outlines",
+            Self::Minimal => "Ultra-slim low-clutter shafts, soft fade & target-corner badges",
+            Self::Classic => "Luft's original slim translucent arrows & solid coloured pills",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Sleek => "sleek",
+            Self::Nibbler => "nibbler",
+            Self::Bold => "bold",
+            Self::Minimal => "minimal",
+            Self::Classic => "classic",
+        }
+    }
+
+    /// RGB (`0xRRGGBB`) colour for `class` in this style.
+    #[must_use]
+    pub const fn class_rgb(self, class: ArrowClass) -> u32 {
+        match self {
+            Self::Classic | Self::Nibbler => class.rgb(),
+            Self::Sleek | Self::Minimal => match class {
+                ArrowClass::Best => 0x22_b8_cf,
+                ArrowClass::Good => 0x40_c0_57,
+                ArrowClass::Bad => 0xf5_9f_00,
+                ArrowClass::Terrible => 0xe8_59_59,
+                ArrowClass::NextMove => 0xd9_8b_4e,
+            },
+            Self::Bold => match class {
+                ArrowClass::Best => 0x0e_a5_a4,
+                ArrowClass::Good => 0x16_a3_4a,
+                ArrowClass::Bad => 0xea_b3_08,
+                ArrowClass::Terrible => 0xdc_26_26,
+                ArrowClass::NextMove => 0xd9_77_06,
+            },
+        }
+    }
+
+    /// Fill opacity (`0..=255`) for `class` in this style.
+    #[must_use]
+    pub const fn fill_alpha(self, class: ArrowClass) -> u8 {
+        match self {
+            Self::Classic => ARROW_ALPHA,
+            Self::Sleek => match class {
+                ArrowClass::Best => 224,
+                ArrowClass::Good => 190,
+                ArrowClass::Bad => 156,
+                ArrowClass::Terrible => 122,
+                ArrowClass::NextMove => 184,
+            },
+            Self::Nibbler => match class {
+                ArrowClass::Best => 232,
+                ArrowClass::Good => 204,
+                ArrowClass::Bad => 176,
+                ArrowClass::Terrible => 148,
+                ArrowClass::NextMove => 196,
+            },
+            Self::Bold => match class {
+                ArrowClass::Best => 218,
+                ArrowClass::Good => 180,
+                ArrowClass::Bad => 148,
+                ArrowClass::Terrible => 118,
+                ArrowClass::NextMove => 176,
+            },
+            Self::Minimal => match class {
+                ArrowClass::Best => 218,
+                ArrowClass::Good => 166,
+                ArrowClass::Bad => 124,
+                ArrowClass::Terrible => 92,
+                ArrowClass::NextMove => 160,
+            },
+        }
+    }
+
+    /// Fill ARGB (`0xAARRGGBB`) for `class` in this style.
+    #[must_use]
+    pub const fn fill_argb(self, class: ArrowClass) -> u32 {
+        ((self.fill_alpha(class) as u32) << 24) | self.class_rgb(class)
+    }
+
+    /// Subtle dark halo stroke ARGB (`0x0000_0000` when outline is disabled).
+    ///
+    /// Scales proportionally with the arrow's fill opacity so faint secondary arrows never get a
+    /// muddy dark outline.
+    #[must_use]
+    pub const fn stroke_argb(self, class: ArrowClass) -> u32 {
+        let base_alpha: u32 = match self {
+            Self::Classic => 0,
+            Self::Sleek => 115,
+            Self::Nibbler => 105,
+            Self::Bold => 100,
+            Self::Minimal => 95,
+        };
+        if base_alpha == 0 {
+            return 0;
+        }
+        let fill_alpha = self.fill_alpha(class) as u32;
+        let scaled = (base_alpha * fill_alpha + 112) / 224;
+        let alpha = if scaled > 255 { 255 } else { scaled };
+        (alpha << 24) | 0x0b_11_20
+    }
+
+    /// Outline stroke width in viewbox units (`0.0` when outline is disabled).
+    #[must_use]
+    pub const fn stroke_width(self) -> f32 {
+        match self {
+            Self::Classic => 0.0,
+            Self::Sleek => 2.0,
+            Self::Nibbler => 1.8,
+            Self::Bold => 2.0,
+            Self::Minimal => 1.5,
+        }
+    }
+
+    /// Distance in viewbox units to inset the tail from the source square centre.
+    #[must_use]
+    const fn tail_inset(self) -> f32 {
+        match self {
+            Self::Classic => 0.0,
+            Self::Sleek => 22.0,
+            Self::Nibbler => 20.0,
+            Self::Bold => 24.0,
+            Self::Minimal => 26.0,
+        }
+    }
+
+    /// Tail-to-neck width ratio (`1.0` = uniform shaft; `< 1.0` = widens smoothly toward the head).
+    #[must_use]
+    const fn tail_width_scale(self) -> f32 {
+        match self {
+            Self::Classic | Self::Nibbler => 1.0,
+            Self::Sleek => 0.68,
+            Self::Bold => 0.88,
+            Self::Minimal => 0.65,
+        }
+    }
+
+    /// `(best, max_secondary, min_secondary, unknown_loss)` shaft neck widths in viewbox units.
+    #[must_use]
+    const fn width_band(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Classic => (
+                ARROW_BEST_WIDTH,
+                ARROW_MAX_WIDTH,
+                ARROW_MIN_WIDTH,
+                ARROW_UNKNOWN_LOSS_WIDTH,
+            ),
+            Self::Sleek => (11.0, 8.5, 4.5, 6.5),
+            Self::Nibbler => (11.0, 8.5, 4.5, 6.5),
+            Self::Bold => (15.0, 12.0, 6.5, 9.0),
+            Self::Minimal => (6.8, 5.2, 2.8, 4.0),
+        }
+    }
+
+    /// Shaft width at the head neck for `arrow` in this style.
+    #[must_use]
+    pub fn shaft_width(self, arrow: &EngineArrow) -> f32 {
+        let (best, max_w, min_w, unknown) = self.width_band();
+        if arrow.class == ArrowClass::Best {
+            return best;
+        }
+        match arrow.loss {
+            #[allow(clippy::cast_possible_truncation)] // fraction in 0..=1
+            Some(loss) => {
+                let t = (loss / ARROW_WIDTH_LOSS_RANGE).clamp(0.0, 1.0) as f32;
+                max_w - (max_w - min_w) * t
+            }
+            None => unknown,
+        }
+    }
+}
+
+/// Routing style for knight-move engine arrows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnightArrowStyle {
+    /// Smooth quadratic Bézier arc bowing along the knight's leap.
+    #[default]
+    Curved,
+    /// Rounded 90-degree L-shaped elbow (2 squares along the long axis, then 1 into the target).
+    Elbow,
+    /// Direct straight line from origin to destination.
+    Straight,
+}
+
+impl KnightArrowStyle {
+    /// Every knight-arrow style in Preferences order.
+    pub const ALL: [Self; 3] = [Self::Curved, Self::Elbow, Self::Straight];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Curved => "Curved",
+            Self::Elbow => "L-Elbow",
+            Self::Straight => "Straight",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Curved => "curved",
+            Self::Elbow => "elbow",
+            Self::Straight => "straight",
+        }
+    }
+}
 
 /// Colour class of an engine arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,74 +606,584 @@ fn manhattan(a: Square, b: Square) -> u32 {
 /// Slint `Path` outline of one arrow in a [`ARROW_VIEWBOX_SIZE`] square viewbox.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArrowShape {
-    /// One closed outline (round tail, shaft, pointed head), so a translucent fill stays even.
+    /// One closed outline, so translucent fills and outer halo strokes stay uniform.
     pub path: String,
-    /// Centre of the head base (where shaft and head meet), in viewbox units.
+    /// Centre of the label anchor in viewbox units (head base, pin centre, or target corner).
     pub head_base: (f32, f32),
 }
 
-/// Geometry of `arrow` for the board orientation (`flipped` = Black at the bottom); `None` if
-/// it starts and ends on the same square.
+/// Geometry of `arrow` in [`ArrowStyle::Classic`] with straight knight routing; `None` if it
+/// starts and ends on the same square.
 #[must_use]
 pub fn arrow_shape(arrow: &EngineArrow, flipped: bool) -> Option<ArrowShape> {
-    let (x1, y1) = square_centre(arrow.from, flipped);
-    let (x2, y2) = square_centre(arrow.to, flipped);
-    let length = (x2 - x1).hypot(y2 - y1);
+    arrow_shape_styled(
+        arrow,
+        ArrowStyle::Classic,
+        KnightArrowStyle::Straight,
+        flipped,
+    )
+}
+
+/// Geometry of `arrow` rendered with `style` and `knight_style` for `flipped` orientation;
+/// `None` if it starts and ends on the same square.
+#[must_use]
+pub fn arrow_shape_styled(
+    arrow: &EngineArrow,
+    style: ArrowStyle,
+    knight_style: KnightArrowStyle,
+    flipped: bool,
+) -> Option<ArrowShape> {
+    let p1 = square_centre(arrow.from, flipped);
+    let p2 = square_centre(arrow.to, flipped);
+    let length = (p2.0 - p1.0).hypot(p2.1 - p1.1);
     if length <= TIP_GAP + 1.0 {
         return None;
     }
-    let (ux, uy) = ((x2 - x1) / length, (y2 - y1) / length);
-    // Left-hand normal (screen coordinates, y down).
-    let (nx, ny) = (-uy, ux);
-    let width = arrow.width();
-    let half = width / 2.0;
-    let head_length = (3.0 * width)
-        .max(HEAD_MIN_LENGTH)
-        .min((length - TIP_GAP) / 2.0);
-    let half_base = (1.8 * width).max(HEAD_MIN_HALF_BASE);
-    let (tx, ty) = (x2 - ux * TIP_GAP, y2 - uy * TIP_GAP);
-    let (bx, by) = (tx - ux * head_length, ty - uy * head_length);
-    let pt = |x: f32, y: f32| format!("{x:.1} {y:.1}");
-    let path = format!(
-        "M {} L {} L {} L {} L {} L {} A {half:.1} {half:.1} 0 0 0 {} Z",
-        pt(bx + nx * half, by + ny * half),
-        pt(bx + nx * half_base, by + ny * half_base),
-        pt(tx, ty),
-        pt(bx - nx * half_base, by - ny * half_base),
-        pt(bx - nx * half, by - ny * half),
-        pt(x1 - nx * half, y1 - ny * half),
-        pt(x1 + nx * half, y1 + ny * half),
-    );
+
+    let neck_width = style.shaft_width(arrow);
+    let half_neck = neck_width / 2.0;
+    let half_tail = half_neck * style.tail_width_scale();
+    let head_spec = HeadSpec::for_arrow(style, arrow, neck_width, length);
+    let attach_dist = head_spec.attach_distance(half_neck);
+
+    let use_knight =
+        knight_style != KnightArrowStyle::Straight && is_knight_move(arrow.from, arrow.to);
+    let samples = if use_knight {
+        match knight_style {
+            KnightArrowStyle::Curved => {
+                sample_curved_knight(p1, p2, style.tail_inset(), attach_dist)
+            }
+            KnightArrowStyle::Elbow => sample_elbow_knight(p1, p2, style.tail_inset(), attach_dist),
+            KnightArrowStyle::Straight => sample_straight(p1, p2, style.tail_inset(), attach_dist),
+        }
+    } else {
+        sample_straight(p1, p2, style.tail_inset(), attach_dist)
+    };
+
+    let (path, head_base) = build_arrow_outline(&samples, head_spec, half_tail, half_neck, p2);
+    let label_anchor = match style {
+        ArrowStyle::Minimal => (
+            (p2.0 + 22.0).clamp(36.0, ARROW_VIEWBOX_SIZE - 36.0),
+            (p2.1 - 28.0).clamp(22.0, ARROW_VIEWBOX_SIZE - 22.0),
+        ),
+        _ => head_base,
+    };
+
     Some(ArrowShape {
         path,
-        head_base: (bx, by),
+        head_base: label_anchor,
     })
 }
 
-/// A label pill drawn centred on an arrow's head base.
+/// True when `from -> to` is a standard knight leap (`(1, 2)` or `(2, 1)`).
+#[must_use]
+pub fn is_knight_move(from: Square, to: Square) -> bool {
+    let df = (i32::from(u8::from(from.file())) - i32::from(u8::from(to.file()))).abs();
+    let dr = (i32::from(u8::from(from.rank())) - i32::from(u8::from(to.rank()))).abs();
+    (df == 1 && dr == 2) || (df == 2 && dr == 1)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SpineSample {
+    pos: (f32, f32),
+    dir: (f32, f32),
+    /// Normalized progress from tail (`0.0`) to head neck (`1.0`).
+    t: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HeadSpec {
+    /// Pointed triangle or swept-back barbed chevron (`notch = 0` for flat base).
+    Pointed {
+        tip_gap: f32,
+        head_length: f32,
+        half_base: f32,
+        notch: f32,
+    },
+    /// Circular target pin centred on the target square (`Nibbler` style).
+    Circle { radius: f32 },
+}
+
+impl HeadSpec {
+    fn for_arrow(style: ArrowStyle, arrow: &EngineArrow, width: f32, length: f32) -> Self {
+        match style {
+            ArrowStyle::Classic => {
+                let head_length = (3.0 * width)
+                    .max(HEAD_MIN_LENGTH)
+                    .min((length - TIP_GAP) / 2.0);
+                let half_base = (1.8 * width).max(HEAD_MIN_HALF_BASE);
+                Self::Pointed {
+                    tip_gap: TIP_GAP,
+                    head_length,
+                    half_base,
+                    notch: 0.0,
+                }
+            }
+            ArrowStyle::Bold => {
+                let tip_gap = 4.0;
+                let head_length = (2.6 * width).max(30.0).min((length - tip_gap) * 0.46);
+                let half_base = (1.55 * width).max(17.5);
+                Self::Pointed {
+                    tip_gap,
+                    head_length,
+                    half_base,
+                    notch: 0.0,
+                }
+            }
+            ArrowStyle::Sleek => {
+                let tip_gap = 4.0;
+                let head_length = (3.1 * width).max(28.0).min((length - tip_gap) * 0.46);
+                let half_base = (1.85 * width).max(15.5);
+                Self::Pointed {
+                    tip_gap,
+                    head_length,
+                    half_base,
+                    notch: head_length * 0.24,
+                }
+            }
+            ArrowStyle::Minimal => {
+                let tip_gap = 6.0;
+                let head_length = (3.4 * width).max(20.0).min((length - tip_gap) * 0.42);
+                let half_base = (1.9 * width).max(11.0);
+                Self::Pointed {
+                    tip_gap,
+                    head_length,
+                    half_base,
+                    notch: head_length * 0.28,
+                }
+            }
+            ArrowStyle::Nibbler => {
+                let radius = if arrow.has_head {
+                    if arrow.class == ArrowClass::Best {
+                        24.0
+                    } else {
+                        21.5
+                    }
+                } else {
+                    11.0
+                };
+                Self::Circle { radius }
+            }
+        }
+    }
+
+    /// Distance back from the target square centre where the shaft joins the head.
+    fn attach_distance(self, half_neck: f32) -> f32 {
+        match self {
+            Self::Pointed {
+                tip_gap,
+                head_length,
+                notch,
+                ..
+            } => tip_gap + (head_length - notch).max(4.0),
+            Self::Circle { radius } => {
+                let r = radius.max(half_neck + 1.5);
+                (r * r - half_neck * half_neck).max(1.0).sqrt()
+            }
+        }
+    }
+}
+
+fn sample_straight(
+    p1: (f32, f32),
+    p2: (f32, f32),
+    tail_inset: f32,
+    attach_dist: f32,
+) -> Vec<SpineSample> {
+    let length = (p2.0 - p1.0).hypot(p2.1 - p1.1);
+    let dir = ((p2.0 - p1.0) / length, (p2.1 - p1.1) / length);
+    let inset = tail_inset.min((length - attach_dist - 10.0).max(0.0));
+    let start = (p1.0 + dir.0 * inset, p1.1 + dir.1 * inset);
+    let end = (p2.0 - dir.0 * attach_dist, p2.1 - dir.1 * attach_dist);
+    vec![
+        SpineSample {
+            pos: start,
+            dir,
+            t: 0.0,
+        },
+        SpineSample {
+            pos: end,
+            dir,
+            t: 1.0,
+        },
+    ]
+}
+
+fn eval_quad(p0: (f32, f32), q: (f32, f32), p2: (f32, f32), t: f32) -> (f32, f32) {
+    let mt = 1.0 - t;
+    (
+        mt * mt * p0.0 + 2.0 * mt * t * q.0 + t * t * p2.0,
+        mt * mt * p0.1 + 2.0 * mt * t * q.1 + t * t * p2.1,
+    )
+}
+
+fn eval_quad_dir(p0: (f32, f32), q: (f32, f32), p2: (f32, f32), t: f32) -> (f32, f32) {
+    let mt = 1.0 - t;
+    let dx = 2.0 * mt * (q.0 - p0.0) + 2.0 * t * (p2.0 - q.0);
+    let dy = 2.0 * mt * (q.1 - p0.1) + 2.0 * t * (p2.1 - q.1);
+    let len = dx.hypot(dy).max(1e-5);
+    (dx / len, dy / len)
+}
+
+fn sample_curved_knight(
+    p1: (f32, f32),
+    p2: (f32, f32),
+    tail_inset: f32,
+    attach_dist: f32,
+) -> Vec<SpineSample> {
+    let dx = p2.0 - p1.0;
+    let dy = p2.1 - p1.1;
+    // Bow smoothly toward the L-elbow corner (2 squares along the longer axis).
+    let corner = if dx.abs() > dy.abs() {
+        (p1.0 + dx, p1.1)
+    } else {
+        (p1.0, p1.1 + dy)
+    };
+    let mid = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
+    let q = (
+        mid.0 + 0.55 * (corner.0 - mid.0),
+        mid.1 + 0.55 * (corner.1 - mid.1),
+    );
+
+    // Binary search for t_start where |B(t) - p1| == tail_inset.
+    let t_start = if tail_inset <= 0.0 {
+        0.0
+    } else {
+        let mut lo = 0.0_f32;
+        let mut hi = 0.45_f32;
+        for _ in 0..14 {
+            let m = (lo + hi) * 0.5;
+            let pt = eval_quad(p1, q, p2, m);
+            if (pt.0 - p1.0).hypot(pt.1 - p1.1) < tail_inset {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        (lo + hi) * 0.5
+    };
+
+    // Binary search for t_end where |p2 - B(t)| == attach_dist.
+    let mut lo = (t_start + 0.1).min(0.95);
+    let mut hi = 1.0_f32;
+    for _ in 0..14 {
+        let m = (lo + hi) * 0.5;
+        let pt = eval_quad(p1, q, p2, m);
+        if (p2.0 - pt.0).hypot(p2.1 - pt.1) > attach_dist {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let t_end = (lo + hi) * 0.5;
+
+    let mut samples = Vec::with_capacity(CURVED_KNIGHT_SEGMENTS + 1);
+    #[allow(clippy::cast_precision_loss)] // small loop index
+    let denom = CURVED_KNIGHT_SEGMENTS as f32;
+    for i in 0..=CURVED_KNIGHT_SEGMENTS {
+        #[allow(clippy::cast_precision_loss)] // small loop index
+        let frac = i as f32 / denom;
+        let t = t_start + (t_end - t_start) * frac;
+        let pos = eval_quad(p1, q, p2, t);
+        let dir = if i == CURVED_KNIGHT_SEGMENTS {
+            // Point the final sample directly into p2 so the tip lands dead-centre.
+            let len = (p2.0 - pos.0).hypot(p2.1 - pos.1).max(1e-5);
+            ((p2.0 - pos.0) / len, (p2.1 - pos.1) / len)
+        } else {
+            eval_quad_dir(p1, q, p2, t)
+        };
+        samples.push(SpineSample { pos, dir, t: frac });
+    }
+    samples
+}
+
+fn sample_elbow_knight(
+    p1: (f32, f32),
+    p2: (f32, f32),
+    tail_inset: f32,
+    attach_dist: f32,
+) -> Vec<SpineSample> {
+    let dx = p2.0 - p1.0;
+    let dy = p2.1 - p1.1;
+    let (u1, long_len, u2, short_len) = if dx.abs() > dy.abs() {
+        ((dx.signum(), 0.0), dx.abs(), (0.0, dy.signum()), dy.abs())
+    } else {
+        ((0.0, dy.signum()), dy.abs(), (dx.signum(), 0.0), dx.abs())
+    };
+    let r = ELBOW_CORNER_RADIUS
+        .min((long_len - tail_inset - 12.0).max(8.0))
+        .min((short_len - attach_dist - 8.0).max(8.0));
+    let corner = (p1.0 + u1.0 * long_len, p1.1 + u1.1 * long_len);
+    let inset = tail_inset.min((long_len - r - 10.0).max(0.0));
+    let start = (p1.0 + u1.0 * inset, p1.1 + u1.1 * inset);
+    let end = (p2.0 - u2.0 * attach_dist, p2.1 - u2.1 * attach_dist);
+
+    // Centre of the quarter-circle fillet turning smoothly from u1 into u2.
+    let fillet_center = (
+        corner.0 - u1.0 * r + u2.0 * r,
+        corner.1 - u1.1 * r + u2.1 * r,
+    );
+    let l1 = (long_len - inset - r).max(0.0);
+    let l2 = FRAC_PI_2 * r;
+    let l3 = (short_len - r - attach_dist).max(0.0);
+    let total = (l1 + l2 + l3).max(1.0);
+
+    let mut samples = Vec::with_capacity(ELBOW_CORNER_SEGMENTS + 3);
+    samples.push(SpineSample {
+        pos: start,
+        dir: u1,
+        t: 0.0,
+    });
+
+    #[allow(clippy::cast_precision_loss)] // small loop index
+    let denom = ELBOW_CORNER_SEGMENTS as f32;
+    for i in 0..=ELBOW_CORNER_SEGMENTS {
+        #[allow(clippy::cast_precision_loss)] // small loop index
+        let frac = i as f32 / denom;
+        let theta = frac * FRAC_PI_2;
+        let (sin_t, cos_t) = theta.sin_cos();
+        // Vector from fillet_center to curve point: -u2 * cos(theta) + u1 * sin(theta).
+        let pos = (
+            fillet_center.0 - u2.0 * (r * cos_t) + u1.0 * (r * sin_t),
+            fillet_center.1 - u2.1 * (r * cos_t) + u1.1 * (r * sin_t),
+        );
+        // Unit tangent: u1 * cos(theta) + u2 * sin(theta).
+        let dir = (u1.0 * cos_t + u2.0 * sin_t, u1.1 * cos_t + u2.1 * sin_t);
+        let arc_t = (l1 + l2 * frac) / total;
+        samples.push(SpineSample { pos, dir, t: arc_t });
+    }
+
+    samples.push(SpineSample {
+        pos: end,
+        dir: u2,
+        t: 1.0,
+    });
+    samples
+}
+
+fn build_arrow_outline(
+    samples: &[SpineSample],
+    head: HeadSpec,
+    half_tail: f32,
+    half_neck: f32,
+    target: (f32, f32),
+) -> (String, (f32, f32)) {
+    let mut left = Vec::with_capacity(samples.len());
+    let mut right = Vec::with_capacity(samples.len());
+    for s in samples {
+        // Left-hand normal in screen coordinates (y down): (-uy, ux).
+        let (nx, ny) = (-s.dir.1, s.dir.0);
+        let half = half_tail + (half_neck - half_tail) * s.t;
+        left.push((s.pos.0 + nx * half, s.pos.1 + ny * half));
+        right.push((s.pos.0 - nx * half, s.pos.1 - ny * half));
+    }
+
+    let last = samples.last().copied().unwrap_or(SpineSample {
+        pos: target,
+        dir: (0.0, -1.0),
+        t: 1.0,
+    });
+    let (ux, uy) = last.dir;
+    let (nx, ny) = (-uy, ux);
+    let last_idx = samples.len().saturating_sub(1);
+
+    let mut path = String::with_capacity(256);
+    let _ = write!(path, "M {:.1} {:.1}", left[last_idx].0, left[last_idx].1);
+
+    let head_base = match head {
+        HeadSpec::Pointed {
+            tip_gap,
+            head_length,
+            half_base,
+            notch,
+        } => {
+            let tip = (target.0 - ux * tip_gap, target.1 - uy * tip_gap);
+            let wing_base = (tip.0 - ux * head_length, tip.1 - uy * head_length);
+            let wing_left = (wing_base.0 + nx * half_base, wing_base.1 + ny * half_base);
+            let wing_right = (wing_base.0 - nx * half_base, wing_base.1 - ny * half_base);
+            let _ = write!(
+                path,
+                " L {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1}",
+                wing_left.0,
+                wing_left.1,
+                tip.0,
+                tip.1,
+                wing_right.0,
+                wing_right.1,
+                right[last_idx].0,
+                right[last_idx].1,
+            );
+            // Place head label on the base (slightly behind tip for barbed chevrons).
+            if notch > 0.0 {
+                (
+                    wing_base.0 + ux * (notch * 0.35),
+                    wing_base.1 + uy * (notch * 0.35),
+                )
+            } else {
+                wing_base
+            }
+        }
+        HeadSpec::Circle { radius } => {
+            let r = radius.max(half_neck + 1.5);
+            // Large counter-clockwise arc around the target square centre from left join to right join.
+            let _ = write!(
+                path,
+                " A {r:.1} {r:.1} 0 1 0 {:.1} {:.1}",
+                right[last_idx].0, right[last_idx].1,
+            );
+            target
+        }
+    };
+
+    // Walk back along the right shaft edge to the tail.
+    for &(rx, ry) in right[..last_idx].iter().rev() {
+        let _ = write!(path, " L {rx:.1} {ry:.1}");
+    }
+    // Round semicircular tail cap (counter-clockwise from right[0] to left[0]).
+    let _ = write!(
+        path,
+        " A {half_tail:.1} {half_tail:.1} 0 0 0 {:.1} {:.1}",
+        left[0].0, left[0].1
+    );
+    // Walk forward along the left shaft edge back to the head neck (skip index 0 already reached,
+    // and skip last_idx when straight because Z closes directly to M left[last_idx]).
+    if last_idx > 1 {
+        for &(lx, ly) in &left[1..last_idx] {
+            let _ = write!(path, " L {lx:.1} {ly:.1}");
+        }
+    }
+    path.push_str(" Z");
+    (path, head_base)
+}
+
+/// One rendered engine-arrow outline with its resolved fill and optional dark halo stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyledArrowPath {
+    pub commands: String,
+    pub class: ArrowClass,
+    /// Fill colour as `0xAARRGGBB`.
+    pub fill_argb: u32,
+    /// Outline stroke colour as `0xAARRGGBB` (`0` = no stroke).
+    pub stroke_argb: u32,
+    /// Outline stroke width in viewbox units (`0.0` = no stroke).
+    pub stroke_width: f32,
+}
+
+/// A label badge drawn on an engine arrow (solid pill, dark contrast pill, corner badge, or bare
+/// centred text inside a Nibbler circle pin).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadLabel {
-    /// Head base centre in board fractions (`0..1`, left to right, top to bottom).
+    /// Badge centre in board fractions (`0..1`, left to right, top to bottom).
     pub x: f32,
     pub y: f32,
     pub text: String,
-    /// Class of the labelled arrow (pill colour).
+    /// Class of the labelled arrow.
     pub class: ArrowClass,
+    /// Pill background colour as `0xAARRGGBB` (`0` when [`Self::bare`] is true).
+    pub fill_argb: u32,
+    /// Label text colour as `0xAARRGGBB`.
+    pub text_argb: u32,
+    /// Pill border colour as `0xAARRGGBB` (`0` when borderless).
+    pub border_argb: u32,
+    /// Pill border thickness in logical pixels (`0.0` when borderless).
+    pub border_width: f32,
+    /// Relative badge scale (`1.0` standard, `< 1.0` compact Minimal badge).
+    pub scale: f32,
+    /// True when text is drawn directly inside a circular pin without a pill background.
+    pub bare: bool,
+}
+
+fn styled_head_label(
+    style: ArrowStyle,
+    class: ArrowClass,
+    x: f32,
+    y: f32,
+    text: String,
+) -> HeadLabel {
+    let rgb = style.class_rgb(class);
+    match style {
+        ArrowStyle::Classic => HeadLabel {
+            x,
+            y,
+            text,
+            class,
+            fill_argb: 0xff00_0000 | rgb,
+            text_argb: 0xff00_0000,
+            border_argb: 0,
+            border_width: 0.0,
+            scale: 1.0,
+            bare: false,
+        },
+        ArrowStyle::Sleek => HeadLabel {
+            x,
+            y,
+            text,
+            class,
+            fill_argb: 0xeb11_161f,
+            text_argb: 0xfff8_fafc,
+            border_argb: 0xff00_0000 | rgb,
+            border_width: 1.5,
+            scale: 1.0,
+            bare: false,
+        },
+        ArrowStyle::Nibbler => HeadLabel {
+            x,
+            y,
+            text,
+            class,
+            fill_argb: 0,
+            text_argb: 0xff0b_0f14,
+            border_argb: 0,
+            border_width: 0.0,
+            scale: 1.05,
+            bare: true,
+        },
+        ArrowStyle::Bold => {
+            // Light text on deep teal/green/red, dark text on bright amber gold.
+            let text_argb = match class {
+                ArrowClass::Bad => 0xff0b_0f14,
+                _ => 0xfff8_fafc,
+            };
+            HeadLabel {
+                x,
+                y,
+                text,
+                class,
+                fill_argb: 0xff00_0000 | rgb,
+                text_argb,
+                border_argb: 0xaa0b_1120,
+                border_width: 1.2,
+                scale: 1.02,
+                bare: false,
+            }
+        }
+        ArrowStyle::Minimal => HeadLabel {
+            x,
+            y,
+            text,
+            class,
+            fill_argb: 0xe611_161f,
+            text_argb: 0xfff8_fafc,
+            border_argb: 0xee00_0000 | rgb,
+            border_width: 1.2,
+            scale: 0.88,
+            bare: false,
+        },
+    }
 }
 
 /// Everything the engine-arrow layer of the board needs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrowLayer {
-    /// `Path` commands and their class in paint order (one outline per arrow).
-    pub paths: Vec<(String, ArrowClass)>,
+    /// Styled `Path` outlines in paint order (one outline per arrow).
+    pub paths: Vec<StyledArrowPath>,
     /// Head labels (painted above the paths).
     pub labels: Vec<HeadLabel>,
     /// Move (UCI) played by a click on each head square.
     pub head_moves: Vec<(Square, String)>,
 }
 
-/// Arrows of `analysis` for the board: geometry for the orientation, head labels (formatted from
-/// `pov`'s point of view), and one-click moves.
+/// Arrows of `analysis` for the board in [`ArrowStyle::Classic`] with straight knight arrows.
 #[must_use]
 pub fn arrow_layer(
     analysis: &NodeAnalysis,
@@ -419,31 +1193,135 @@ pub fn arrow_layer(
     pov: Color,
     flipped: bool,
 ) -> ArrowLayer {
+    arrow_layer_styled(
+        analysis,
+        position,
+        options,
+        label,
+        ArrowStyle::Classic,
+        KnightArrowStyle::Straight,
+        pov,
+        flipped,
+    )
+}
+
+/// Arrows of `analysis` for the board rendered with `style` and `knight_style`, head labels
+/// formatted from `pov`'s point of view, and one-click target-square moves.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn arrow_layer_styled(
+    analysis: &NodeAnalysis,
+    position: &PositionState,
+    options: &ArrowOptions,
+    label: ArrowLabel,
+    style: ArrowStyle,
+    knight_style: KnightArrowStyle,
+    pov: Color,
+    flipped: bool,
+) -> ArrowLayer {
     let arrows = engine_arrows(analysis, position, options);
     let lines = analysis.ranked_lines();
     let total = analysis.total_visits().filter(|&n| n > 0);
     let mut layer = ArrowLayer::default();
     for arrow in &arrows {
-        let Some(shape) = arrow_shape(arrow, flipped) else {
+        let Some(shape) = arrow_shape_styled(arrow, style, knight_style, flipped) else {
             continue;
         };
-        layer.paths.push((shape.path, arrow.class));
+        layer.paths.push(StyledArrowPath {
+            commands: shape.path,
+            class: arrow.class,
+            fill_argb: style.fill_argb(arrow.class),
+            stroke_argb: style.stroke_argb(arrow.class),
+            stroke_width: style.stroke_width(),
+        });
         if arrow.has_head {
             let line = arrow.rank.and_then(|rank| lines.get(rank).copied());
             let text = label_text(arrow, line, total, label, pov);
             if !text.is_empty() {
                 let (x, y) = shape.head_base;
-                layer.labels.push(HeadLabel {
-                    x: x / ARROW_VIEWBOX_SIZE,
-                    y: y / ARROW_VIEWBOX_SIZE,
+                layer.labels.push(styled_head_label(
+                    style,
+                    arrow.class,
+                    x / ARROW_VIEWBOX_SIZE,
+                    y / ARROW_VIEWBOX_SIZE,
                     text,
-                    class: arrow.class,
-                });
+                ));
             }
             layer.head_moves.push((arrow.to, arrow.uci.clone()));
         }
     }
     layer
+}
+
+/// Sample 4x4 bottom-right (`e4..h1`) arrow layer for the live preview in Preferences -> Analysis.
+///
+/// Showcases all four quality classes (`Best`, `Good`, `Bad`, `Terrible`) across a straight pawn
+/// push (`e2->e4`), a knight leap (`g1->f3`), a diagonal bishop move (`f1->h3`), and a short
+/// one-square rook move (`h1->h2`) with no overlapping target squares.
+#[must_use]
+pub fn preview_arrow_layer(
+    style: ArrowStyle,
+    knight_style: KnightArrowStyle,
+    label: ArrowLabel,
+    pov: Color,
+) -> ArrowLayer {
+    let Ok(pos) =
+        PositionState::from_fen("4k3/8/8/8/8/8/4P3/4KBNR w K - 0 1", CastlingMode::Standard)
+    else {
+        return ArrowLayer::default();
+    };
+    let make_line = |uci: &str, multipv: u32, cp: i32, visits: u64, policy: f64| AnalysisLine {
+        first_move: uci.to_owned(),
+        multipv: Some(multipv),
+        pv: vec![uci.to_owned()],
+        eval: Some(Eval {
+            score: Some(Score::Cp(cp)),
+            ..Eval::default()
+        }),
+        depth: Some(20),
+        seldepth: None,
+        stats: Some(luft_engine::VerboseMoveStats {
+            target: luft_engine::VerboseTarget::Move(uci.to_owned()),
+            n: visits,
+            in_flight: None,
+            p_percent: Some(policy),
+            wl: None,
+            d: None,
+            m: None,
+            q: None,
+            u: None,
+            s: None,
+            v: None,
+            bound: None,
+        }),
+        stats_eval: None,
+    };
+    let node = NodeAnalysis {
+        kind: EngineKind::Mcts,
+        search: None,
+        running: false,
+        lines: vec![
+            make_line("e2e4", 1, 42, 540, 44.0),
+            make_line("g1f3", 2, 34, 290, 32.0),
+            make_line("f1h3", 3, 12, 110, 14.0),
+            make_line("h1h2", 4, -85, 60, 5.0),
+        ],
+        depth: Some(20),
+        seldepth: None,
+        nodes: Some(1000),
+        nps: None,
+        root_visits: Some(1000),
+    };
+    arrow_layer_styled(
+        &node,
+        &pos,
+        &ArrowOptions::default(),
+        label,
+        style,
+        knight_style,
+        pov,
+        false,
+    )
 }
 
 /// Head label of `arrow` (`line` = its analysis line, `total` = the node's visits).
@@ -939,7 +1817,7 @@ mod tests {
             score
                 .paths
                 .iter()
-                .all(|(c, _)| c.matches(" A ").count() == 1)
+                .all(|p| p.commands.matches(" A ").count() == 1)
         );
         assert_eq!(
             score.head_moves,
@@ -1050,5 +1928,205 @@ mod tests {
         assert_eq!(ArrowClass::Bad.rgb(), 0xcccc66);
         assert_eq!(ArrowClass::Terrible.rgb(), 0xcc6666);
         assert_eq!(ArrowClass::NextMove.rgb(), 0xcc9966);
+    }
+
+    fn assert_path_bounds(path: &str, min_xy: f32, max_xy: f32) {
+        assert!(path.starts_with("M "), "missing M start: {path}");
+        assert!(path.ends_with(" Z"), "missing Z close: {path}");
+        assert!(
+            !path.contains("NaN") && !path.contains("inf"),
+            "non-finite path: {path}"
+        );
+        let tokens: Vec<&str> = path.split_whitespace().collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            match tokens[i] {
+                "M" | "L" => {
+                    let x: f32 = tokens[i + 1].parse().expect("x coord");
+                    let y: f32 = tokens[i + 2].parse().expect("y coord");
+                    assert!(
+                        (min_xy..=max_xy).contains(&x) && (min_xy..=max_xy).contains(&y),
+                        "point ({x}, {y}) outside [{min_xy}, {max_xy}] in {path}"
+                    );
+                    i += 3;
+                }
+                "A" => {
+                    let rx: f32 = tokens[i + 1].parse().expect("rx");
+                    let ry: f32 = tokens[i + 2].parse().expect("ry");
+                    let x: f32 = tokens[i + 6].parse().expect("arc x");
+                    let y: f32 = tokens[i + 7].parse().expect("arc y");
+                    assert!(rx > 0.0 && ry > 0.0, "non-positive radius in {path}");
+                    assert!(
+                        (min_xy..=max_xy).contains(&x) && (min_xy..=max_xy).contains(&y),
+                        "arc end ({x}, {y}) outside [{min_xy}, {max_xy}] in {path}"
+                    );
+                    i += 8;
+                }
+                "Z" => i += 1,
+                other => panic!("unexpected SVG token {other:?} in {path}"),
+            }
+        }
+    }
+
+    #[test]
+    fn all_arrow_styles_and_knight_routes_produce_valid_in_bounds_geometry() {
+        // Knight on d4 can leap in all 8 directions, plus straight/diagonal/1-square moves.
+        let pos = position("4k3/8/8/8/3N4/8/4P3/4K2R w K - 0 1");
+        let ucis = [
+            "d4e6", "d4f5", "d4f3", "d4e2", "d4c2", "d4b3", "d4b5", "d4c6", // 8 knight leaps
+            "e2e4", "e2e3", "e1g1", "h1h8", "h1h2",
+        ];
+        for style in ArrowStyle::ALL {
+            // Opacity hierarchy: modern styles step down from Best -> Good -> Bad -> Terrible.
+            if style == ArrowStyle::Classic {
+                assert_eq!(style.stroke_width(), 0.0);
+                assert_eq!(style.stroke_argb(ArrowClass::Best), 0);
+                assert_eq!(style.fill_alpha(ArrowClass::Best), ARROW_ALPHA);
+                assert_eq!(style.fill_alpha(ArrowClass::Terrible), ARROW_ALPHA);
+            } else {
+                assert!(style.stroke_width() > 0.0);
+                assert!(style.stroke_argb(ArrowClass::Best) >> 24 > 0);
+                assert!(
+                    style.fill_alpha(ArrowClass::Best) > style.fill_alpha(ArrowClass::Good)
+                        && style.fill_alpha(ArrowClass::Good) > style.fill_alpha(ArrowClass::Bad)
+                        && style.fill_alpha(ArrowClass::Bad)
+                            > style.fill_alpha(ArrowClass::Terrible),
+                    "expected opacity hierarchy for {style:?}"
+                );
+            }
+
+            for knight in KnightArrowStyle::ALL {
+                for &flipped in &[false, true] {
+                    for uci in ucis {
+                        let Ok(mv) = pos.parse_uci(uci) else {
+                            continue;
+                        };
+                        let mut a = arrow(mv, uci.to_owned(), Some(0), ArrowClass::Best, None);
+                        a.has_head = true;
+                        let shape = arrow_shape_styled(&a, style, knight, flipped).expect("shape");
+                        assert_path_bounds(&shape.path, 0.0, ARROW_VIEWBOX_SIZE);
+                        assert!(
+                            (0.0..=ARROW_VIEWBOX_SIZE).contains(&shape.head_base.0)
+                                && (0.0..=ARROW_VIEWBOX_SIZE).contains(&shape.head_base.1),
+                            "anchor {:?} out of bounds for {style:?}/{knight:?}/{uci}",
+                            shape.head_base
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn knight_routing_differs_only_on_knight_moves_and_nibbler_uses_circle_heads() {
+        let root = PositionState::initial();
+        let mut nf3 = arrow(
+            root.parse_uci("g1f3").expect("legal"),
+            "g1f3".to_owned(),
+            Some(0),
+            ArrowClass::Best,
+            None,
+        );
+        nf3.has_head = true;
+        let mut e4 = arrow(
+            root.parse_uci("e2e4").expect("legal"),
+            "e2e4".to_owned(),
+            Some(0),
+            ArrowClass::Best,
+            None,
+        );
+        e4.has_head = true;
+
+        assert!(is_knight_move(nf3.from, nf3.to));
+        assert!(!is_knight_move(e4.from, e4.to));
+
+        // Knight move produces three distinct paths for Curved, Elbow, Straight.
+        let curved = arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Curved, false)
+            .expect("curved");
+        let elbow = arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Elbow, false)
+            .expect("elbow");
+        let straight =
+            arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
+                .expect("straight");
+        assert_ne!(curved.path, straight.path);
+        assert_ne!(elbow.path, straight.path);
+        assert_ne!(curved.path, elbow.path);
+
+        // Non-knight move ignores knight routing.
+        assert_eq!(
+            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Curved, false),
+            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
+        );
+        assert_eq!(
+            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Elbow, false),
+            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
+        );
+
+        // Nibbler pin uses a circular target arc and anchors the label dead-centre on target square.
+        let pin = arrow_shape_styled(&e4, ArrowStyle::Nibbler, KnightArrowStyle::Curved, false)
+            .expect("pin");
+        assert!(pin.path.contains("A 24.0 24.0 0 1 0"), "{}", pin.path);
+        assert_eq!(pin.head_base, square_centre(Square::E4, false));
+
+        // Nibbler secondary arrow without head ownership draws a compact dot.
+        let mut sub_pin = e4.clone();
+        sub_pin.has_head = false;
+        let sub_shape = arrow_shape_styled(
+            &sub_pin,
+            ArrowStyle::Nibbler,
+            KnightArrowStyle::Curved,
+            false,
+        )
+        .expect("sub pin");
+        assert!(
+            sub_shape.path.contains("A 11.0 11.0 0 1 0"),
+            "{}",
+            sub_shape.path
+        );
+
+        // Minimal places corner labels strictly inside the board even on edge square h8.
+        let edge_pos = position("7k/8/8/8/8/8/8/6RK w - - 0 1");
+        let mut to_h8 = arrow(
+            edge_pos.parse_uci("g1g8").expect("legal"),
+            "g1g8".to_owned(),
+            Some(0),
+            ArrowClass::Best,
+            None,
+        );
+        to_h8.to = Square::H8;
+        to_h8.has_head = true;
+        let edge_shape =
+            arrow_shape_styled(&to_h8, ArrowStyle::Minimal, KnightArrowStyle::Curved, false)
+                .expect("edge shape");
+        assert!(edge_shape.head_base.0 <= ARROW_VIEWBOX_SIZE - 36.0);
+        assert!(edge_shape.head_base.1 >= 22.0);
+    }
+
+    #[test]
+    fn preview_arrow_layer_populates_bottom_right_quadrant_for_every_style() {
+        for style in ArrowStyle::ALL {
+            for knight in KnightArrowStyle::ALL {
+                let layer = preview_arrow_layer(style, knight, ArrowLabel::Score, Color::White);
+                assert_eq!(layer.paths.len(), 4, "{style:?}/{knight:?}");
+                assert_eq!(layer.labels.len(), 4, "{style:?}/{knight:?}");
+                for p in &layer.paths {
+                    assert_path_bounds(&p.commands, 400.0, 800.0);
+                }
+                for label in &layer.labels {
+                    assert!((0.5..=1.0).contains(&label.x) && (0.5..=1.0).contains(&label.y));
+                    assert_eq!(label.bare, style == ArrowStyle::Nibbler);
+                }
+            }
+        }
+        assert!(
+            preview_arrow_layer(
+                ArrowStyle::Sleek,
+                KnightArrowStyle::Curved,
+                ArrowLabel::None,
+                Color::White
+            )
+            .labels
+            .is_empty()
+        );
     }
 }

@@ -7,7 +7,7 @@
 use luft_core::{GameTree, Nag, NodeId};
 
 use crate::action::Action;
-use crate::arrows::ArrowLabel;
+use crate::arrows::{ArrowLabel, ArrowStyle};
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
 use crate::state::AppState;
@@ -32,6 +32,7 @@ pub enum MenuCommand {
     ClearDrawings,
     ShowEngineArrows,
     ShowNextMoveArrow,
+    ArrowStyle(ArrowStyle),
     ArrowLabel(ArrowLabel),
     ShowEvalBar,
     EvalBarSide(EvalBarSide),
@@ -64,7 +65,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 51] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::ImportLink,
@@ -79,6 +80,11 @@ impl MenuCommand {
         Self::ClearDrawings,
         Self::ShowEngineArrows,
         Self::ShowNextMoveArrow,
+        Self::ArrowStyle(ArrowStyle::Sleek),
+        Self::ArrowStyle(ArrowStyle::Nibbler),
+        Self::ArrowStyle(ArrowStyle::Bold),
+        Self::ArrowStyle(ArrowStyle::Minimal),
+        Self::ArrowStyle(ArrowStyle::Classic),
         Self::ArrowLabel(ArrowLabel::Score),
         Self::ArrowLabel(ArrowLabel::Winrate),
         Self::ArrowLabel(ArrowLabel::Visits),
@@ -130,6 +136,13 @@ impl MenuCommand {
             Self::ClearDrawings => "clear-drawings",
             Self::ShowEngineArrows => "show-engine-arrows",
             Self::ShowNextMoveArrow => "show-next-move-arrow",
+            Self::ArrowStyle(style) => match style {
+                ArrowStyle::Sleek => "arrow-style-sleek",
+                ArrowStyle::Nibbler => "arrow-style-nibbler",
+                ArrowStyle::Bold => "arrow-style-bold",
+                ArrowStyle::Minimal => "arrow-style-minimal",
+                ArrowStyle::Classic => "arrow-style-classic",
+            },
             Self::ArrowLabel(label) => match label {
                 ArrowLabel::Score => "arrow-label-score",
                 ArrowLabel::Winrate => "arrow-label-winrate",
@@ -188,6 +201,11 @@ impl MenuCommand {
             "clear-drawings" => Some(Self::ClearDrawings),
             "show-engine-arrows" => Some(Self::ShowEngineArrows),
             "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
+            "arrow-style-sleek" => Some(Self::ArrowStyle(ArrowStyle::Sleek)),
+            "arrow-style-nibbler" => Some(Self::ArrowStyle(ArrowStyle::Nibbler)),
+            "arrow-style-bold" => Some(Self::ArrowStyle(ArrowStyle::Bold)),
+            "arrow-style-minimal" => Some(Self::ArrowStyle(ArrowStyle::Minimal)),
+            "arrow-style-classic" => Some(Self::ArrowStyle(ArrowStyle::Classic)),
             "arrow-label-score" => Some(Self::ArrowLabel(ArrowLabel::Score)),
             "arrow-label-winrate" => Some(Self::ArrowLabel(ArrowLabel::Winrate)),
             "arrow-label-visits" => Some(Self::ArrowLabel(ArrowLabel::Visits)),
@@ -241,6 +259,7 @@ impl MenuCommand {
             Self::ClearDrawings => Action::ClearDrawings,
             Self::ShowEngineArrows => Action::ToggleArrows,
             Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
+            Self::ArrowStyle(style) => Action::SetArrowStyle(style),
             Self::ArrowLabel(label) => Action::SetArrowLabel(label),
             Self::ShowEvalBar => Action::ToggleEvalBar,
             Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
@@ -284,6 +303,7 @@ impl MenuCommand {
             Self::ClearDrawings => "Clear Drawings",
             Self::ShowEngineArrows => "Engine Arrows",
             Self::ShowNextMoveArrow => "Played-Move Arrow",
+            Self::ArrowStyle(style) => style.title(),
             Self::ArrowLabel(label) => label.title(),
             Self::ShowEvalBar => "Evaluation Bar",
             Self::EvalBarSide(side) => side.title(),
@@ -338,6 +358,7 @@ impl MenuCommand {
             | Self::FlipBoard
             | Self::ShowEngineArrows
             | Self::ShowNextMoveArrow
+            | Self::ArrowStyle(_)
             | Self::ArrowLabel(_)
             | Self::ShowEvalBar
             | Self::EvalBarSide(_)
@@ -488,6 +509,7 @@ pub struct MenuState {
     pub engine_io_logging: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
+    pub arrow_style: ArrowStyle,
     pub arrow_label: ArrowLabel,
     pub show_eval_bar: bool,
     pub eval_bar_side: EvalBarSide,
@@ -515,6 +537,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         engine_io_logging: state.engine_io_logging(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
+        arrow_style: state.arrow_style(),
         arrow_label: state.arrow_label(),
         show_eval_bar: state.show_eval_bar(),
         eval_bar_side: state.eval_bar_side(),
@@ -559,6 +582,7 @@ mod tests {
                     | MenuCommand::ChooseGame
                     | MenuCommand::ShowEngineStats
                     | MenuCommand::ShowNextMoveArrow
+                    | MenuCommand::ArrowStyle(_)
                     | MenuCommand::ArrowLabel(_)
                     | MenuCommand::EvalBarSide(_)
                     | MenuCommand::RemoveAutoAnnotations

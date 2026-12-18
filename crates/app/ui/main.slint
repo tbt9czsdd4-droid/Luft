@@ -1,9 +1,12 @@
 import { ListView, ScrollView } from "std-widgets.slint";
+import { ArrowHeadLabel, BoardArrow } from "preferences.slint";
 export {
     EngineLogRow,
     EngineLogWindow,
 } from "engine_log.slint";
 export {
+    ArrowHeadLabel,
+    BoardArrow,
     BoardThemeOption,
     BoardThemeRow,
     EngineProfileItem,
@@ -28,20 +31,6 @@ export struct BoardSquare {
     piece: image,
     rank-label: string,
     file-label: string,
-}
-
-export struct BoardArrow {
-    commands: string,
-    fill: color,
-}
-
-export struct ArrowHeadLabel {
-    // Head base centre in board fractions (0..1).
-    x: float,
-    y: float,
-    text: string,
-    // Pill colour (the arrow's class colour, opaque).
-    fill: color,
 }
 
 // Evaluation bar projected from Rust `eval_bar_view` (already flip-aware).
@@ -509,6 +498,7 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-show-engine-stats: false;
     in-out property <bool> menu-show-engine-arrows: true;
     in-out property <bool> menu-show-next-move-arrow: false;
+    in property <[MenuChoice]> arrow-style-choices;
     in property <[MenuChoice]> arrow-label-choices;
     in-out property <bool> menu-show-eval-bar: true;
     in property <[MenuChoice]> eval-bar-side-choices;
@@ -885,6 +875,21 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-next-move-arrow");
+                }
+            }
+
+            Menu {
+                title: "Arrow Style";
+
+                for choice in root.arrow-style-choices : MenuItem {
+                    title: choice.title;
+                    enabled: !root.modal-open;
+                    checkable: true;
+                    checked: choice.active;
+                    activated => {
+                        key-handler.focus();
+                        root.menu-action(choice.id);
+                    }
                 }
             }
 
@@ -1623,24 +1628,31 @@ export component MainWindow inherits Window {
                 viewbox-height: 800;
                 commands: arrow.commands;
                 fill: arrow.fill;
+                stroke: arrow.stroke;
+                stroke-width: arrow.stroke-width-ratio * board-size;
+                stroke-line-join: round;
             }
 
-            // Head labels: small pills on the head base, in the arrow's colour.
+            // Head labels: solid pills, dark contrast badges, corner badges, or bare Nibbler pin text.
             for label in root.engine-arrow-labels : Rectangle {
-                height: Math.max(10px, square-size * 0.17);
-                width: label-text.preferred-width + self.height * 0.6;
+                height: Math.max(10px, square-size * 0.17 * label.scale);
+                width: label.bare
+                    ? Math.max(square-size * 0.44, label-text.preferred-width + 4px)
+                    : (label-text.preferred-width + self.height * 0.65);
                 x: label.x * board-size - self.width / 2;
                 y: label.y * board-size - self.height / 2;
-                border-radius: self.height / 2;
-                background: label.fill;
+                border-radius: label.bare ? 0px : (self.height / 2);
+                background: label.bare ? transparent : label.fill;
+                border-width: label.bare ? 0px : label.border-width;
+                border-color: label.border-color;
 
                 label-text := Text {
                     width: parent.width;
                     height: parent.height;
                     text: label.text;
-                    font-size: Math.max(7px, square-size * 0.115);
+                    font-size: Math.max(7px, square-size * (label.bare ? 0.138 : 0.115) * label.scale);
                     font-weight: 700;
-                    color: #000000;
+                    color: label.text-color;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }

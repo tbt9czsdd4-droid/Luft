@@ -13,30 +13,31 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use luft::{
-    APP_ID, ARROW_ALPHA, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel, AssetRoots,
-    AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates, BoardPointerController,
-    BoardPreview, BoardTheme, ChessLink, ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS,
-    DrainReport, Effect, EngineIoLog, EngineKindOverride, EngineLogFilter, EngineProbeEvent,
-    EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide,
-    EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord,
-    Keymap, LineHover, LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN,
-    MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
-    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
-    ScorePov, ShortcutCategory, ShortcutScope, UciOptionValue, WindowConfig, arrow_layer,
-    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
-    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
-    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
-    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
-    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel,
+    ArrowStyle, AssetRoots, AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates,
+    BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore, DEFAULT_PIECE_SET,
+    DEPTH_PRESETS, DrainReport, Effect, EngineIoLog, EngineKindOverride, EngineLogFilter,
+    EngineProbeEvent, EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession,
+    EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker,
+    GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap, KnightArrowStyle, LineHover,
+    LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS,
+    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS,
+    MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS,
+    PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
+    ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, WindowConfig,
+    arrow_layer_styled, direction_from_index, direction_to_index, effective_identity_for_profile,
+    eval_bar_view, find_board_themes, find_piece_sets, format_batch_outcome_message,
+    format_cli_args, format_engine_node_limit, format_error_tally, format_loss,
+    format_node_limit_input, format_progress, format_visit_share_percent, hover_is_valid,
+    hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
     parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
     parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
-    project_analysis_rows, project_eval_graph, project_menu_state, project_move_context_menu,
-    project_move_list, project_promotion_choices, project_shortcut_cheat_sheet,
-    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
-    promotion_role_from_index, resolve_board_theme, resolve_piece_set, sides_from_index,
-    sides_to_index, step_hash_mb_bounded,
+    preview_arrow_layer, project_analysis_rows, project_eval_graph, project_menu_state,
+    project_move_context_menu, project_move_list, project_promotion_choices,
+    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
+    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
 use luft_engine::{
@@ -1295,6 +1296,15 @@ impl UiController {
         window.set_menu_show_engine_arrows(menu.show_engine_arrows);
         window.set_menu_show_next_move_arrow(menu.show_next_move_arrow);
         // Rebuilt every time so a clicked radio item never keeps a stale check mark.
+        let style_choices: Vec<MenuChoice> = ArrowStyle::ALL
+            .into_iter()
+            .map(|style| MenuChoice {
+                id: SharedString::from(MenuCommand::ArrowStyle(style).as_id()),
+                title: SharedString::from(style.title()),
+                active: style == menu.arrow_style,
+            })
+            .collect();
+        window.set_arrow_style_choices(ModelRc::new(VecModel::from(style_choices)));
         let choices: Vec<MenuChoice> = ArrowLabel::ALL
             .into_iter()
             .map(|label| MenuChoice {
@@ -1540,10 +1550,35 @@ impl UiController {
             .map(|drawing| BoardArrow {
                 fill: slint::Color::from_argb_encoded(drawing.argb()),
                 commands: SharedString::from(drawing.commands),
+                stroke: slint::Color::from_argb_encoded(0),
+                stroke_width_ratio: 0.0,
             })
             .collect()
         };
         update_model_in_place(&self.user_drawings_model, paths);
+    }
+
+    fn styled_arrow_to_slint(path: StyledArrowPath) -> BoardArrow {
+        BoardArrow {
+            commands: SharedString::from(path.commands),
+            fill: slint::Color::from_argb_encoded(path.fill_argb),
+            stroke: slint::Color::from_argb_encoded(path.stroke_argb),
+            stroke_width_ratio: path.stroke_width / ARROW_VIEWBOX_SIZE,
+        }
+    }
+
+    fn head_label_to_slint(label: HeadLabel) -> ArrowHeadLabel {
+        ArrowHeadLabel {
+            x: label.x,
+            y: label.y,
+            text: SharedString::from(label.text),
+            fill: slint::Color::from_argb_encoded(label.fill_argb),
+            text_color: slint::Color::from_argb_encoded(label.text_argb),
+            border_color: slint::Color::from_argb_encoded(label.border_argb),
+            border_width: label.border_width,
+            scale: label.scale,
+            bare: label.bare,
+        }
     }
 
     /// Engine arrows (outlines and head labels) of the current node's analysis.
@@ -1559,11 +1594,13 @@ impl UiController {
                     .config()
                     .analysis
                     .arrow_options(self.state.next_move_for_arrows());
-                arrow_layer(
+                arrow_layer_styled(
                     analysis,
                     self.state.current_position(),
                     &options,
                     self.state.arrow_label(),
+                    self.state.arrow_style(),
+                    self.state.knight_arrow_style(),
                     self.state.display_score_color(),
                     self.state.board_flipped(),
                 )
@@ -1572,20 +1609,12 @@ impl UiController {
         let paths: Vec<BoardArrow> = layer
             .paths
             .into_iter()
-            .map(|(commands, class)| BoardArrow {
-                commands: SharedString::from(commands),
-                fill: slint::Color::from_argb_encoded((u32::from(ARROW_ALPHA) << 24) | class.rgb()),
-            })
+            .map(Self::styled_arrow_to_slint)
             .collect();
         let labels: Vec<ArrowHeadLabel> = layer
             .labels
             .into_iter()
-            .map(|label| ArrowHeadLabel {
-                x: label.x,
-                y: label.y,
-                text: SharedString::from(label.text),
-                fill: slint::Color::from_argb_encoded(0xff00_0000 | label.class.rgb()),
-            })
+            .map(Self::head_label_to_slint)
             .collect();
         update_model_in_place(&self.engine_arrows_model, paths);
         update_model_in_place(&self.engine_arrow_labels_model, labels);
@@ -2532,6 +2561,63 @@ impl UiController {
         out
     }
 
+    fn build_arrow_preview_squares(&self) -> Vec<PreviewSquare> {
+        let mut out = Vec::with_capacity(16);
+        for row in 0..4_u8 {
+            for col in 0..4_u8 {
+                let is_light = (col + row).is_multiple_of(2);
+                let piece_code: Option<&'static str> = match (col, row) {
+                    (0, 2) => Some("wP"), // e2
+                    (0, 3) => Some("wK"), // e1
+                    (1, 3) => Some("wB"), // f1
+                    (2, 3) => Some("wN"), // g1
+                    (3, 3) => Some("wR"), // h1
+                    _ => None,
+                };
+                let piece_img = piece_code.and_then(|code| self.pieces.get(code).cloned());
+                out.push(PreviewSquare {
+                    col: i32::from(col),
+                    row: i32::from(row),
+                    is_light,
+                    is_last_move: false,
+                    is_selected: false,
+                    is_check: false,
+                    is_legal_target: false,
+                    has_piece: piece_img.is_some(),
+                    piece: piece_img.unwrap_or_default(),
+                    rank_label: SharedString::new(),
+                    file_label: SharedString::new(),
+                });
+            }
+        }
+        out
+    }
+
+    fn sync_arrow_preview(&self, pref: &PreferencesWindow) {
+        let cfg = self.config.config();
+        let layer = preview_arrow_layer(
+            cfg.analysis.arrow_style,
+            cfg.analysis.knight_arrows,
+            cfg.analysis.arrow_label,
+            cfg.general.score_pov.display_color(luft_core::Color::White),
+        );
+        let paths: Vec<BoardArrow> = layer
+            .paths
+            .into_iter()
+            .map(Self::styled_arrow_to_slint)
+            .collect();
+        let labels: Vec<ArrowHeadLabel> = layer
+            .labels
+            .into_iter()
+            .map(Self::head_label_to_slint)
+            .collect();
+        pref.set_arrow_preview_squares(ModelRc::new(VecModel::from(
+            self.build_arrow_preview_squares(),
+        )));
+        pref.set_arrow_preview_paths(ModelRc::new(VecModel::from(paths)));
+        pref.set_arrow_preview_labels(ModelRc::new(VecModel::from(labels)));
+    }
+
     fn sync_board_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
         let active_pieces_id = self.config.config().board.pieces.clone();
         let active_theme_id = self.config.config().board.theme.clone();
@@ -3006,12 +3092,28 @@ impl UiController {
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
+        let style_idx = ArrowStyle::ALL
+            .iter()
+            .position(|&s| s == cfg.analysis.arrow_style)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_arrow_style_index(style_idx);
+        pref.set_arrow_style_description(SharedString::from(
+            cfg.analysis.arrow_style.description(),
+        ));
+        let knight_idx = KnightArrowStyle::ALL
+            .iter()
+            .position(|&k| k == cfg.analysis.knight_arrows)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(0);
+        pref.set_knight_arrows_index(knight_idx);
         let label_idx = ArrowLabel::ALL
             .iter()
             .position(|&l| l == cfg.analysis.arrow_label)
             .and_then(|i| i32::try_from(i).ok())
             .unwrap_or(0);
         pref.set_arrow_label_index(label_idx);
+        self.sync_arrow_preview(pref);
         pref.set_show_next_move_arrow(cfg.analysis.show_next_move_arrow);
         pref.set_show_lc0_stats(cfg.analysis.show_lc0_stats);
         pref.set_good_loss_text(SharedString::from(format_loss(
@@ -3183,6 +3285,8 @@ impl UiController {
             PreferenceUpdate::HighlightCheck(show) => Some(self.config.set_highlight_check(*show)),
             PreferenceUpdate::ShowLegalMoves(show) => Some(self.config.set_show_legal_moves(*show)),
             PreferenceUpdate::ShowArrows(show) => Some(self.config.set_show_arrows(*show)),
+            PreferenceUpdate::ArrowStyle(style) => Some(self.config.set_arrow_style(*style)),
+            PreferenceUpdate::KnightArrows(knight) => Some(self.config.set_knight_arrows(*knight)),
             PreferenceUpdate::ArrowLabel(label) => Some(self.config.set_arrow_label(*label)),
             PreferenceUpdate::ShowNextMoveArrow(show) => {
                 Some(self.config.set_show_next_move_arrow(*show))
@@ -6613,6 +6717,36 @@ fn wire_preferences_callbacks(
     {
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
+        pref_window.on_arrow_style_selected(move |idx| {
+            if let Some(&style) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| ArrowStyle::ALL.get(i))
+            {
+                dispatch_pref(PreferenceUpdate::ArrowStyle(style), &main_weak, &controller);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_knight_arrows_selected(move |idx| {
+            if let Some(&knight) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| KnightArrowStyle::ALL.get(i))
+            {
+                dispatch_pref(
+                    PreferenceUpdate::KnightArrows(knight),
+                    &main_weak,
+                    &controller,
+                );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
         pref_window.on_arrow_label_selected(move |idx| {
             if let Some(&label) = usize::try_from(idx)
                 .ok()
@@ -7210,6 +7344,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use luft::ArrowClass;
     use std::path::PathBuf;
 
     fn locate_piece_set_dir(id: &str) -> Option<PathBuf> {
@@ -7629,10 +7764,37 @@ mod tests {
         };
         assert_eq!(
             arrow_fills(),
-            [0xb366_aaaa, 0xb366_aa66],
-            "best e4 and good d4"
+            [
+                ArrowStyle::Sleek.fill_argb(ArrowClass::Best),
+                ArrowStyle::Sleek.fill_argb(ArrowClass::Good),
+            ],
+            "default Modern Sleek best e4 and good d4"
         );
         assert_eq!(labels(), ["+0.3", "+0.2"]);
+        {
+            use slint::Model;
+            let label_borders: Vec<u32> = window
+                .get_engine_arrow_labels()
+                .iter()
+                .map(|l| l.border_color.as_argb_encoded())
+                .collect();
+            assert_eq!(
+                label_borders,
+                [
+                    0xff00_0000 | ArrowStyle::Sleek.class_rgb(ArrowClass::Best),
+                    0xff00_0000 | ArrowStyle::Sleek.class_rgb(ArrowClass::Good),
+                ]
+            );
+        }
+        // Switching to Classic via View -> Arrow Style restores original Nibbler fills & solid pills.
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::ArrowStyle(ArrowStyle::Classic).as_id(),
+        ));
+        assert_eq!(
+            arrow_fills(),
+            [0xb366_aaaa, 0xb366_aa66],
+            "classic best e4 and good d4"
+        );
         {
             use slint::Model;
             let pills: Vec<u32> = window
@@ -7641,7 +7803,17 @@ mod tests {
                 .map(|l| l.fill.as_argb_encoded())
                 .collect();
             assert_eq!(pills, [0xff66_aaaa, 0xff66_aa66]);
+            let active_styles: Vec<_> = window
+                .get_arrow_style_choices()
+                .iter()
+                .filter(|c| c.active)
+                .map(|c| c.title.to_string())
+                .collect();
+            assert_eq!(active_styles, ["Classic"]);
         }
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::ArrowStyle(ArrowStyle::Sleek).as_id(),
+        ));
         // `A` hides arrows and labels; the View menu shows them again.
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("a"),
@@ -8561,9 +8733,33 @@ mod tests {
             ["position startpos moves e2e4", "go nodes 500000"]
         );
 
+        // Arrow style & knight routing selectors update the live 4x4 preview, board, and TOML.
+        assert_eq!(pref.get_arrow_preview_squares().row_count(), 16);
+        assert_eq!(pref.get_arrow_preview_paths().row_count(), 4);
+        assert_eq!(pref.get_arrow_preview_labels().row_count(), 4);
+        assert_eq!(pref.get_arrow_style_index(), 0);
+        assert_eq!(pref.get_knight_arrows_index(), 0);
+        pref.invoke_arrow_style_selected(1); // Nibbler Pins
+        assert_eq!(pref.get_arrow_style_index(), 1);
+        assert!(
+            pref.get_arrow_preview_labels()
+                .iter()
+                .all(|label| label.bare)
+        );
+        assert!(
+            window
+                .get_engine_arrow_labels()
+                .iter()
+                .all(|label| label.bare)
+        );
+        pref.invoke_knight_arrows_selected(1); // L-Elbow
+        assert_eq!(pref.get_knight_arrows_index(), 1);
+
         // Verify persisted TOML kept the original comment and wrote the updated keys.
         let on_disk = std::fs::read_to_string(&config_path).expect("read config");
         assert!(on_disk.contains("# user comment"), "{on_disk}");
+        assert!(on_disk.contains("arrow_style = \"nibbler\""), "{on_disk}");
+        assert!(on_disk.contains("knight_arrows = \"elbow\""), "{on_disk}");
         assert!(
             on_disk.contains("score_pov = \"side_to_move\""),
             "{on_disk}"
