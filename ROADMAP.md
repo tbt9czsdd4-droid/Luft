@@ -123,7 +123,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M9.2** Add engine I/O debug log toggle/viewer, polish user-facing error handling across file/engine/network paths, and add About dialog.
 - [x] **M9.3** Run performance and stress pass: verify ~1 s startup time, memory usage, UI smoothness under sustained engine output, and responsiveness on a 1,000-game PGN; fix bottlenecks.
 - [x] **M9.4** Create a nice-looking application icon (SVG + platform icon assets) and wire it into the app window, About dialog, and desktop/release targets.
-- [ ] **M9.5** Add chess move sounds (move, capture, check, castle, promotion, game end) with bundled licensed audio assets and a sound toggle in Preferences.
+- *(**M9.5** chess move sounds deferred to post-v1.)*
 - [ ] **M9.6** Set up release packaging (binary + `assets/`) for Linux, macOS, and Windows, and write user-facing `README.md` with screenshots and setup guide.
 
 **Done when:** Release builds run smoothly on clean machines across Linux, macOS, and Windows.
@@ -136,7 +136,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - Fast, lightweight, single binary + `assets/` folder; ~1 s startup; stays smooth under heavy engine output.
 - No database, accounts, or telemetry. Files in/out: PGN, FEN, one TOML config. Network strictly on explicit link import.
 - Both alpha-beta (Stockfish) and MCTS (Lc0) are first-class citizens.
-- **Not in v1:** game database/search, opening explorer, play vs engine, engine matches, cloud evals, Chess960 UI (keep move model 960-ready), `searchmoves` focus.
+- **Not in v1:** game database/search, opening explorer, play vs engine, engine matches, cloud evals, Chess960 UI (keep move model 960-ready), `searchmoves` focus, move sounds (deferred post-v1).
 
 ### Workspace & architecture
 ```text
