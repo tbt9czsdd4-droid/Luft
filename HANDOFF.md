@@ -15,7 +15,7 @@
   - `scripts/package-windows.ps1` (`dist/luft-<ver>-windows-<arch>.zip`)
 - **GitHub Actions (`.github/workflows/`):**
   - `ci.yml`: Linux/macOS/Windows checks (`fmt`, `clippy`, `cargo test`, `desktop-file-validate`) on push/PR.
-  - `release.yml`: builds `linux-x86_64` (`ubuntu-22.04`), `macos-arm64` & `macos-x86_64` (`macos-14`), and `windows-x86_64` (`windows-latest`) on `v*` tags or manual `workflow_dispatch`, generates `SHA256SUMS.txt`, and publishes GitHub Releases on tags.
+  - `release.yml`: builds `linux-x86_64` (`ubuntu-22.04`), `macos-arm64` & `macos-x86_64` (`macos-latest`), and `windows-x86_64` (`windows-latest`) on `v*` tags or manual `workflow_dispatch`, generates `SHA256SUMS.txt`, and publishes GitHub Releases on tags.
 - **User docs (`README.md`):** Updated features, release install guides for Linux/macOS/Windows, clone-and-run Cargo manual (with note on `cargo install`), local packaging commands, engine setup, and full shortcuts table.
 
 ## Next
