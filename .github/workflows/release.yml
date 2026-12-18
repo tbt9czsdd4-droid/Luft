@@ -113,6 +113,8 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download packaged archives
         uses: actions/download-artifact@v4
         with:
@@ -135,9 +137,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          FLAGS=(--generate-notes --title "Luft ${TAG}")
+          FLAGS=(--generate-notes --verify-tag --title "Luft ${TAG}")
           if [[ "$TAG" == *-* ]]; then
             FLAGS+=(--prerelease)
           fi
