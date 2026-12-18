@@ -506,6 +506,22 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "increase_multi_pv",
+            category: Engine,
+            label: "Increase MultiPV (more lines)",
+            action: IncreaseMultiPv,
+            default_chord: Some(KeyChord::unmodified(Key::char('+'))),
+            editable: true,
+        },
+        ShortcutSpec {
+            id: "decrease_multi_pv",
+            category: Engine,
+            label: "Decrease MultiPV (fewer lines)",
+            action: DecreaseMultiPv,
+            default_chord: Some(KeyChord::unmodified(Key::char('-'))),
+            editable: true,
+        },
+        ShortcutSpec {
             id: "open_game_analysis",
             category: Engine,
             label: "Whole-game analysis",

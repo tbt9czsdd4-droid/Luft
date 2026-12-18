@@ -2,7 +2,7 @@
 
 Luft is a fast, [Nibbler](https://github.com/rooklift/nibbler)-inspired desktop chess analysis GUI written in Rust with [Slint](https://slint.dev/).
 
-It runs one UCI engine continuously on the position you are looking at — whether a classical alpha-beta engine like Stockfish or an MCTS engine like Lc0 — draws top candidate moves directly on the board, and works strictly with PGN/FEN files and a single TOML config. There is no game database, no account system, and no telemetry.
+It runs any UCI chess engine continuously on the position you are looking at — supporting standard alpha-beta UCI engines (such as Stockfish, Berserk, or Obsidian) alongside first-class comfort features for MCTS engines like Lc0 — draws top candidate moves directly on the board, and works strictly with PGN/FEN files and a single TOML config. There is no game database, no account system, and no telemetry.
 
 ![Luft analysing a Sicilian Najdorf position with Stockfish, engine arrows, eval bar, variations, and a node comment](docs/screenshots/analysis.png)
 
@@ -12,7 +12,7 @@ Luft is under active development and already usable for daily position and game 
 
 **What works today:**
 
-- **Continuous UCI engine analysis (alpha-beta and MCTS):** Runs Stockfish-style (`MultiPV`) and Lc0-style (`VerboseMoveStats`) engines on a background thread with search coalescing, full move history, per-node caching, Nibbler-style analysis defaults, and optional Lc0 stats columns (`P`, `Q`, `D`, `M`, `U`, `S`, `V`).
+- **Continuous UCI engine analysis (alpha-beta and MCTS):** Works with any standard UCI engine (`MultiPV`) plus first-class MCTS/Lc0 support (`VerboseMoveStats`, visit-count ranking, and optional `P`, `Q`, `D`, `M`, `U`, `S`, `V` columns) on a background thread with search coalescing, full move history, per-node caching, and Nibbler-style analysis defaults.
 - **Unified expected-score evaluation:** Normalises centipawns, mate scores, WDL permille, and Q values into a single White-POV expected score (`E`) that drives the evaluation bar and arrow colours consistently across engine types.
 - **Engine arrows, evaluation bar, and line preview:** Colour-coded lichess-style arrows sized and bucketed by expected-score loss, optional arrowhead labels (score, visit share, policy, or rank), one-click play on arrowheads, `F1`–`F4` to play top lines, and hover-to-preview principal variations directly on the board without interrupting the active search.
 - **Interactive board and variation tree:** Click-click and drag-drop moves, legal-move dots, promotion picker, board flip, full nested variation tree, move-list navigation and context menu (promote, promote to main line, delete from here, edit comment, set NAG).
@@ -47,7 +47,7 @@ Live board/piece preview and full UCI engine profile configuration (including au
 ### Prerequisites
 
 - A recent Rust toolchain supporting **Rust edition 2024** (`rustc` 1.85+)
-- A UCI chess engine binary such as [Stockfish](https://stockfishchess.org/) or [Lc0](https://lczero.org/) (Luft runs without an engine, and launches your configured engine lazily when you press `Space`)
+- Any UCI chess engine binary (such as [Stockfish](https://stockfishchess.org/), [Lc0](https://lczero.org/), or another UCI-compatible engine; Luft runs without an engine and launches your configured engine lazily when you press `Space`)
 - Standard desktop GUI libraries required by Slint on your platform
 
 ### Build and run from source
@@ -71,7 +71,7 @@ cargo run
 
 Open **Preferences** with `Ctrl+,` (`Cmd+,` on macOS):
 
-1. Go to the **Engines** tab, click **+ Add Engine**, and select your Stockfish or Lc0 executable.
+1. Go to the **Engines** tab, click **+ Add Engine**, and select your UCI engine executable (for example Stockfish, Lc0, or any other UCI engine).
 2. Leave **Engine kind** on **Auto** (Luft recognises Lc0/Leela/Ceres automatically and launches Lc0 with `--show-hidden`), or override it manually.
 3. Adjust common options (`Threads`, `Hash`, `MultiPV`, `SyzygyPath`, Lc0 `WeightsFile`/`Backend`) or any dynamically probed UCI option.
 4. Close Preferences and press `Space` to start or pause analysis.
@@ -92,8 +92,9 @@ On macOS, `Cmd` replaces `Ctrl`. Single-key shortcuts are suppressed while typin
 | Action | Shortcut |
 | --- | --- |
 | Start / stop engine analysis | `Space` |
+| Increase / decrease MultiPV | `+`, `-` |
 | Previous / next move | `Left`, `Right` |
-| First / last move | `Home`, `End` |
+| First / last move | `Shift+Left`, `Shift+Right` |
 | Previous / next variation | `Up`, `Down` |
 | Back to variation branch point | `Backspace` |
 | Return to main line | `Ctrl+R` |
@@ -118,7 +119,7 @@ Luft is structured as a three-crate Cargo workspace with strict separation betwe
 
 ```text
 crates/core     Chess rules, stable-ID game tree, PGN/FEN, annotations, Eval, move classification (no UI, no threads)
-crates/engine   UCI process manager, Stockfish & Lc0 parsers, search state machine (no UI)
+crates/engine   UCI process manager, UCI/MCTS parsers, search state machine, batch runner (no UI)
 crates/app      Slint UI, single Action bus (AppState), keymap, TOML config, themes, file/engine workers
 assets/         Bundled SVG piece sets, board themes & textures, and their licence files
 tests/fixtures/ Recorded Stockfish/Lc0 transcripts and real lichess/chess.com PGN exports

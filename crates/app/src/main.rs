@@ -612,6 +612,15 @@ impl BannerAction {
 
 /// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
 /// clipboard handle, file I/O worker, engine session, analysis cache, and cached move-list lookup.
+/// Active alpha-beta engine's live `MultiPV` state for the engine pane stepper and `+`/`-` keys.
+struct ActiveMultiPv {
+    profile_id: String,
+    current: i64,
+    min: i64,
+    max: i64,
+}
+
+/// Interactive board, move list, clipboard, file I/O, and engine controller owned by the UI thread.
 struct UiController {
     state: AppState,
     config: ConfigStore,
@@ -1092,7 +1101,51 @@ impl UiController {
         window.set_engine_profiles(ModelRc::new(VecModel::from(items)));
     }
 
-    /// Analysis panel: name, state, progress, and the ranked lines of the current node.
+    /// Live `MultiPV` state for the running alpha-beta engine when it advertises `MultiPV`.
+    /// Returns `None` when idle, during handshake before options arrive, or for MCTS/Lc0 engines.
+    fn active_multipv_state(&self) -> Option<ActiveMultiPv> {
+        let session = self.engine.as_ref()?;
+        let profile = self.config.config().engine_by_id(session.profile_id())?;
+        let identity = self.discovered_identity_for_profile(profile)?;
+        if identity.kind == EngineKind::Mcts || identity.option("MultiPV").is_none() {
+            return None;
+        }
+        let (def, lo, hi) = self.spin_bounds_for(profile, "MultiPV", 1, 256);
+        let nib = nibbler_default_for_option(&identity, profile, "MultiPV")
+            .and_then(|s| s.parse::<i64>().ok());
+        let current = uci_option_i64(&profile.uci_options, "MultiPV")
+            .or(nib)
+            .or(def)
+            .unwrap_or(1)
+            .clamp(lo, hi);
+        Some(ActiveMultiPv {
+            profile_id: profile.id.clone(),
+            current,
+            min: lo,
+            max: hi,
+        })
+    }
+
+    /// Adjust `MultiPV` by `delta` (`+1` / `-1`) on the active alpha-beta engine and persist it.
+    fn step_active_multipv(&mut self, delta: i64, window: &MainWindow) {
+        let Some(mpv) = self.active_multipv_state() else {
+            return;
+        };
+        let next = mpv.current.saturating_add(delta).clamp(mpv.min, mpv.max);
+        if next == mpv.current {
+            return;
+        }
+        self.dispatch(
+            window,
+            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
+                profile_id: mpv.profile_id,
+                name: "MultiPV".to_owned(),
+                value: Some(UciOptionValue::Int(next)),
+            }),
+        );
+    }
+
+    /// Analysis panel: name, state, progress, quick MultiPV stepper, and ranked lines of the current node.
     fn sync_analysis_view(&mut self, window: &MainWindow) {
         let current = self.state.current_node_id();
         let header_status = if let Some(session) = &self.engine {
@@ -1118,12 +1171,33 @@ impl UiController {
 
         let Some(mut status) = header_status else {
             window.set_engine_visible(false);
+            window.set_engine_multipv_visible(false);
+            window.set_engine_multipv_can_decrease(false);
+            window.set_engine_multipv_can_increase(false);
             self.analysis_rows.clear();
             update_model_in_place(&self.analysis_rows_model, []);
             self.sync_line_preview(window);
             return;
         };
         window.set_engine_visible(true);
+        let active_multipv = self.active_multipv_state();
+        match &active_multipv {
+            Some(mpv) => {
+                window.set_engine_multipv_visible(true);
+                window.set_engine_multipv_value(i32::try_from(mpv.current).unwrap_or(i32::MAX));
+                window.set_engine_multipv_can_decrease(mpv.current > mpv.min);
+                window.set_engine_multipv_can_increase(mpv.current < mpv.max);
+            }
+            None => {
+                window.set_engine_multipv_visible(false);
+                window.set_engine_multipv_can_decrease(false);
+                window.set_engine_multipv_can_increase(false);
+            }
+        }
+        let row_limit = active_multipv
+            .as_ref()
+            .and_then(|mpv| usize::try_from(mpv.current).ok())
+            .map_or(MAX_ANALYSIS_ROWS, |n| MAX_ANALYSIS_ROWS.max(n));
         self.analysis_rows.clear();
         if let Some(analysis) = self.analysis.get(current) {
             let progress = format_progress(analysis);
@@ -1134,7 +1208,7 @@ impl UiController {
             self.analysis_rows = project_analysis_rows(
                 analysis,
                 self.state.current_position(),
-                MAX_ANALYSIS_ROWS,
+                row_limit,
                 PV_MOVES,
                 self.state.show_engine_stats(),
                 self.state.display_score_color(),
@@ -3707,6 +3781,7 @@ impl UiController {
         let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
         let mut play_engine_line = None;
+        let mut step_multipv: Option<i64> = None;
         let mut cancel_batch = false;
         let mut fetch_link: Option<ChessLink> = None;
         let mut cancel_link_import = false;
@@ -3771,6 +3846,7 @@ impl UiController {
                 Effect::SyncEngineIoLog => self.sync_engine_io_logging(window),
                 Effect::OpenEngineIoLog => self.open_engine_log_window(window),
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
+                Effect::StepMultiPv(delta) => step_multipv = Some(*delta),
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::SyncShortcutHelp => self.sync_shortcut_help(window),
                 Effect::SyncAbout => self.sync_about(window),
@@ -3967,6 +4043,9 @@ impl UiController {
         }
         if let Some(rank) = play_engine_line {
             self.play_engine_line(rank, window);
+        }
+        if let Some(delta) = step_multipv {
+            self.step_active_multipv(delta, window);
         }
     }
 
@@ -4404,6 +4483,22 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             if ctrl.line_hover == Some(LineHover { row, plies }) {
                 ctrl.set_line_hover(None, &win);
             }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_engine_multipv_stepped(move |delta| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let action = if delta >= 0 {
+                Action::IncreaseMultiPv
+            } else {
+                Action::DecreaseMultiPv
+            };
+            controller.borrow_mut().dispatch(&win, action);
         });
     }
 
@@ -11149,5 +11244,252 @@ mod tests {
 
         let rc = std::fs::read_to_string(assets.join("windows/luft.rc")).expect("read luft.rc");
         assert!(rc.contains("../icons/luft.ico"));
+    }
+
+    #[test]
+    fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and_persist() {
+        use luft_engine::{EngineEvent, UciOption, parse_line};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::sync::mpsc::{self, Sender};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-multipv-pane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let mut store = ConfigStore::load_from_path(cfg_path.clone());
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "berserk".to_owned(),
+                name: "Berserk".to_owned(),
+                path: PathBuf::from("/usr/bin/berserk"),
+                ..EngineProfile::default()
+            })
+            .expect("add alpha-beta engine");
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "lc0".to_owned(),
+                name: "Lc0".to_owned(),
+                path: PathBuf::from("/usr/bin/lc0"),
+                kind: EngineKindOverride::Mcts,
+                ..EngineProfile::default()
+            })
+            .expect("add mcts engine");
+
+        type LaunchedEngines = Rc<RefCell<Vec<(String, Sender<EngineEvent>)>>>;
+        let launched: LaunchedEngines = Rc::default();
+        let link = RecordingLink::default();
+        let factory_launched = Rc::clone(&launched);
+        let factory_link = link.clone();
+
+        let mut ctrl = UiController::with_sinks(
+            PieceAtlas::new(),
+            store,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        );
+        ctrl.engine_factory = Some(Box::new(move |profile: &EngineProfile| {
+            let (tx, rx) = mpsc::channel();
+            factory_launched.borrow_mut().push((profile.id.clone(), tx));
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(factory_link.clone()),
+                rx,
+            ))
+        }));
+        let controller = Rc::new(RefCell::new(ctrl));
+
+        let window = MainWindow::new().expect("headless MainWindow");
+        let pref = PreferencesWindow::new().expect("headless PreferencesWindow");
+        controller.borrow_mut().sync_all(&window);
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+
+        // 1. Before analysis starts, stepper is hidden and `+` / `-` are clean no-ops.
+        assert!(!window.get_engine_multipv_visible());
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("+"),
+            false,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(
+            controller
+                .borrow()
+                .config
+                .config()
+                .engine_by_id("berserk")
+                .expect("berserk")
+                .uci_options
+                .is_empty()
+        );
+
+        // 2. Start analysis with an alpha-beta UCI engine advertising MultiPV 1..=500.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleAnalysis);
+        let send = |idx: usize, event: EngineEvent| {
+            launched.borrow()[idx].1.send(event).expect("send");
+            controller.borrow_mut().poll_engine(&window);
+        };
+        send(
+            0,
+            EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 42,
+                    name: Some("Berserk 13".to_owned()),
+                    author: None,
+                    kind: EngineKind::AlphaBeta,
+                    options: vec![UciOption {
+                        name: "MultiPV".to_owned(),
+                        kind: UciOptionKind::Spin {
+                            default: Some(1),
+                            min: Some(1),
+                            max: Some(500),
+                        },
+                    }],
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            },
+        );
+        let _ = link.take();
+
+        // Nibbler default MultiPV=3 is displayed in the engine pane stepper.
+        assert!(window.get_engine_multipv_visible());
+        assert_eq!(window.get_engine_multipv_value(), 3);
+        assert!(window.get_engine_multipv_can_decrease());
+        assert!(window.get_engine_multipv_can_increase());
+
+        // 3. Clicking `+` on the engine pane increases MultiPV to 4, sends live setoption, and persists.
+        window.invoke_engine_multipv_stepped(1);
+        assert_eq!(window.get_engine_multipv_value(), 4);
+        assert_eq!(pref.get_engine_multipv_text().as_str(), "4");
+        assert_eq!(link.take(), ["stop"]);
+        send(0, EngineEvent::Line(parse_line("bestmove e2e4")));
+        assert_eq!(
+            link.take(),
+            [
+                "setoption name MultiPV value 4",
+                "position startpos",
+                "go infinite",
+            ]
+        );
+        let saved = std::fs::read_to_string(&cfg_path).expect("read config");
+        assert!(saved.contains("MultiPV = 4"), "{saved}");
+
+        // 4. `+` shortcut works with Shift (US keyboard) and unmodified (European/numpad).
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("+"),
+            false,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert_eq!(window.get_engine_multipv_value(), 5);
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("+"),
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert_eq!(window.get_engine_multipv_value(), 6);
+
+        // 5. `-` shortcut decreases down to min=1 and clamps there (does not jump back to Nibbler default 3).
+        for expected in (1..6).rev() {
+            assert!(window.invoke_key_pressed_event(
+                SharedString::from("-"),
+                false,
+                false,
+                false,
+                false,
+                false
+            ));
+            assert_eq!(window.get_engine_multipv_value(), expected);
+        }
+        assert!(!window.get_engine_multipv_can_decrease());
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("-"),
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert_eq!(window.get_engine_multipv_value(), 1);
+
+        // 6. Switching to an MCTS/Lc0 engine hides the stepper and ignores `+`/`-`.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectEngine("lc0".to_owned()));
+        send(
+            1,
+            EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 43,
+                    name: Some("Lc0 v0.31".to_owned()),
+                    author: None,
+                    kind: EngineKind::Mcts,
+                    options: vec![UciOption {
+                        name: "MultiPV".to_owned(),
+                        kind: UciOptionKind::Spin {
+                            default: Some(1),
+                            min: Some(1),
+                            max: Some(500),
+                        },
+                    }],
+                    show_hidden: true,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            },
+        );
+        assert!(!window.get_engine_multipv_visible());
+        assert!(window.invoke_key_pressed_event(
+            SharedString::from("+"),
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(
+            controller
+                .borrow()
+                .config
+                .config()
+                .engine_by_id("lc0")
+                .expect("lc0")
+                .uci_options
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

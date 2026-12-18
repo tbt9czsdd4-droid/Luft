@@ -150,6 +150,10 @@ pub enum Action {
     /// Play the first move of the analysis line with this 0-based rank (`F1`–`F4`).
     /// Does nothing when the current position has no such line.
     PlayEngineLine(usize),
+    /// Increase `MultiPV` on the active alpha-beta engine by 1 (`+`).
+    IncreaseMultiPv,
+    /// Decrease `MultiPV` on the active alpha-beta engine by 1 (`-`).
+    DecreaseMultiPv,
     /// Show or hide the Lc0 statistics row under each analysis line (View menu, session only).
     ToggleEngineStats,
     /// Open the Whole-Game Analysis dialog (`Ctrl+Shift+A`).

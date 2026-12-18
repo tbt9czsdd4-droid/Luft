@@ -509,10 +509,15 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-show-eval-bar: true;
     in property <[MenuChoice]> eval-bar-side-choices;
 
-    // Analysis panel: engine status (name · state · progress) and ranked lines of the current node.
+    // Analysis panel: engine status (name · state · progress), quick MultiPV stepper, and ranked lines.
     in property <bool> engine-visible: false;
     in property <string> engine-status: "";
+    in property <bool> engine-multipv-visible: false;
+    in property <int> engine-multipv-value: 3;
+    in property <bool> engine-multipv-can-decrease: false;
+    in property <bool> engine-multipv-can-increase: false;
     in property <[AnalysisRow]> analysis-rows;
+    callback engine-multipv-stepped(/* delta */ int);
     // Line preview: `plies` moves of panel row `row` (`0` = the whole displayed line).
     callback analysis-line-hovered(/* row */ int, /* plies */ int);
     callback analysis-line-unhovered(/* row */ int, /* plies */ int);
@@ -1838,24 +1843,110 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Analysis panel: engine status line + ranked lines (scrolls past 6 rows).
+                // Analysis panel: engine status line + compact MultiPV stepper + ranked lines (scrolls past 6 rows).
                 if root.engine-visible : analysis-panel := Rectangle {
                     property <length> row-height: root.menu-show-engine-stats ? 36px : 22px;
                     property <int> visible-rows: Math.max(1, Math.min(root.analysis-rows.length, 6));
-                    property <length> list-y: 26px;
+                    property <length> list-y: 28px;
                     height: list-y + visible-rows * row-height + 6px;
                     background: #1a1e24;
 
-                    Text {
+                    HorizontalLayout {
                         x: 12px;
-                        y: 6px;
+                        y: 4px;
                         width: parent.width - 22px;
-                        height: 16px;
-                        text: root.engine-status;
-                        color: root.menu-analysis-enabled ? #93c5fd : #7c8798;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        overflow: elide;
+                        height: 20px;
+                        spacing: 8px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.engine-status;
+                            color: root.menu-analysis-enabled ? #93c5fd : #7c8798;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.engine-multipv-visible : HorizontalLayout {
+                            spacing: 3px;
+                            alignment: center;
+
+                            Text {
+                                text: "PV";
+                                color: #7c8798;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 3px;
+                                background: !root.engine-multipv-can-decrease ? #1e232a : (pv-dec-touch.has-hover ? #333b47 : #262c36);
+                                border-width: 1px;
+                                border-color: !root.engine-multipv-can-decrease ? #282e38 : #3b4452;
+
+                                Text {
+                                    text: "−";
+                                    color: root.engine-multipv-can-decrease ? #cbd5e1 : #4b5563;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                pv-dec-touch := TouchArea {
+                                    enabled: root.engine-multipv-can-decrease;
+                                    mouse-cursor: self.enabled ? pointer : default;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.engine-multipv-stepped(-1);
+                                    }
+                                }
+                            }
+
+                            Text {
+                                min-width: 16px;
+                                text: root.engine-multipv-value;
+                                color: #e2e8f0;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 3px;
+                                background: !root.engine-multipv-can-increase ? #1e232a : (pv-inc-touch.has-hover ? #333b47 : #262c36);
+                                border-width: 1px;
+                                border-color: !root.engine-multipv-can-increase ? #282e38 : #3b4452;
+
+                                Text {
+                                    text: "+";
+                                    color: root.engine-multipv-can-increase ? #cbd5e1 : #4b5563;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                pv-inc-touch := TouchArea {
+                                    enabled: root.engine-multipv-can-increase;
+                                    mouse-cursor: self.enabled ? pointer : default;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.engine-multipv-stepped(1);
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if root.analysis-rows.length == 0 : Text {
@@ -4428,7 +4519,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 Text {
-                                    text: "Fast desktop chess analysis GUI for Stockfish & Lc0";
+                                    text: "Fast desktop chess analysis GUI for UCI engines";
                                     color: #94a3b8;
                                     font-size: 12px;
                                     overflow: elide;
@@ -4463,7 +4554,7 @@ export component MainWindow inherits Window {
                         spacing: 12px;
 
                         Text {
-                            text: "Continuous UCI engine analysis with board arrows, nested PGN variations, auto-annotation, and Lichess / Chess.com link import. Local-first: no database, accounts, or telemetry.";
+                            text: "Continuous analysis with any UCI chess engine (plus first-class Lc0/MCTS support), board arrows, nested PGN variations, auto-annotation, and Lichess / Chess.com link import. Local-first: no database, accounts, or telemetry.";
                             color: #cbd5e1;
                             font-size: 12px;
                             wrap: word-wrap;

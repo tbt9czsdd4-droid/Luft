@@ -87,6 +87,8 @@ pub enum Effect {
     /// Play the first move of the current position's analysis line of this 0-based rank; the UI
     /// shell resolves the rank against its analysis cache and applies [`Action::PlayUciLine`].
     PlayEngineLine(usize),
+    /// Step `MultiPV` by `delta` (`+1` or `-1`) on the active alpha-beta engine and persist it.
+    StepMultiPv(i64),
     /// Analysis display options changed; re-render the analysis panel only.
     SyncAnalysisView,
     /// Raw UCI engine I/O capture flag changed; sync running engines and log viewer toggle.
@@ -753,6 +755,8 @@ impl AppState {
             }
             Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
             Action::PlayEngineLine(rank) => vec![Effect::PlayEngineLine(rank)],
+            Action::IncreaseMultiPv => vec![Effect::StepMultiPv(1)],
+            Action::DecreaseMultiPv => vec![Effect::StepMultiPv(-1)],
             Action::ToggleEngineStats => {
                 self.show_engine_stats = !self.show_engine_stats;
                 vec![Effect::SyncAnalysisView]

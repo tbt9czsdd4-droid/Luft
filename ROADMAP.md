@@ -175,6 +175,7 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 | Action | Default |
 | --- | --- |
 | Start / stop analysis | `Space` |
+| Increase / decrease MultiPV | `+`, `-` |
 | Previous / next move | `Left`, `Right` |
 | First / last move | `Shift+Left`, `Shift+Right` |
 | Previous / next variation at move | `Up`, `Down` |
