@@ -17,6 +17,7 @@ use crate::state::AppState;
 pub enum MenuCommand {
     // File
     NewGame,
+    SetupPosition,
     OpenPgn,
     ImportLink,
     SavePgn,
@@ -65,8 +66,9 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::NewGame,
+        Self::SetupPosition,
         Self::OpenPgn,
         Self::ImportLink,
         Self::SavePgn,
@@ -121,6 +123,7 @@ impl MenuCommand {
     pub const fn as_id(self) -> &'static str {
         match self {
             Self::NewGame => "new-game",
+            Self::SetupPosition => "setup-position",
             Self::OpenPgn => "open-pgn",
             Self::ImportLink => "import-link",
             Self::SavePgn => "save-pgn",
@@ -184,6 +187,7 @@ impl MenuCommand {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "new-game" => Some(Self::NewGame),
+            "setup-position" => Some(Self::SetupPosition),
             "open-pgn" => Some(Self::OpenPgn),
             "import-link" => Some(Self::ImportLink),
             "save-pgn" => Some(Self::SavePgn),
@@ -240,6 +244,7 @@ impl MenuCommand {
     pub const fn to_action(self) -> Action {
         match self {
             Self::NewGame => Action::NewGame,
+            Self::SetupPosition => Action::OpenBoardEditor,
             Self::OpenPgn => Action::OpenPgn,
             Self::ImportLink => Action::OpenLinkImport,
             Self::SavePgn => Action::SavePgn,
@@ -284,6 +289,7 @@ impl MenuCommand {
     pub const fn title(self) -> &'static str {
         match self {
             Self::NewGame => "New Game",
+            Self::SetupPosition => "Setup Position...",
             Self::OpenPgn => "Open PGN...",
             Self::ImportLink => "Import from Link...",
             Self::SavePgn => "Save PGN",
@@ -341,6 +347,7 @@ impl MenuCommand {
     pub const fn is_enabled(self, menu_state: &MenuState) -> bool {
         match self {
             Self::NewGame
+            | Self::SetupPosition
             | Self::OpenPgn
             | Self::ImportLink
             | Self::SavePgn

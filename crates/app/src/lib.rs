@@ -11,6 +11,7 @@ pub mod analysis;
 pub mod arrows;
 pub mod batch_analysis;
 pub mod board;
+pub mod board_editor;
 pub mod config;
 pub mod drawings;
 pub mod engine_log;
@@ -54,6 +55,10 @@ pub use board::{
     BoardPointerController, DragGhostView, PROMOTION_ROLES, PointerMoveUpdate, PromotionChoiceView,
     SquareView, grid_to_square, normalized_to_square, outside_coordinate_labels, piece_asset_code,
     project_promotion_choices, project_squares, promotion_role_from_index, square_to_grid,
+};
+pub use board_editor::{
+    BoardEditorState, EditorDragGhostView, EditorPointerUpdate, EditorSquareView, EditorTool,
+    PALETTE_ROLES, PaletteItemView, piece_from_asset_code,
 };
 pub use config::{
     AnalysisConfig, AppConfig, BoardConfig, BoardCoordinates, CONFIG_PATH_ENV,

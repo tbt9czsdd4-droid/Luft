@@ -1,27 +1,21 @@
-# Handoff: 2026-12-18, after M11.1
+# Handoff: 2026-12-18, after M11.2
 
 ## State
 - Release: **v0.1.3** tagged and published.
-- Milestone: **M11: Position setup / Board editor** in progress (`M11.1` done; `M11.2` and `M11.3` remaining).
+- Milestone: **M11: Position setup / Board editor** in progress (`M11.1` and `M11.2` done; `M11.3` final task remaining).
 - Build and tests: green (`./scripts/check.sh` passes — `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`).
 
-## What M11.1 landed (`crates/core`)
-- New `crates/core/src/draft.rs` (re-exported from `crates/core/src/lib.rs`) implementing pure, UI-free `PositionDraft`, `CastlingOption`, `DraftError`, `PositionIssue`, and `DraftValidationError`.
-- Presets & constructors: `startpos`, `empty`, `from_position(&PositionState)`, `chess960(sp)` (`0..=959`), `from_fen`, and `from_fen_smart` (auto-detects Shredder-FEN and non-standard X-FEN castling rights into `CastlingMode::Chess960`).
-- Board & metadata editing with automatic invariant pruning: `set_piece`/`place_piece`/`remove_piece`/`move_piece`/`clear_board`/`reset_to_startpos`, `set_turn`/`toggle_turn`, `set_castling_mode`, dynamic `castling_options()` (4 fixed Standard slots vs dynamic rank-1/8 Chess960 rook slots with same-side mutual exclusion), `ep_candidates()` + `set_ep_square`, and halfmove/fullmove counters.
-- Scharnagl Chess960 generator (`scharnagl_backrank`, `scharnagl_sp_from_backrank`, `PositionDraft::chess960_sp`) exhaustively unit-tested across all 960 starting positions.
-- Live FEN serialization (`to_fen` works on illegal drafts too) and `validate() -> Result<PositionState, DraftValidationError>` with specific human-readable diagnostics (including distinct `AdjacentKings`, back-rank pawn squares, king counts, opposite/impossible check, and material details).
-- Added `GameTree::from_position_state(PositionState)` in `crates/core/src/tree.rs` and shared `parse_fen_setup` in `crates/core/src/fen.rs`.
+## What M11.1–M11.2 landed
+- **Core (`crates/core/src/draft.rs`):** Pure `PositionDraft`, `CastlingOption`, `DraftError`, `PositionIssue`, `DraftValidationError`, Scharnagl Chess960 SP `0–959` generator + reverse lookup, auto-pruned Standard/Chess960 castling and EP candidates, live FEN serialization/parsing (`from_fen` / `from_fen_smart`), live validation, and `GameTree::from_position_state`.
+- **Action / Menu / Keymap (`crates/app/src/{action,state,menu,keymap}.rs`):** Added `Action::OpenBoardEditor`, `Effect::OpenBoardEditor`, `MenuCommand::SetupPosition` (`File -> Setup Position...`), and remappable `Ctrl+E` shortcut (`setup_position`, also in Preferences -> Shortcuts & `?` cheat sheet).
+- **Headless editor (`crates/app/src/board_editor.rs`):** `BoardEditorState`, `EditorTool` (`Pointer`, `Trash`, `Piece(Piece)`), unified board-normalized pointer state machine supporting click-to-stamp (with toggle-off on same piece), drag-from-palette, drag-to-move, drag-off-board-to-delete, right-click delete, drag ghost, flip, and presets (`Start Position`, `Clear`, `Current Board`).
+- **Standalone window (`crates/app/ui/board_editor.slint`, wired in `crates/app/src/main.rs`):** `BoardEditorWindow` opens pre-populated from the current main board without affecting the main window or running engine, mirrors active board theme/texture/piece set/coordinates live, swaps top/bottom piece palettes on flip (`F`), closes on `Esc`/`Close` (cancelling an active drag first), and hides when the main window closes.
 
 ## Locked M11 design decisions (confirmed with user)
-- **Window:** Standalone `BoardEditorWindow` (`crates/app/ui/board_editor.slint`) so editing never interferes with the main window, game tree, or active engine until explicitly loaded.
-- **Entry & shortcut:** `File -> Setup Position...` with remappable default shortcut `Ctrl+E`.
-- **Initial state:** Pre-populated with the currently displayed board position, with `Start Position`, `Clear`, `Current Board`, and `Flip` (`F`) buttons one click away.
-- **Chess960:** `Standard | Chess960` toggle (auto-selected when main board is in Chess960), `Random 960` button + SP `0–959` input, and dynamic rank-1/8 castling checkboxes when Chess960 is active.
-- **Commit actions:** **Load Position** (loads with engine stopped, spoiler-free) and **Load & Analyze** (loads and immediately starts engine analysis).
+- Standalone `BoardEditorWindow`, `File -> Setup Position...` (`Ctrl+E`), pre-populated from current board, `Standard | Chess960` toggle + `Random 960` & SP `0–959` input + dynamic rank-1/8 castling checkboxes, and dual commit buttons: **Load Position** (engine stopped) and **Load & Analyze** (starts engine immediately).
 
 ## Next
-- Start **M11.2**: build standalone `BoardEditorWindow` (`crates/app/ui/board_editor.slint`), wire `File -> Setup Position...` and remappable `Ctrl+E` (`Action::OpenBoardEditor`), pre-populate from the current board position, and implement the interactive active-theme 8x8 editor board, White/Black piece palettes, pointer & trash tools, drag-from-palette, drag-to-move/drag-off-board-to-delete, click-to-stamp, right-click delete, drag ghost, flip (`F`), and `Start Position` / `Clear` / `Current Board` actions, with headless tests.
+- Start **M11.3**: add metadata controls to `BoardEditorWindow` (side-to-move toggle, dynamic Standard/Chess960 castling checkboxes, `Standard | Chess960` toggle with `Random 960` and SP `0–959` input, smart en passant selector, halfmove/fullmove counters), live bidirectional FEN input + Copy FEN, live validation status banner, editor shortcuts (`Esc`, `Ctrl+V` FEN paste, `Ctrl+C` copy FEN), and dual **Load Position** / **Load & Analyze** actions loading into the main window, with integration tests and visual verification (then run the M11 milestone gate).
 
 ## Open issues and gotchas
 - Earlier CI run showed `menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state` failing on `macos-latest` (`Ctrl+C` vs `Cmd+C`) and a `windows-latest` clippy issue.
@@ -29,4 +23,4 @@
 
 ## How to run
 - `./scripts/check.sh`
-- `cargo run --release`
+- `cargo run` (or `cargo run --release`)

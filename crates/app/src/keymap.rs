@@ -628,6 +628,14 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "setup_position",
+            category: FileAndEdit,
+            label: "Setup position (Board editor)",
+            action: OpenBoardEditor,
+            default_chord: Some(KeyChord::primary(Key::char('e'))),
+            editable: true,
+        },
+        ShortcutSpec {
             id: "open_pgn",
             category: FileAndEdit,
             label: "Open PGN",
@@ -1043,6 +1051,7 @@ mod tests {
             (KeyChord::primary(Key::char('l')), Action::PromoteToMainLine),
             (KeyChord::primary(Key::Backspace), Action::DeleteFromHere),
             (KeyChord::primary(Key::char('n')), Action::NewGame),
+            (KeyChord::primary(Key::char('e')), Action::OpenBoardEditor),
             (KeyChord::primary(Key::char('o')), Action::OpenPgn),
             (KeyChord::primary(Key::char('s')), Action::SavePgn),
             (KeyChord::primary(Key::char('c')), Action::CopyFen),

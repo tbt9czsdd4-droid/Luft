@@ -95,6 +95,8 @@ pub enum Effect {
     SyncEngineIoLog,
     /// Open or focus the non-modal Engine I/O Log debug viewer window.
     OpenEngineIoLog,
+    /// Open or focus the standalone Board Editor window (`Ctrl+E`).
+    OpenBoardEditor,
     /// Open or focus the Preferences window.
     OpenPreferences,
     /// Refresh the keyboard shortcut cheat-sheet overlay visibility.
@@ -821,6 +823,7 @@ impl AppState {
                 }
             }
             Action::OpenEngineIoLog => vec![Effect::OpenEngineIoLog],
+            Action::OpenBoardEditor => vec![Effect::OpenBoardEditor],
             Action::OpenPreferences => vec![Effect::OpenPreferences],
             Action::ToggleShortcutHelp => self.toggle_shortcut_help(),
             Action::OpenAbout => self.open_about(),
@@ -2736,5 +2739,22 @@ mod tests {
         );
         assert!(!state.about_open());
         assert!(!state.modal_open());
+    }
+
+    #[test]
+    fn open_board_editor_emits_effect_without_disrupting_game_or_analysis() {
+        let mut state = AppState::new();
+        let _ = state.apply(Action::PlaySanMove("e4".to_owned()));
+        let _ = state.apply(Action::SetAnalysis(true));
+        let pos_before = state.current_position().clone();
+        let node_before = state.current_node_id();
+
+        assert_eq!(
+            state.apply(Action::OpenBoardEditor),
+            vec![Effect::OpenBoardEditor]
+        );
+        assert_eq!(state.current_position(), &pos_before);
+        assert_eq!(state.current_node_id(), node_before);
+        assert!(state.analysis_enabled());
     }
 }

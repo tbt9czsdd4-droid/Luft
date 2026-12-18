@@ -15,16 +15,16 @@ use anyhow::{Context, Result};
 use luft::{
     APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel,
     ArrowStyle, AssetRoots, AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates,
-    BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore, DEFAULT_PIECE_SET,
-    DEPTH_PRESETS, DrainReport, Effect, EngineIoLog, EngineKindOverride, EngineLogFilter,
-    EngineProbeEvent, EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession,
-    EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker,
-    GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap, KnightArrowStyle, LineHover,
-    LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS,
-    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS,
-    MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS,
-    PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
-    ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, WindowConfig,
+    BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore,
+    DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
+    EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
+    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
+    FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
+    KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN,
+    MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
+    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
+    ScorePov, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, WindowConfig,
     arrow_layer_styled, direction_from_index, direction_to_index, effective_identity_for_profile,
     eval_bar_view, find_board_themes, find_piece_sets, format_batch_outcome_message,
     format_cli_args, format_engine_node_limit, format_error_tally, format_loss,
@@ -32,14 +32,14 @@ use luft::{
     hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
     parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
-    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
-    preview_arrow_layer, project_analysis_rows, project_eval_graph, project_menu_state,
-    project_move_context_menu, project_move_list, project_promotion_choices,
+    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
+    piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
+    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
     project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
     project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
     resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
-use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
+use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, Color, EngineKind, Nag, NodeId, Square};
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
     EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
@@ -55,12 +55,12 @@ mod ui {
 }
 
 use ui::{
-    AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardSquare, BoardThemeOption,
-    BoardThemeRow, EngineLogRow, EngineLogWindow, EngineMenuItem, EngineProfileItem, EvalBar,
-    EvalGraph, EvalGraphMarkerItem, EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice,
-    MenuShortcut, MenuShortcuts, MoveListRow, MoveToken, PieceSetOption, PieceSetRow,
-    PreferencesWindow, PreviewSquare, PromotionChoice, PvMove, ShortcutHelpRow, ShortcutItem,
-    UciOptionRow,
+    AnalysisRow, ArrowHeadLabel, BatchEngineChoice, BoardArrow, BoardEditorWindow, BoardSquare,
+    BoardThemeOption, BoardThemeRow, EditorBoardSquare, EditorPaletteItem, EngineLogRow,
+    EngineLogWindow, EngineMenuItem, EngineProfileItem, EvalBar, EvalGraph, EvalGraphMarkerItem,
+    EvalGraphTickItem, GamePickerItem, MainWindow, MenuChoice, MenuShortcut, MenuShortcuts,
+    MoveListRow, MoveToken, PieceSetOption, PieceSetRow, PreferencesWindow, PreviewSquare,
+    PromotionChoice, PvMove, ShortcutHelpRow, ShortcutItem, UciOptionRow,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
@@ -699,6 +699,16 @@ struct UiController {
     engine_log_window: Option<slint::Weak<EngineLogWindow>>,
     /// True while the Engine I/O Log viewer window is currently shown.
     engine_log_visible: bool,
+    /// Separate non-modal Board Editor window (kept hidden until opened via `Ctrl+E` or File menu).
+    board_editor_window: Option<slint::Weak<BoardEditorWindow>>,
+    /// True while the Board Editor window is currently shown.
+    board_editor_visible: bool,
+    /// Independent position draft and pointer/tool state for the Board Editor window.
+    board_editor_state: BoardEditorState,
+    /// Persistent Slint models bound once to `BoardEditorWindow` and updated in place.
+    board_editor_squares_model: Rc<VecModel<EditorBoardSquare>>,
+    board_editor_top_palette_model: Rc<VecModel<EditorPaletteItem>>,
+    board_editor_bottom_palette_model: Rc<VecModel<EditorPaletteItem>>,
     /// Persistent Slint row model for the virtualized Engine I/O Log `ListView`.
     engine_log_rows_model: Rc<VecModel<EngineLogRow>>,
     /// Snapshot of the log buffer state currently reflected in `engine_log_rows_model`.
@@ -845,6 +855,12 @@ impl UiController {
             engine_io_log: EngineIoLog::new(),
             engine_log_window: None,
             engine_log_visible: false,
+            board_editor_window: None,
+            board_editor_visible: false,
+            board_editor_state: BoardEditorState::default(),
+            board_editor_squares_model: Rc::new(VecModel::default()),
+            board_editor_top_palette_model: Rc::new(VecModel::default()),
+            board_editor_bottom_palette_model: Rc::new(VecModel::default()),
             engine_log_rows_model: Rc::new(VecModel::default()),
             engine_log_synced_seq: 0,
             engine_log_synced_gen: 0,
@@ -1073,6 +1089,17 @@ impl UiController {
         self.engine_log_window = Some(log_win.as_weak());
     }
 
+    fn set_board_editor_window(&mut self, editor_win: &BoardEditorWindow) {
+        editor_win.set_squares(ModelRc::from(Rc::clone(&self.board_editor_squares_model)));
+        editor_win.set_top_palette(ModelRc::from(Rc::clone(
+            &self.board_editor_top_palette_model,
+        )));
+        editor_win.set_bottom_palette(ModelRc::from(Rc::clone(
+            &self.board_editor_bottom_palette_model,
+        )));
+        self.board_editor_window = Some(editor_win.as_weak());
+    }
+
     fn spawn_engine_session(&self, profile: &EngineProfile) -> Result<EngineSession> {
         let io_logging = self.state.engine_io_logging();
         match &self.engine_factory {
@@ -1142,6 +1169,7 @@ impl UiController {
         let bind = |action: Action| menu_shortcut_for(&self.keymap, &action);
         window.set_menu_shortcuts(MenuShortcuts {
             new_game: bind(Action::NewGame),
+            setup_position: bind(Action::OpenBoardEditor),
             open_pgn: bind(Action::OpenPgn),
             import_link: bind(Action::OpenLinkImport),
             save_pgn: bind(Action::SavePgn),
@@ -3537,6 +3565,14 @@ impl UiController {
         if self.state.game_analysis_open() {
             self.sync_game_analysis_dialog(window, false);
         }
+        if matches!(
+            update,
+            PreferenceUpdate::BoardPieces(_)
+                | PreferenceUpdate::BoardTheme(_)
+                | PreferenceUpdate::BoardCoordinates(_)
+        ) {
+            self.sync_board_editor_if_visible();
+        }
     }
 
     fn switch_engine(&mut self, id: &str, window: &MainWindow) {
@@ -3668,6 +3704,153 @@ impl UiController {
             return;
         };
         self.populate_engine_log_window(&log_win, scroll_on_new_rows, false);
+    }
+
+    fn open_board_editor(&mut self) {
+        if !self.board_editor_visible {
+            self.board_editor_state = BoardEditorState::from_position(
+                self.state.current_position(),
+                self.state.board_flipped(),
+            );
+        }
+        self.board_editor_visible = true;
+        if let Some(editor_win) = self
+            .board_editor_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            self.sync_board_editor(&editor_win);
+            if let Err(err) = editor_win.show() {
+                eprintln!("luft: failed to open Board Editor window: {err}");
+            } else {
+                editor_win.invoke_focus_window();
+            }
+        }
+    }
+
+    fn sync_board_editor_if_visible(&self) {
+        if !self.board_editor_visible {
+            return;
+        }
+        if let Some(editor_win) = self
+            .board_editor_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            self.sync_board_editor(&editor_win);
+        }
+    }
+
+    fn sync_board_editor(&self, editor_win: &BoardEditorWindow) {
+        self.sync_board_editor_theme(editor_win);
+        self.sync_board_editor_board(editor_win);
+        self.sync_board_editor_tools(editor_win);
+        self.sync_board_editor_drag(editor_win);
+    }
+
+    fn sync_board_editor_theme(&self, editor_win: &BoardEditorWindow) {
+        editor_win.set_light_square_color(slint_color(self.active_theme.light));
+        editor_win.set_dark_square_color(slint_color(self.active_theme.dark));
+        editor_win.set_board_textured(self.active_theme_texture.is_some());
+        editor_win.set_board_texture(self.active_theme_texture.clone().unwrap_or_default());
+    }
+
+    fn sync_board_editor_board(&self, editor_win: &BoardEditorWindow) {
+        let coords = self.state.board_coordinates();
+        let projected = self.board_editor_state.project_squares(coords);
+        let squares: Vec<EditorBoardSquare> = projected
+            .into_iter()
+            .map(|sq| {
+                let piece_img = sq
+                    .piece
+                    .and_then(|p| self.pieces.get(piece_asset_code(p)).cloned())
+                    .unwrap_or_default();
+                EditorBoardSquare {
+                    col: i32::from(sq.col),
+                    row: i32::from(sq.row),
+                    is_light: sq.is_light,
+                    is_drag_target: sq.is_drag_target,
+                    has_piece: sq.piece.is_some(),
+                    hide_piece: sq.hide_piece,
+                    piece: piece_img,
+                    rank_label: sq
+                        .rank_label
+                        .map(|c| SharedString::from(c.to_string()))
+                        .unwrap_or_default(),
+                    file_label: sq
+                        .file_label
+                        .map(|c| SharedString::from(c.to_string()))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        update_model_in_place(&self.board_editor_squares_model, squares);
+
+        let show_outside = coords == BoardCoordinates::Outside;
+        if editor_win.get_show_outside_coords() != show_outside {
+            editor_win.set_show_outside_coords(show_outside);
+        }
+        if show_outside {
+            let (ranks, files) = outside_coordinate_labels(self.board_editor_state.flipped());
+            let rank_items: Vec<SharedString> = ranks
+                .into_iter()
+                .map(|c| SharedString::from(c.to_string()))
+                .collect();
+            let file_items: Vec<SharedString> = files
+                .into_iter()
+                .map(|c| SharedString::from(c.to_string()))
+                .collect();
+            editor_win.set_outside_rank_labels(ModelRc::new(VecModel::from(rank_items)));
+            editor_win.set_outside_file_labels(ModelRc::new(VecModel::from(file_items)));
+        }
+    }
+
+    fn sync_board_editor_tools(&self, editor_win: &BoardEditorWindow) {
+        let (top_color, bottom_color) = if self.board_editor_state.flipped() {
+            (Color::White, Color::Black)
+        } else {
+            (Color::Black, Color::White)
+        };
+        let to_palette = |color: Color| -> Vec<EditorPaletteItem> {
+            self.board_editor_state
+                .project_palette(color)
+                .into_iter()
+                .map(|item| EditorPaletteItem {
+                    code: SharedString::from(item.code),
+                    piece: self.pieces.get(item.code).cloned().unwrap_or_default(),
+                    is_selected: item.is_selected,
+                })
+                .collect()
+        };
+        update_model_in_place(&self.board_editor_top_palette_model, to_palette(top_color));
+        update_model_in_place(
+            &self.board_editor_bottom_palette_model,
+            to_palette(bottom_color),
+        );
+
+        let tool_kind = match self.board_editor_state.tool() {
+            EditorTool::Pointer => 0,
+            EditorTool::Trash => 1,
+            EditorTool::Piece(_) => 2,
+        };
+        editor_win.set_active_tool_kind(tool_kind);
+        editor_win.set_active_tool_label(SharedString::from(
+            self.board_editor_state.active_tool_label(),
+        ));
+    }
+
+    fn sync_board_editor_drag(&self, editor_win: &BoardEditorWindow) {
+        let ghost = self.board_editor_state.drag_ghost();
+        editor_win.set_drag_active(ghost.active);
+        editor_win.set_drag_x(ghost.x);
+        editor_win.set_drag_y(ghost.y);
+        if let Some(piece) = ghost.piece {
+            if let Some(img) = self.pieces.get(piece_asset_code(piece)) {
+                editor_win.set_drag_piece(img.clone());
+            }
+        } else {
+            editor_win.set_drag_piece(Image::default());
+        }
     }
 
     fn populate_engine_log_window(
@@ -4198,6 +4381,7 @@ impl UiController {
                 Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::SyncEngineIoLog => self.sync_engine_io_logging(window),
                 Effect::OpenEngineIoLog => self.open_engine_log_window(window),
+                Effect::OpenBoardEditor => self.open_board_editor(),
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::StepMultiPv(delta) => step_multipv = Some(*delta),
                 Effect::OpenPreferences => self.open_preferences(),
@@ -7200,15 +7384,224 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
     }
 }
 
+fn wire_board_editor_callbacks(
+    editor_window: &BoardEditorWindow,
+    controller: Rc<RefCell<UiController>>,
+) {
+    controller
+        .borrow_mut()
+        .set_board_editor_window(editor_window);
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_palette_pointer_down(move |code, nx, ny| {
+            let Some(piece) = piece_from_asset_code(code.as_str()) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.palette_pointer_down(piece, nx, ny);
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_tools(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_board_left_down(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            let changed = ctrl.board_editor_state.board_left_down(nx, ny);
+            if changed && let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_board_right_down(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            let update = ctrl.board_editor_state.board_right_down(nx, ny);
+            if let Some(win) = editor_weak.upgrade() {
+                if update.board_changed {
+                    ctrl.sync_board_editor_board(&win);
+                }
+                if update.ghost_changed {
+                    ctrl.sync_board_editor_drag(&win);
+                }
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_pointer_move(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            let update = ctrl.board_editor_state.pointer_move(nx, ny);
+            if let Some(win) = editor_weak.upgrade() {
+                if update.board_changed {
+                    ctrl.sync_board_editor_board(&win);
+                }
+                if update.ghost_changed {
+                    ctrl.sync_board_editor_drag(&win);
+                }
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_pointer_up(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            let update = ctrl.board_editor_state.pointer_up(nx, ny);
+            if let Some(win) = editor_weak.upgrade() {
+                if update.board_changed {
+                    ctrl.sync_board_editor_board(&win);
+                }
+                if update.ghost_changed {
+                    ctrl.sync_board_editor_drag(&win);
+                }
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_pointer_cancel(move || {
+            let mut ctrl = controller.borrow_mut();
+            let update = ctrl.board_editor_state.pointer_cancel();
+            if let Some(win) = editor_weak.upgrade() {
+                if update.board_changed {
+                    ctrl.sync_board_editor_board(&win);
+                }
+                if update.ghost_changed {
+                    ctrl.sync_board_editor_drag(&win);
+                }
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_select_pointer_tool(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.select_tool(EditorTool::Pointer);
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_tools(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_select_trash_tool(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.select_tool(EditorTool::Trash);
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_tools(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_start_position_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.reset_startpos();
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_clear_board_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.clear_board();
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_current_board_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            let current = ctrl.state.current_position().clone();
+            ctrl.board_editor_state.load_position(&current);
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_flip_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.flip();
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+                ctrl.sync_board_editor_tools(&win);
+                ctrl.sync_board_editor_drag(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_close_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_visible = false;
+            let _ = ctrl.board_editor_state.pointer_cancel();
+            if let Some(win) = editor_weak.upgrade() {
+                let _ = win.hide();
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(&controller);
+        editor_window.window().on_close_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_visible = false;
+            let _ = ctrl.board_editor_state.pointer_cancel();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+}
+
 fn wire_secondary_window_shutdown(
     main_window: &MainWindow,
     pref_window: &PreferencesWindow,
     engine_log_window: &EngineLogWindow,
+    board_editor_window: &BoardEditorWindow,
     controller: Rc<RefCell<UiController>>,
 ) {
     let main_weak = main_window.as_weak();
     let pref_weak = pref_window.as_weak();
     let log_weak = engine_log_window.as_weak();
+    let editor_weak = board_editor_window.as_weak();
     main_window.window().on_close_requested(move || {
         if let Some(main_win) = main_weak.upgrade() {
             controller.borrow_mut().save_window_geometry_now(&main_win);
@@ -7218,6 +7611,9 @@ fn wire_secondary_window_shutdown(
         }
         if let Some(log_win) = log_weak.upgrade() {
             let _ = log_win.hide();
+        }
+        if let Some(editor_win) = editor_weak.upgrade() {
+            let _ = editor_win.hide();
         }
         slint::CloseRequestResponse::HideWindow
     });
@@ -7250,6 +7646,8 @@ fn main() -> Result<()> {
         PreferencesWindow::new().context("failed to create Slint Preferences window")?;
     let engine_log_window =
         EngineLogWindow::new().context("failed to create Slint Engine I/O Log window")?;
+    let board_editor_window =
+        BoardEditorWindow::new().context("failed to create Slint Board Editor window")?;
     controller.borrow_mut().sync_all(&window);
     let (theme_texture, theme_warn) = apply_board_theme(&window, &theme, None);
     asset_warnings.extend(theme_warn);
@@ -7262,10 +7660,12 @@ fn main() -> Result<()> {
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
     wire_engine_log_callbacks(&window, &engine_log_window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&board_editor_window, Rc::clone(&controller));
     wire_secondary_window_shutdown(
         &window,
         &pref_window,
         &engine_log_window,
+        &board_editor_window,
         Rc::clone(&controller),
     );
     if saved_window_geometry.maximized {
@@ -12184,6 +12584,282 @@ mod tests {
         assert!(window.get_scroll_wheel_navigation());
         window.invoke_board_wheel_scrolled(-60.0);
         assert_eq!(window.get_move_status_title().as_str(), "2. Nf3");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn board_editor_window_opens_from_menu_and_shortcut_and_edits_independently() {
+        use luft::square_to_grid;
+        use luft_core::{Piece, Role};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct BoardEditorTestPlatform;
+        impl slint::platform::Platform for BoardEditorTestPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(BoardEditorTestPlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-board-editor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+        let mut store = ConfigStore::load_from_path(cfg_path);
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/usr/bin/stockfish"),
+                ..EngineProfile::default()
+            })
+            .expect("add stockfish profile");
+        let link = RecordingLink::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            Box::new(move |profile: &EngineProfile| {
+                let (_tx, rx) = std::sync::mpsc::channel();
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                PieceAtlas::new(),
+                store,
+                Box::new(RecordingClipboard {
+                    writes: Rc::new(RefCell::new(Vec::new())),
+                    next_read: Rc::new(RefCell::new(None)),
+                    read_count: Rc::new(RefCell::new(0)),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow");
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_board_editor_callbacks(&editor_win, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Play 1. e4 and turn on analysis in the main window.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SetAnalysis(true));
+        let main_fen_after_e4 = controller.borrow().state.current_position().to_fen();
+        assert!(controller.borrow().state.analysis_enabled());
+
+        // Open via File -> Setup Position... menu item; pre-populates from 1. e4 without
+        // disturbing the main window or stopping analysis.
+        window.invoke_menu_action(SharedString::from(MenuCommand::SetupPosition.as_id()));
+        assert!(controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            main_fen_after_e4
+        );
+        assert_eq!(editor_win.get_squares().row_count(), 64);
+        assert_eq!(editor_win.get_top_palette().row_count(), 6);
+        assert_eq!(editor_win.get_bottom_palette().row_count(), 6);
+        assert_eq!(
+            editor_win
+                .get_top_palette()
+                .row_data(0)
+                .expect("top palette 0")
+                .code
+                .as_str(),
+            "bK"
+        );
+        assert_eq!(
+            editor_win
+                .get_bottom_palette()
+                .row_data(0)
+                .expect("bottom palette 0")
+                .code
+                .as_str(),
+            "wK"
+        );
+
+        let sq_center = |sq: Square, flipped: bool| {
+            let (col, row) = square_to_grid(sq, flipped);
+            ((f32::from(col) + 0.5) / 8.0, (f32::from(row) + 0.5) / 8.0)
+        };
+
+        // Drag White Queen from palette onto d4 -> drag ghost activates, then drops wQ on d4.
+        let (d4x, d4y) = sq_center(Square::D4, false);
+        editor_win.invoke_palette_pointer_down(SharedString::from("wQ"), 0.2, 1.08);
+        assert_eq!(editor_win.get_active_tool_kind(), 2);
+        editor_win.invoke_pointer_move(d4x, d4y);
+        assert!(editor_win.get_drag_active());
+        editor_win.invoke_pointer_up(d4x, d4y);
+        assert!(!editor_win.get_drag_active());
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::D4),
+            Some(Piece {
+                color: Color::White,
+                role: Role::Queen
+            })
+        );
+
+        // Click-to-stamp White Queen onto c4, then click c4 again to toggle it off.
+        let (c4x, c4y) = sq_center(Square::C4, false);
+        editor_win.invoke_board_left_down(c4x, c4y);
+        editor_win.invoke_pointer_up(c4x, c4y);
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::C4),
+            Some(Piece {
+                color: Color::White,
+                role: Role::Queen
+            })
+        );
+        editor_win.invoke_board_left_down(c4x, c4y);
+        editor_win.invoke_pointer_up(c4x, c4y);
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::C4),
+            None
+        );
+
+        // Switch to Pointer tool, drag d4 -> d5, then drag d5 off-board to delete.
+        editor_win.invoke_select_pointer_tool();
+        assert_eq!(editor_win.get_active_tool_kind(), 0);
+        let (d5x, d5y) = sq_center(Square::D5, false);
+        editor_win.invoke_board_left_down(d4x, d4y);
+        editor_win.invoke_pointer_move(d5x, d5y);
+        editor_win.invoke_pointer_up(d5x, d5y);
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::D4),
+            None
+        );
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::D5),
+            Some(Piece {
+                color: Color::White,
+                role: Role::Queen
+            })
+        );
+        editor_win.invoke_board_left_down(d5x, d5y);
+        editor_win.invoke_pointer_move(1.2, d5y);
+        editor_win.invoke_pointer_up(1.2, d5y);
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::D5),
+            None
+        );
+
+        // Right-click deletes the White pawn on e4.
+        let (e4x, e4y) = sq_center(Square::E4, false);
+        editor_win.invoke_board_right_down(e4x, e4y);
+        assert_eq!(
+            controller
+                .borrow()
+                .board_editor_state
+                .draft()
+                .piece_at(Square::E4),
+            None
+        );
+
+        // Flip swaps palettes and flips editor only (main window remains unflipped).
+        editor_win.invoke_flip_requested();
+        assert!(controller.borrow().board_editor_state.flipped());
+        assert!(!controller.borrow().state.board_flipped());
+        assert_eq!(
+            editor_win
+                .get_top_palette()
+                .row_data(0)
+                .expect("flipped top palette 0")
+                .code
+                .as_str(),
+            "wK"
+        );
+        assert_eq!(
+            editor_win
+                .get_bottom_palette()
+                .row_data(0)
+                .expect("flipped bottom palette 0")
+                .code
+                .as_str(),
+            "bK"
+        );
+
+        // Clear (preserves side to move: Black after 1. e4), Start Position, and Current Board presets.
+        editor_win.invoke_clear_board_requested();
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            "8/8/8/8/8/8/8/8 b - - 0 1"
+        );
+        editor_win.invoke_start_position_requested();
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            luft_core::PositionState::initial().to_fen()
+        );
+        editor_win.invoke_current_board_requested();
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            main_fen_after_e4
+        );
+
+        // Close editor and reopen via Ctrl+E shortcut; main window position & analysis untouched.
+        editor_win.invoke_close_requested();
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            main_fen_after_e4
+        );
+        assert!(controller.borrow().state.analysis_enabled());
+
+        let is_macos = cfg!(target_os = "macos");
+        let handled = window.invoke_key_pressed_event(
+            SharedString::from("e"),
+            !is_macos,
+            is_macos,
+            false,
+            false,
+            false,
+        );
+        assert!(handled);
+        assert!(controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            main_fen_after_e4
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

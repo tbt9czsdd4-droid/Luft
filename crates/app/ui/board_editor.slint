@@ -1,0 +1,667 @@
+export struct EditorBoardSquare {
+    col: int,
+    row: int,
+    is-light: bool,
+    is-drag-target: bool,
+    has-piece: bool,
+    hide-piece: bool,
+    piece: image,
+    rank-label: string,
+    file-label: string,
+}
+
+export struct EditorPaletteItem {
+    code: string,
+    piece: image,
+    is-selected: bool,
+}
+
+component EditorButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 5px;
+    background: !enabled ? #20242b
+        : active ? (danger ? #b91c1c : #2563eb)
+        : (btn-touch.pressed ? #3b4452 : (btn-touch.has-hover ? #333b47 : #2b313c));
+    border-width: 1px;
+    border-color: !enabled ? #2d333d
+        : active ? (danger ? #ef4444 : #3b82f6)
+        : #39414e;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? #64748b : (root.active ? #ffffff : #e2e8f0);
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    btn-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component BoardEditorWindow inherits Window {
+    title: "Luft — Board Editor";
+    icon: @image-url("../../../assets/icons/luft.svg");
+    preferred-width: 820px;
+    preferred-height: 620px;
+    min-width: 660px;
+    min-height: 480px;
+    background: #161920;
+
+    // Active board theme & coordinates mirrored from the main window.
+    in property <[EditorBoardSquare]> squares;
+    in property <color> light-square-color: #f0d9b5;
+    in property <color> dark-square-color: #b58863;
+    in property <bool> board-textured: false;
+    in property <image> board-texture;
+    in property <bool> show-outside-coords: false;
+    in property <[string]> outside-rank-labels: ["8", "7", "6", "5", "4", "3", "2", "1"];
+    in property <[string]> outside-file-labels: ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+    // Top and bottom piece palettes (swapped automatically when the editor board is flipped).
+    in property <[EditorPaletteItem]> top-palette;
+    in property <[EditorPaletteItem]> bottom-palette;
+
+    // Active tool state: 0 = Pointer, 1 = Trash, 2 = Piece stamp.
+    in property <int> active-tool-kind: 0;
+    in property <string> active-tool-label: "Move pieces (drag off board to delete)";
+
+    // Drag ghost overlay (board-normalized coordinates relative to editor-board).
+    in property <bool> drag-active: false;
+    in property <float> drag-x: 0.0;
+    in property <float> drag-y: 0.0;
+    in property <image> drag-piece;
+
+    // Pointer & tool callbacks.
+    callback palette-pointer-down(string, float, float);
+    callback board-left-down(float, float);
+    callback board-right-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback pointer-cancel();
+    callback select-pointer-tool();
+    callback select-trash-tool();
+
+    // Board preset & window actions.
+    callback start-position-requested();
+    callback clear-board-requested();
+    callback current-board-requested();
+    callback flip-requested();
+    callback close-requested();
+
+    public function focus-window() {
+        editor-keys.focus();
+    }
+
+    private property <length> sidebar-width: 256px;
+    private property <length> palette-height: 52px;
+    private property <length> outer-coord-rim: root.show-outside-coords ? 18px : 0px;
+    private property <length> avail-board-w: Math.max(
+        200px,
+        root.width - sidebar-width - 48px - outer-coord-rim
+    );
+    private property <length> avail-board-h: Math.max(
+        200px,
+        root.height - (palette-height * 2) - 52px - outer-coord-rim
+    );
+    private property <length> board-size: Math.min(avail-board-w, avail-board-h);
+    private property <length> square-size: board-size / 8;
+    private property <length> coord-font-size: Math.max(8px, square-size * 0.175);
+
+    editor-keys := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.drag-active) {
+                    root.pointer-cancel();
+                } else {
+                    root.close-requested();
+                }
+                return accept;
+            }
+            if ((event.text == "f" || event.text == "F")
+                && !event.modifiers.control
+                && !event.modifiers.meta
+                && !event.modifiers.alt) {
+                root.flip-requested();
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: 16px;
+            spacing: 16px;
+
+            // Left column: top palette, 8x8 active-theme board, bottom palette.
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+
+                VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    alignment: center;
+                    spacing: 10px;
+
+                    // Top piece palette (Black when White is at bottom; White when flipped).
+                    HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: board-size;
+                            height: palette-height;
+                            border-radius: 6px;
+                            background: #1c2027;
+                            border-width: 1px;
+                            border-color: #2a303a;
+
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                alignment: center;
+
+                                for item in root.top-palette : Rectangle {
+                                    width: Math.min(44px, (board-size - 32px) / 6);
+                                    height: palette-height - 8px;
+                                    border-radius: 5px;
+                                    background: item.is-selected ? #1e3a8a
+                                        : (top-tile-touch.has-hover ? #2e3542 : #242a34);
+                                    border-width: item.is-selected ? 2px : 1px;
+                                    border-color: item.is-selected ? #3b82f6 : #343c49;
+
+                                    Image {
+                                        source: item.piece;
+                                        x: 3px;
+                                        y: 3px;
+                                        width: parent.width - 6px;
+                                        height: parent.height - 6px;
+                                        image-fit: contain;
+                                    }
+
+                                    top-tile-touch := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+
+                                        pointer-event(event) => {
+                                            if (board-size > 0px) {
+                                                if (event.kind == PointerEventKind.down
+                                                    && event.button == PointerEventButton.left) {
+                                                    editor-keys.focus();
+                                                    root.palette-pointer-down(
+                                                        item.code,
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.move) {
+                                                    root.pointer-move(
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.up
+                                                    && event.button == PointerEventButton.left) {
+                                                    root.pointer-up(
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.cancel) {
+                                                    root.pointer-cancel();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Middle row: optional outside rank rim + 8x8 editor board.
+                    HorizontalLayout {
+                        alignment: center;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            HorizontalLayout {
+                                spacing: 0px;
+
+                                if root.show-outside-coords : Rectangle {
+                                    width: outer-coord-rim;
+                                    height: board-size;
+                                    background: transparent;
+
+                                    for label[idx] in root.outside-rank-labels : Text {
+                                        x: 0px;
+                                        y: idx * square-size;
+                                        width: parent.width - 3px;
+                                        height: square-size;
+                                        text: label;
+                                        color: #9aa4b2;
+                                        font-size: Math.max(9px, square-size * 0.18);
+                                        font-weight: 700;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                editor-board := Rectangle {
+                                    width: board-size;
+                                    height: board-size;
+                                    border-width: 1px;
+                                    border-color: #2f3540;
+                                    clip: true;
+
+                                    if root.board-textured : Image {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: root.board-texture;
+                                        image-fit: fill;
+                                    }
+
+                                    for sq in root.squares : Rectangle {
+                                        x: sq.col * square-size;
+                                        y: sq.row * square-size;
+                                        width: square-size;
+                                        height: square-size;
+                                        background: root.board-textured
+                                            ? transparent
+                                            : (sq.is-light ? root.light-square-color : root.dark-square-color);
+
+                                        if sq.is-drag-target : Rectangle {
+                                            width: 100%;
+                                            height: 100%;
+                                            border-width: Math.max(2px, square-size * 0.045);
+                                            border-color: #ffffffaa;
+                                            background: #3b82f633;
+                                        }
+
+                                        if sq.rank-label != "" : Text {
+                                            x: Math.max(2px, square-size * 0.05);
+                                            y: Math.max(1px, square-size * 0.03);
+                                            text: sq.rank-label;
+                                            font-size: coord-font-size;
+                                            font-weight: 700;
+                                            color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                                        }
+
+                                        if sq.file-label != "" : Text {
+                                            x: parent.width - self.width - Math.max(3px, square-size * 0.06);
+                                            y: parent.height - self.height - Math.max(1px, square-size * 0.03);
+                                            text: sq.file-label;
+                                            font-size: coord-font-size;
+                                            font-weight: 700;
+                                            color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                                        }
+
+                                        if sq.has-piece && !sq.hide-piece : Image {
+                                            source: sq.piece;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            image-fit: contain;
+                                        }
+                                    }
+
+                                    board-input := TouchArea {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        mouse-cursor: root.active-tool-kind == 0 ? default : pointer;
+
+                                        pointer-event(event) => {
+                                            if (board-size > 0px) {
+                                                if (event.kind == PointerEventKind.down) {
+                                                    editor-keys.focus();
+                                                    if (event.button == PointerEventButton.right) {
+                                                        root.board-right-down(
+                                                            self.mouse-x / board-size,
+                                                            self.mouse-y / board-size
+                                                        );
+                                                    } else if (event.button == PointerEventButton.left) {
+                                                        root.board-left-down(
+                                                            self.mouse-x / board-size,
+                                                            self.mouse-y / board-size
+                                                        );
+                                                    }
+                                                } else if (event.kind == PointerEventKind.move) {
+                                                    root.pointer-move(
+                                                        self.mouse-x / board-size,
+                                                        self.mouse-y / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.up
+                                                    && event.button == PointerEventButton.left) {
+                                                    root.pointer-up(
+                                                        self.mouse-x / board-size,
+                                                        self.mouse-y / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.cancel) {
+                                                    root.pointer-cancel();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.show-outside-coords : HorizontalLayout {
+                                spacing: 0px;
+
+                                Rectangle {
+                                    width: outer-coord-rim;
+                                    height: outer-coord-rim;
+                                    background: transparent;
+                                }
+
+                                Rectangle {
+                                    width: board-size;
+                                    height: outer-coord-rim;
+                                    background: transparent;
+
+                                    for label[idx] in root.outside-file-labels : Text {
+                                        x: idx * square-size;
+                                        y: 2px;
+                                        width: square-size;
+                                        height: parent.height - 2px;
+                                        text: label;
+                                        color: #9aa4b2;
+                                        font-size: Math.max(9px, square-size * 0.18);
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: top;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom piece palette (White when White is at bottom; Black when flipped).
+                    HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: board-size;
+                            height: palette-height;
+                            border-radius: 6px;
+                            background: #1c2027;
+                            border-width: 1px;
+                            border-color: #2a303a;
+
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                alignment: center;
+
+                                for item in root.bottom-palette : Rectangle {
+                                    width: Math.min(44px, (board-size - 32px) / 6);
+                                    height: palette-height - 8px;
+                                    border-radius: 5px;
+                                    background: item.is-selected ? #1e3a8a
+                                        : (bot-tile-touch.has-hover ? #2e3542 : #242a34);
+                                    border-width: item.is-selected ? 2px : 1px;
+                                    border-color: item.is-selected ? #3b82f6 : #343c49;
+
+                                    Image {
+                                        source: item.piece;
+                                        x: 3px;
+                                        y: 3px;
+                                        width: parent.width - 6px;
+                                        height: parent.height - 6px;
+                                        image-fit: contain;
+                                    }
+
+                                    bot-tile-touch := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+
+                                        pointer-event(event) => {
+                                            if (board-size > 0px) {
+                                                if (event.kind == PointerEventKind.down
+                                                    && event.button == PointerEventButton.left) {
+                                                    editor-keys.focus();
+                                                    root.palette-pointer-down(
+                                                        item.code,
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.move) {
+                                                    root.pointer-move(
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.up
+                                                    && event.button == PointerEventButton.left) {
+                                                    root.pointer-up(
+                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                    );
+                                                } else if (event.kind == PointerEventKind.cancel) {
+                                                    root.pointer-cancel();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right sidebar: tools, board presets, interaction tips, and window actions.
+            Rectangle {
+                width: sidebar-width;
+                border-radius: 8px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: #2a303a;
+
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding: 14px;
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        spacing: 3px;
+
+                        Text {
+                            text: "Board Editor";
+                            color: #f8fafc;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: "Edit independently without interrupting the main board.";
+                            color: #94a3b8;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #2a303a;
+                    }
+
+                    // Tool selector (Pointer vs Trash; clicking a palette piece selects stamp mode).
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "TOOL";
+                            color: #94a3b8;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.8px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            EditorButton {
+                                horizontal-stretch: 1;
+                                label: "Pointer";
+                                active: root.active-tool-kind == 0;
+                                clicked => {
+                                    editor-keys.focus();
+                                    root.select-pointer-tool();
+                                }
+                            }
+
+                            EditorButton {
+                                horizontal-stretch: 1;
+                                label: "Trash";
+                                active: root.active-tool-kind == 1;
+                                danger: true;
+                                clicked => {
+                                    editor-keys.focus();
+                                    root.select-trash-tool();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 5px;
+                            background: #161920;
+                            border-width: 1px;
+                            border-color: #2a303a;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+
+                                Text {
+                                    text: root.active-tool-label;
+                                    color: #cbd5e1;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // Board preset buttons.
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "BOARD";
+                            color: #94a3b8;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.8px;
+                        }
+
+                        EditorButton {
+                            label: "Start Position";
+                            clicked => {
+                                editor-keys.focus();
+                                root.start-position-requested();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            EditorButton {
+                                horizontal-stretch: 1;
+                                label: "Clear";
+                                clicked => {
+                                    editor-keys.focus();
+                                    root.clear-board-requested();
+                                }
+                            }
+
+                            EditorButton {
+                                horizontal-stretch: 1;
+                                label: "Current Board";
+                                clicked => {
+                                    editor-keys.focus();
+                                    root.current-board-requested();
+                                }
+                            }
+                        }
+
+                        EditorButton {
+                            label: "Flip Board (F)";
+                            clicked => {
+                                editor-keys.focus();
+                                root.flip-requested();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #2a303a;
+                    }
+
+                    Text {
+                        text: "Drag pieces from either palette onto the board, click a square to stamp, drag pieces off the board or right-click to delete.";
+                        color: #7c8798;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: transparent;
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+
+                        EditorButton {
+                            width: 84px;
+                            label: "Close";
+                            clicked => {
+                                root.close-requested();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top-level drag ghost (unclipped across palettes and board edges).
+        if root.drag-active : Image {
+            source: root.drag-piece;
+            width: square-size * 1.06;
+            height: square-size * 1.06;
+            x: editor-board.absolute-position.x + root.drag-x * board-size - self.width / 2;
+            y: editor-board.absolute-position.y + root.drag-y * board-size - self.height / 2;
+            image-fit: contain;
+        }
+    }
+}

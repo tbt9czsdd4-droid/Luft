@@ -1,6 +1,11 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { ArrowHeadLabel, BoardArrow } from "preferences.slint";
 export {
+    BoardEditorWindow,
+    EditorBoardSquare,
+    EditorPaletteItem,
+} from "board_editor.slint";
+export {
     EngineLogRow,
     EngineLogWindow,
 } from "engine_log.slint";
@@ -164,6 +169,7 @@ export struct MenuShortcut {
 
 export struct MenuShortcuts {
     new-game: MenuShortcut,
+    setup-position: MenuShortcut,
     open-pgn: MenuShortcut,
     import-link: MenuShortcut,
     save-pgn: MenuShortcut,
@@ -725,6 +731,16 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("new-game");
+                }
+            }
+
+            MenuItem {
+                title: "Setup Position...";
+                enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.setup-position.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.setup-position.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("setup-position");
                 }
             }
 

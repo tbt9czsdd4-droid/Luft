@@ -18,6 +18,8 @@ pub enum Action {
     // --- Game lifecycle, file I/O, multi-game store & clipboard ---
     /// Start a new empty game from the standard starting position (`Ctrl+N`).
     NewGame,
+    /// Open or focus the standalone Board Editor window (`Ctrl+E`).
+    OpenBoardEditor,
     /// Prompt to open a single- or multi-game PGN file from disk (`Ctrl+O`).
     OpenPgn,
     /// Save the in-memory PGN store to the current file, or prompt for a path if unsaved (`Ctrl+S`).
