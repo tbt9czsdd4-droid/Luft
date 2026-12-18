@@ -65,7 +65,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 49] = [
         Self::NewGame,
         Self::OpenPgn,
         Self::ImportLink,
@@ -80,10 +80,8 @@ impl MenuCommand {
         Self::ClearDrawings,
         Self::ShowEngineArrows,
         Self::ShowNextMoveArrow,
-        Self::ArrowStyle(ArrowStyle::Sleek),
-        Self::ArrowStyle(ArrowStyle::Nibbler),
-        Self::ArrowStyle(ArrowStyle::Bold),
         Self::ArrowStyle(ArrowStyle::Minimal),
+        Self::ArrowStyle(ArrowStyle::Nibbler),
         Self::ArrowStyle(ArrowStyle::Classic),
         Self::ArrowLabel(ArrowLabel::Score),
         Self::ArrowLabel(ArrowLabel::Winrate),
@@ -137,10 +135,8 @@ impl MenuCommand {
             Self::ShowEngineArrows => "show-engine-arrows",
             Self::ShowNextMoveArrow => "show-next-move-arrow",
             Self::ArrowStyle(style) => match style {
-                ArrowStyle::Sleek => "arrow-style-sleek",
-                ArrowStyle::Nibbler => "arrow-style-nibbler",
-                ArrowStyle::Bold => "arrow-style-bold",
                 ArrowStyle::Minimal => "arrow-style-minimal",
+                ArrowStyle::Nibbler => "arrow-style-nibbler",
                 ArrowStyle::Classic => "arrow-style-classic",
             },
             Self::ArrowLabel(label) => match label {
@@ -201,10 +197,8 @@ impl MenuCommand {
             "clear-drawings" => Some(Self::ClearDrawings),
             "show-engine-arrows" => Some(Self::ShowEngineArrows),
             "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
-            "arrow-style-sleek" => Some(Self::ArrowStyle(ArrowStyle::Sleek)),
-            "arrow-style-nibbler" => Some(Self::ArrowStyle(ArrowStyle::Nibbler)),
-            "arrow-style-bold" => Some(Self::ArrowStyle(ArrowStyle::Bold)),
             "arrow-style-minimal" => Some(Self::ArrowStyle(ArrowStyle::Minimal)),
+            "arrow-style-nibbler" => Some(Self::ArrowStyle(ArrowStyle::Nibbler)),
             "arrow-style-classic" => Some(Self::ArrowStyle(ArrowStyle::Classic)),
             "arrow-label-score" => Some(Self::ArrowLabel(ArrowLabel::Score)),
             "arrow-label-winrate" => Some(Self::ArrowLabel(ArrowLabel::Winrate)),

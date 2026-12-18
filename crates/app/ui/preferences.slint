@@ -1043,10 +1043,10 @@ export component PreferencesWindow inherits Window {
 
     // Analysis tab state.
     in property <bool> show-arrows: true;
-    // 0 = Modern Sleek, 1 = Nibbler Pins, 2 = Classic Bold, 3 = Minimal, 4 = Classic.
+    // 0 = Minimal, 1 = Nibbler Pins, 2 = Classic.
     in property <int> arrow-style-index: 0;
     in property <string> arrow-style-description: "";
-    // 0 = Curved, 1 = L-Elbow, 2 = Straight.
+    // 0 = L-Elbow, 1 = Straight.
     in property <int> knight-arrows-index: 0;
     in property <[PreviewSquare]> arrow-preview-squares;
     in property <[BoardArrow]> arrow-preview-paths;
@@ -2640,7 +2640,7 @@ export component PreferencesWindow inherits Window {
                                                 for label in root.arrow-preview-labels : Rectangle {
                                                     height: Math.max(10px, mini-sq * 0.21 * label.scale);
                                                     width: label.bare
-                                                        ? Math.max(mini-sq * 0.44, preview-label-text.preferred-width + 4px)
+                                                        ? Math.max(mini-sq * 0.34, preview-label-text.preferred-width + 2px)
                                                         : (preview-label-text.preferred-width + self.height * 0.65);
                                                     x: (label.x - 0.5) * 2 * mini-board - self.width / 2;
                                                     y: (label.y - 0.5) * 2 * mini-board - self.height / 2;
@@ -2653,7 +2653,7 @@ export component PreferencesWindow inherits Window {
                                                         width: parent.width;
                                                         height: parent.height;
                                                         text: label.text;
-                                                        font-size: Math.max(7px, mini-sq * (label.bare ? 0.145 : 0.13) * label.scale);
+                                                        font-size: Math.max(7px, mini-sq * (label.bare ? 0.132 : 0.13) * label.scale);
                                                         font-weight: 700;
                                                         color: label.text-color;
                                                         horizontal-alignment: center;
@@ -2679,7 +2679,7 @@ export component PreferencesWindow inherits Window {
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "Sleek";
+                                                    label: "Minimal";
                                                     active: root.arrow-style-index == 0;
                                                     clicked => { root.arrow-style-selected(0); }
                                                 }
@@ -2693,27 +2693,9 @@ export component PreferencesWindow inherits Window {
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "Bold";
+                                                    label: "Classic";
                                                     active: root.arrow-style-index == 2;
                                                     clicked => { root.arrow-style-selected(2); }
-                                                }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 6px;
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Minimal";
-                                                    active: root.arrow-style-index == 3;
-                                                    clicked => { root.arrow-style-selected(3); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Classic";
-                                                    active: root.arrow-style-index == 4;
-                                                    clicked => { root.arrow-style-selected(4); }
                                                 }
                                             }
 
@@ -2741,23 +2723,16 @@ export component PreferencesWindow inherits Window {
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "Curved";
+                                                    label: "L-Elbow";
                                                     active: root.knight-arrows-index == 0;
                                                     clicked => { root.knight-arrows-selected(0); }
                                                 }
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "L-Elbow";
+                                                    label: "Straight";
                                                     active: root.knight-arrows-index == 1;
                                                     clicked => { root.knight-arrows-selected(1); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Straight";
-                                                    active: root.knight-arrows-index == 2;
-                                                    clicked => { root.knight-arrows-selected(2); }
                                                 }
                                             }
                                         }

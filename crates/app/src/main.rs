@@ -7765,10 +7765,10 @@ mod tests {
         assert_eq!(
             arrow_fills(),
             [
-                ArrowStyle::Sleek.fill_argb(ArrowClass::Best),
-                ArrowStyle::Sleek.fill_argb(ArrowClass::Good),
+                ArrowStyle::Minimal.fill_argb(ArrowClass::Best),
+                ArrowStyle::Minimal.fill_argb(ArrowClass::Good),
             ],
-            "default Modern Sleek best e4 and good d4"
+            "default Minimal best e4 and good d4"
         );
         assert_eq!(labels(), ["+0.3", "+0.2"]);
         {
@@ -7781,8 +7781,8 @@ mod tests {
             assert_eq!(
                 label_borders,
                 [
-                    0xff00_0000 | ArrowStyle::Sleek.class_rgb(ArrowClass::Best),
-                    0xff00_0000 | ArrowStyle::Sleek.class_rgb(ArrowClass::Good),
+                    0xee00_0000 | ArrowStyle::Minimal.class_rgb(ArrowClass::Best),
+                    0xee00_0000 | ArrowStyle::Minimal.class_rgb(ArrowClass::Good),
                 ]
             );
         }
@@ -7812,7 +7812,7 @@ mod tests {
             assert_eq!(active_styles, ["Classic"]);
         }
         window.invoke_menu_action(SharedString::from(
-            MenuCommand::ArrowStyle(ArrowStyle::Sleek).as_id(),
+            MenuCommand::ArrowStyle(ArrowStyle::Minimal).as_id(),
         ));
         // `A` hides arrows and labels; the View menu shows them again.
         sw_window.dispatch_event(WindowEvent::KeyPressed {
@@ -8752,14 +8752,17 @@ mod tests {
                 .iter()
                 .all(|label| label.bare)
         );
-        pref.invoke_knight_arrows_selected(1); // L-Elbow
+        pref.invoke_knight_arrows_selected(1); // Straight
         assert_eq!(pref.get_knight_arrows_index(), 1);
 
         // Verify persisted TOML kept the original comment and wrote the updated keys.
         let on_disk = std::fs::read_to_string(&config_path).expect("read config");
         assert!(on_disk.contains("# user comment"), "{on_disk}");
         assert!(on_disk.contains("arrow_style = \"nibbler\""), "{on_disk}");
-        assert!(on_disk.contains("knight_arrows = \"elbow\""), "{on_disk}");
+        assert!(
+            on_disk.contains("knight_arrows = \"straight\""),
+            "{on_disk}"
+        );
         assert!(
             on_disk.contains("score_pov = \"side_to_move\""),
             "{on_disk}"

@@ -1983,7 +1983,7 @@ some_setting = true
             .set_arrow_style(ArrowStyle::Nibbler)
             .expect("set arrow_style");
         store
-            .set_knight_arrows(KnightArrowStyle::Elbow)
+            .set_knight_arrows(KnightArrowStyle::Straight)
             .expect("set knight_arrows");
         store
             .set_arrow_label(ArrowLabel::Policy)
@@ -2031,9 +2031,24 @@ some_setting = true
         assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
         assert_eq!(
             reloaded.config.analysis.knight_arrows,
-            KnightArrowStyle::Elbow
+            KnightArrowStyle::Straight
         );
         assert_eq!(reloaded.config, *store.config());
+
+        // Legacy arrow style/knight values from earlier drafts deserialize cleanly via serde aliases.
+        let legacy_path = dir.join("legacy.toml");
+        fs::write(
+            &legacy_path,
+            "version = 1\n[analysis]\narrow_style = \"sleek\"\nknight_arrows = \"curved\"\n",
+        )
+        .expect("write legacy config");
+        let legacy = load_config_from_path(&legacy_path);
+        assert_eq!(legacy.warning, None);
+        assert_eq!(legacy.config.analysis.arrow_style, ArrowStyle::Minimal);
+        assert_eq!(
+            legacy.config.analysis.knight_arrows,
+            KnightArrowStyle::Elbow
+        );
 
         // Clearing default_node_limit removes the key; reset_arrow_thresholds restores defaults.
         store

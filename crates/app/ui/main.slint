@@ -1633,11 +1633,11 @@ export component MainWindow inherits Window {
                 stroke-line-join: round;
             }
 
-            // Head labels: solid pills, dark contrast badges, corner badges, or bare Nibbler pin text.
+            // Head labels: solid pills, dark corner badges, or bare Nibbler pin text.
             for label in root.engine-arrow-labels : Rectangle {
                 height: Math.max(10px, square-size * 0.17 * label.scale);
                 width: label.bare
-                    ? Math.max(square-size * 0.44, label-text.preferred-width + 4px)
+                    ? Math.max(square-size * 0.34, label-text.preferred-width + 2px)
                     : (label-text.preferred-width + self.height * 0.65);
                 x: label.x * board-size - self.width / 2;
                 y: label.y * board-size - self.height / 2;
@@ -1650,7 +1650,7 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: parent.height;
                     text: label.text;
-                    font-size: Math.max(7px, square-size * (label.bare ? 0.138 : 0.115) * label.scale);
+                    font-size: Math.max(7px, square-size * (label.bare ? 0.125 : 0.115) * label.scale);
                     font-weight: 700;
                     color: label.text-color;
                     horizontal-alignment: center;

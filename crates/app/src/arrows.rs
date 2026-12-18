@@ -11,10 +11,10 @@
 //!   fewer visits first.
 //! - Castling arrows run king -> king destination.
 //!
-//! Visual presentation is controlled by [`ArrowStyle`] (`Sleek`, `Nibbler`, `Bold`, `Minimal`,
-//! `Classic`) and [`KnightArrowStyle`] (`Curved`, `Elbow`, `Straight`). Every arrow is built as
-//! one closed SVG outline (no double-alpha overlaps) with optional subtle dark halo stroke and
-//! style-matched [`HeadLabel`] badges.
+//! Visual presentation is controlled by [`ArrowStyle`] (`Minimal`, `Nibbler`, `Classic`) and
+//! [`KnightArrowStyle`] (`Elbow`, `Straight`). Every arrow is built as one closed SVG outline
+//! (no double-alpha overlaps) with optional subtle dark halo stroke and style-matched
+//! [`HeadLabel`] badges.
 //!
 //! Luft's played-move arrow (optional) differs from Nibbler: when the move actually played next
 //! is not one of the kept engine arrows it is still drawn, in its own [`ArrowClass::NextMove`]
@@ -55,48 +55,34 @@ const HEAD_MIN_LENGTH: f32 = 24.0;
 const HEAD_MIN_HALF_BASE: f32 = 13.0;
 /// Classic gap between the head tip and the centre of the target square.
 const TIP_GAP: f32 = 2.0;
-/// Samples along a curved knight arrow centreline.
-const CURVED_KNIGHT_SEGMENTS: usize = 16;
-/// Quarter-circle corner fillet radius (in viewbox units) for L-elbow knight arrows.
-const ELBOW_CORNER_RADIUS: f32 = 28.0;
-/// Samples along the 90-degree rounded corner of an L-elbow knight arrow.
-const ELBOW_CORNER_SEGMENTS: usize = 10;
+/// Samples along the crisp quarter-circle outer bend of an L-elbow knight arrow.
+const ELBOW_OUTER_ARC_SEGMENTS: usize = 6;
 
 /// Visual preset for engine analysis arrows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArrowStyle {
-    /// Inset tails, tapered shafts, barbed chevron heads, subtle dark halo, and dark contrast badges.
-    #[default]
-    Sleek,
-    /// Clean shafts terminating in circular target pins with centred labels inside the head.
-    Nibbler,
-    /// Wider high-contrast Lichess-inspired arrows with inset tails and crisp outlines.
-    Bold,
     /// Ultra-slim low-clutter tapered arrows with strong secondary fade and compact corner badges.
+    #[default]
+    #[serde(alias = "sleek")]
     Minimal,
+    /// Clean shafts terminating in compact circular target pins with centred labels inside.
+    Nibbler,
     /// Luft's original slim translucent arrows with Nibbler colours and solid head-base pills.
+    #[serde(alias = "bold")]
     Classic,
 }
 
 impl ArrowStyle {
     /// Every arrow style in Preferences / View menu order.
-    pub const ALL: [Self; 5] = [
-        Self::Sleek,
-        Self::Nibbler,
-        Self::Bold,
-        Self::Minimal,
-        Self::Classic,
-    ];
+    pub const ALL: [Self; 3] = [Self::Minimal, Self::Nibbler, Self::Classic];
 
     /// Human-readable menu and Preferences title.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Sleek => "Modern Sleek",
-            Self::Nibbler => "Nibbler Pins",
-            Self::Bold => "Classic Bold",
             Self::Minimal => "Minimal",
+            Self::Nibbler => "Nibbler Pins",
             Self::Classic => "Classic",
         }
     }
@@ -105,10 +91,8 @@ impl ArrowStyle {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Sleek => "Inset tails, tapered barbed shafts, dark halo & high-contrast badges",
-            Self::Nibbler => "Clean shafts with circular target heads & centred labels inside",
-            Self::Bold => "Wider vivid arrows with inset tails & crisp dark outlines",
             Self::Minimal => "Ultra-slim low-clutter shafts, soft fade & target-corner badges",
+            Self::Nibbler => "Clean shafts with compact circular target pins & centred labels",
             Self::Classic => "Luft's original slim translucent arrows & solid coloured pills",
         }
     }
@@ -117,10 +101,8 @@ impl ArrowStyle {
     #[must_use]
     pub const fn as_toml_str(self) -> &'static str {
         match self {
-            Self::Sleek => "sleek",
-            Self::Nibbler => "nibbler",
-            Self::Bold => "bold",
             Self::Minimal => "minimal",
+            Self::Nibbler => "nibbler",
             Self::Classic => "classic",
         }
     }
@@ -130,19 +112,12 @@ impl ArrowStyle {
     pub const fn class_rgb(self, class: ArrowClass) -> u32 {
         match self {
             Self::Classic | Self::Nibbler => class.rgb(),
-            Self::Sleek | Self::Minimal => match class {
+            Self::Minimal => match class {
                 ArrowClass::Best => 0x22_b8_cf,
                 ArrowClass::Good => 0x40_c0_57,
                 ArrowClass::Bad => 0xf5_9f_00,
                 ArrowClass::Terrible => 0xe8_59_59,
                 ArrowClass::NextMove => 0xd9_8b_4e,
-            },
-            Self::Bold => match class {
-                ArrowClass::Best => 0x0e_a5_a4,
-                ArrowClass::Good => 0x16_a3_4a,
-                ArrowClass::Bad => 0xea_b3_08,
-                ArrowClass::Terrible => 0xdc_26_26,
-                ArrowClass::NextMove => 0xd9_77_06,
             },
         }
     }
@@ -152,26 +127,12 @@ impl ArrowStyle {
     pub const fn fill_alpha(self, class: ArrowClass) -> u8 {
         match self {
             Self::Classic => ARROW_ALPHA,
-            Self::Sleek => match class {
-                ArrowClass::Best => 224,
-                ArrowClass::Good => 190,
-                ArrowClass::Bad => 156,
-                ArrowClass::Terrible => 122,
-                ArrowClass::NextMove => 184,
-            },
             Self::Nibbler => match class {
                 ArrowClass::Best => 232,
                 ArrowClass::Good => 204,
                 ArrowClass::Bad => 176,
                 ArrowClass::Terrible => 148,
                 ArrowClass::NextMove => 196,
-            },
-            Self::Bold => match class {
-                ArrowClass::Best => 218,
-                ArrowClass::Good => 180,
-                ArrowClass::Bad => 148,
-                ArrowClass::Terrible => 118,
-                ArrowClass::NextMove => 176,
             },
             Self::Minimal => match class {
                 ArrowClass::Best => 218,
@@ -197,9 +158,7 @@ impl ArrowStyle {
     pub const fn stroke_argb(self, class: ArrowClass) -> u32 {
         let base_alpha: u32 = match self {
             Self::Classic => 0,
-            Self::Sleek => 115,
             Self::Nibbler => 105,
-            Self::Bold => 100,
             Self::Minimal => 95,
         };
         if base_alpha == 0 {
@@ -216,9 +175,7 @@ impl ArrowStyle {
     pub const fn stroke_width(self) -> f32 {
         match self {
             Self::Classic => 0.0,
-            Self::Sleek => 2.0,
-            Self::Nibbler => 1.8,
-            Self::Bold => 2.0,
+            Self::Nibbler => 1.6,
             Self::Minimal => 1.5,
         }
     }
@@ -228,9 +185,7 @@ impl ArrowStyle {
     const fn tail_inset(self) -> f32 {
         match self {
             Self::Classic => 0.0,
-            Self::Sleek => 22.0,
             Self::Nibbler => 20.0,
-            Self::Bold => 24.0,
             Self::Minimal => 26.0,
         }
     }
@@ -240,8 +195,6 @@ impl ArrowStyle {
     const fn tail_width_scale(self) -> f32 {
         match self {
             Self::Classic | Self::Nibbler => 1.0,
-            Self::Sleek => 0.68,
-            Self::Bold => 0.88,
             Self::Minimal => 0.65,
         }
     }
@@ -256,9 +209,7 @@ impl ArrowStyle {
                 ARROW_MIN_WIDTH,
                 ARROW_UNKNOWN_LOSS_WIDTH,
             ),
-            Self::Sleek => (11.0, 8.5, 4.5, 6.5),
-            Self::Nibbler => (11.0, 8.5, 4.5, 6.5),
-            Self::Bold => (15.0, 12.0, 6.5, 9.0),
+            Self::Nibbler => (8.5, 6.8, 3.6, 5.2),
             Self::Minimal => (6.8, 5.2, 2.8, 4.0),
         }
     }
@@ -285,10 +236,9 @@ impl ArrowStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnightArrowStyle {
-    /// Smooth quadratic Bézier arc bowing along the knight's leap.
+    /// Crisp Chess.com-style 90-degree L-shaped elbow (2 squares along the long axis, then 1).
     #[default]
-    Curved,
-    /// Rounded 90-degree L-shaped elbow (2 squares along the long axis, then 1 into the target).
+    #[serde(alias = "curved")]
     Elbow,
     /// Direct straight line from origin to destination.
     Straight,
@@ -296,13 +246,12 @@ pub enum KnightArrowStyle {
 
 impl KnightArrowStyle {
     /// Every knight-arrow style in Preferences order.
-    pub const ALL: [Self; 3] = [Self::Curved, Self::Elbow, Self::Straight];
+    pub const ALL: [Self; 2] = [Self::Elbow, Self::Straight];
 
     /// Human-readable Preferences label.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Curved => "Curved",
             Self::Elbow => "L-Elbow",
             Self::Straight => "Straight",
         }
@@ -312,7 +261,6 @@ impl KnightArrowStyle {
     #[must_use]
     pub const fn as_toml_str(self) -> &'static str {
         match self {
-            Self::Curved => "curved",
             Self::Elbow => "elbow",
             Self::Straight => "straight",
         }
@@ -646,21 +594,21 @@ pub fn arrow_shape_styled(
     let head_spec = HeadSpec::for_arrow(style, arrow, neck_width, length);
     let attach_dist = head_spec.attach_distance(half_neck);
 
-    let use_knight =
-        knight_style != KnightArrowStyle::Straight && is_knight_move(arrow.from, arrow.to);
-    let samples = if use_knight {
-        match knight_style {
-            KnightArrowStyle::Curved => {
-                sample_curved_knight(p1, p2, style.tail_inset(), attach_dist)
-            }
-            KnightArrowStyle::Elbow => sample_elbow_knight(p1, p2, style.tail_inset(), attach_dist),
-            KnightArrowStyle::Straight => sample_straight(p1, p2, style.tail_inset(), attach_dist),
-        }
+    let use_elbow = knight_style == KnightArrowStyle::Elbow && is_knight_move(arrow.from, arrow.to);
+    let (path, head_base) = if use_elbow {
+        build_elbow_knight_outline(
+            p1,
+            p2,
+            style.tail_inset(),
+            attach_dist,
+            head_spec,
+            half_tail,
+            half_neck,
+        )
     } else {
-        sample_straight(p1, p2, style.tail_inset(), attach_dist)
+        let samples = sample_straight(p1, p2, style.tail_inset(), attach_dist);
+        build_arrow_outline(&samples, head_spec, half_tail, half_neck, p2)
     };
-
-    let (path, head_base) = build_arrow_outline(&samples, head_spec, half_tail, half_neck, p2);
     let label_anchor = match style {
         ArrowStyle::Minimal => (
             (p2.0 + 22.0).clamp(36.0, ARROW_VIEWBOX_SIZE - 36.0),
@@ -719,28 +667,6 @@ impl HeadSpec {
                     notch: 0.0,
                 }
             }
-            ArrowStyle::Bold => {
-                let tip_gap = 4.0;
-                let head_length = (2.6 * width).max(30.0).min((length - tip_gap) * 0.46);
-                let half_base = (1.55 * width).max(17.5);
-                Self::Pointed {
-                    tip_gap,
-                    head_length,
-                    half_base,
-                    notch: 0.0,
-                }
-            }
-            ArrowStyle::Sleek => {
-                let tip_gap = 4.0;
-                let head_length = (3.1 * width).max(28.0).min((length - tip_gap) * 0.46);
-                let half_base = (1.85 * width).max(15.5);
-                Self::Pointed {
-                    tip_gap,
-                    head_length,
-                    half_base,
-                    notch: head_length * 0.24,
-                }
-            }
             ArrowStyle::Minimal => {
                 let tip_gap = 6.0;
                 let head_length = (3.4 * width).max(20.0).min((length - tip_gap) * 0.42);
@@ -755,12 +681,12 @@ impl HeadSpec {
             ArrowStyle::Nibbler => {
                 let radius = if arrow.has_head {
                     if arrow.class == ArrowClass::Best {
-                        24.0
+                        17.5
                     } else {
-                        21.5
+                        15.5
                     }
                 } else {
-                    11.0
+                    8.0
                 };
                 Self::Circle { radius }
             }
@@ -809,100 +735,18 @@ fn sample_straight(
     ]
 }
 
-fn eval_quad(p0: (f32, f32), q: (f32, f32), p2: (f32, f32), t: f32) -> (f32, f32) {
-    let mt = 1.0 - t;
-    (
-        mt * mt * p0.0 + 2.0 * mt * t * q.0 + t * t * p2.0,
-        mt * mt * p0.1 + 2.0 * mt * t * q.1 + t * t * p2.1,
-    )
-}
-
-fn eval_quad_dir(p0: (f32, f32), q: (f32, f32), p2: (f32, f32), t: f32) -> (f32, f32) {
-    let mt = 1.0 - t;
-    let dx = 2.0 * mt * (q.0 - p0.0) + 2.0 * t * (p2.0 - q.0);
-    let dy = 2.0 * mt * (q.1 - p0.1) + 2.0 * t * (p2.1 - q.1);
-    let len = dx.hypot(dy).max(1e-5);
-    (dx / len, dy / len)
-}
-
-fn sample_curved_knight(
+/// Build a crisp Chess.com-style 90-degree L-elbow knight arrow: two dead-straight perpendicular
+/// legs meeting right at the elbow square centre with a sharp 90-degree inner bend and a tight
+/// quarter-circle outer elbow matching `stroke-linejoin: round`.
+fn build_elbow_knight_outline(
     p1: (f32, f32),
     p2: (f32, f32),
     tail_inset: f32,
     attach_dist: f32,
-) -> Vec<SpineSample> {
-    let dx = p2.0 - p1.0;
-    let dy = p2.1 - p1.1;
-    // Bow smoothly toward the L-elbow corner (2 squares along the longer axis).
-    let corner = if dx.abs() > dy.abs() {
-        (p1.0 + dx, p1.1)
-    } else {
-        (p1.0, p1.1 + dy)
-    };
-    let mid = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
-    let q = (
-        mid.0 + 0.55 * (corner.0 - mid.0),
-        mid.1 + 0.55 * (corner.1 - mid.1),
-    );
-
-    // Binary search for t_start where |B(t) - p1| == tail_inset.
-    let t_start = if tail_inset <= 0.0 {
-        0.0
-    } else {
-        let mut lo = 0.0_f32;
-        let mut hi = 0.45_f32;
-        for _ in 0..14 {
-            let m = (lo + hi) * 0.5;
-            let pt = eval_quad(p1, q, p2, m);
-            if (pt.0 - p1.0).hypot(pt.1 - p1.1) < tail_inset {
-                lo = m;
-            } else {
-                hi = m;
-            }
-        }
-        (lo + hi) * 0.5
-    };
-
-    // Binary search for t_end where |p2 - B(t)| == attach_dist.
-    let mut lo = (t_start + 0.1).min(0.95);
-    let mut hi = 1.0_f32;
-    for _ in 0..14 {
-        let m = (lo + hi) * 0.5;
-        let pt = eval_quad(p1, q, p2, m);
-        if (p2.0 - pt.0).hypot(p2.1 - pt.1) > attach_dist {
-            lo = m;
-        } else {
-            hi = m;
-        }
-    }
-    let t_end = (lo + hi) * 0.5;
-
-    let mut samples = Vec::with_capacity(CURVED_KNIGHT_SEGMENTS + 1);
-    #[allow(clippy::cast_precision_loss)] // small loop index
-    let denom = CURVED_KNIGHT_SEGMENTS as f32;
-    for i in 0..=CURVED_KNIGHT_SEGMENTS {
-        #[allow(clippy::cast_precision_loss)] // small loop index
-        let frac = i as f32 / denom;
-        let t = t_start + (t_end - t_start) * frac;
-        let pos = eval_quad(p1, q, p2, t);
-        let dir = if i == CURVED_KNIGHT_SEGMENTS {
-            // Point the final sample directly into p2 so the tip lands dead-centre.
-            let len = (p2.0 - pos.0).hypot(p2.1 - pos.1).max(1e-5);
-            ((p2.0 - pos.0) / len, (p2.1 - pos.1) / len)
-        } else {
-            eval_quad_dir(p1, q, p2, t)
-        };
-        samples.push(SpineSample { pos, dir, t: frac });
-    }
-    samples
-}
-
-fn sample_elbow_knight(
-    p1: (f32, f32),
-    p2: (f32, f32),
-    tail_inset: f32,
-    attach_dist: f32,
-) -> Vec<SpineSample> {
+    head: HeadSpec,
+    half_tail: f32,
+    half_neck: f32,
+) -> (String, (f32, f32)) {
     let dx = p2.0 - p1.0;
     let dy = p2.1 - p1.1;
     let (u1, long_len, u2, short_len) = if dx.abs() > dy.abs() {
@@ -910,55 +754,71 @@ fn sample_elbow_knight(
     } else {
         ((0.0, dy.signum()), dy.abs(), (dx.signum(), 0.0), dx.abs())
     };
-    let r = ELBOW_CORNER_RADIUS
-        .min((long_len - tail_inset - 12.0).max(8.0))
-        .min((short_len - attach_dist - 8.0).max(8.0));
     let corner = (p1.0 + u1.0 * long_len, p1.1 + u1.1 * long_len);
-    let inset = tail_inset.min((long_len - r - 10.0).max(0.0));
+    let inset = tail_inset.min((long_len - half_neck - 10.0).max(0.0));
     let start = (p1.0 + u1.0 * inset, p1.1 + u1.1 * inset);
     let end = (p2.0 - u2.0 * attach_dist, p2.1 - u2.1 * attach_dist);
 
-    // Centre of the quarter-circle fillet turning smoothly from u1 into u2.
-    let fillet_center = (
-        corner.0 - u1.0 * r + u2.0 * r,
-        corner.1 - u1.1 * r + u2.1 * r,
-    );
-    let l1 = (long_len - inset - r).max(0.0);
-    let l2 = FRAC_PI_2 * r;
-    let l3 = (short_len - r - attach_dist).max(0.0);
-    let total = (l1 + l2 + l3).max(1.0);
+    // Taper fraction at the elbow corner based on leg lengths.
+    let l1 = (long_len - inset).max(1.0);
+    let l2 = (short_len - attach_dist).max(1.0);
+    let corner_t = l1 / (l1 + l2);
+    let half_corner = half_tail + (half_neck - half_tail) * corner_t;
 
-    let mut samples = Vec::with_capacity(ELBOW_CORNER_SEGMENTS + 3);
-    samples.push(SpineSample {
-        pos: start,
-        dir: u1,
-        t: 0.0,
-    });
+    // Left-hand normals in screen coordinates (y down).
+    let n1 = (-u1.1, u1.0);
+    let n2 = (-u2.1, u2.0);
+    // `cross = u1 x u2 == n1 . u2`: negative => left edge is outer; positive => right edge is outer.
+    let cross = u1.0 * u2.1 - u1.1 * u2.0;
+
+    let tail_left = (start.0 + n1.0 * half_tail, start.1 + n1.1 * half_tail);
+    let tail_right = (start.0 - n1.0 * half_tail, start.1 - n1.1 * half_tail);
+    let neck_left = (end.0 + n2.0 * half_neck, end.1 + n2.1 * half_neck);
+    let neck_right = (end.0 - n2.0 * half_neck, end.1 - n2.1 * half_neck);
+
+    let mut left_pts = Vec::with_capacity(ELBOW_OUTER_ARC_SEGMENTS + 3);
+    let mut right_pts = Vec::with_capacity(ELBOW_OUTER_ARC_SEGMENTS + 3);
+    left_pts.push(tail_left);
+    right_pts.push(tail_right);
 
     #[allow(clippy::cast_precision_loss)] // small loop index
-    let denom = ELBOW_CORNER_SEGMENTS as f32;
-    for i in 0..=ELBOW_CORNER_SEGMENTS {
-        #[allow(clippy::cast_precision_loss)] // small loop index
-        let frac = i as f32 / denom;
-        let theta = frac * FRAC_PI_2;
-        let (sin_t, cos_t) = theta.sin_cos();
-        // Vector from fillet_center to curve point: -u2 * cos(theta) + u1 * sin(theta).
-        let pos = (
-            fillet_center.0 - u2.0 * (r * cos_t) + u1.0 * (r * sin_t),
-            fillet_center.1 - u2.1 * (r * cos_t) + u1.1 * (r * sin_t),
-        );
-        // Unit tangent: u1 * cos(theta) + u2 * sin(theta).
-        let dir = (u1.0 * cos_t + u2.0 * sin_t, u1.1 * cos_t + u2.1 * sin_t);
-        let arc_t = (l1 + l2 * frac) / total;
-        samples.push(SpineSample { pos, dir, t: arc_t });
+    let denom = ELBOW_OUTER_ARC_SEGMENTS as f32;
+    if cross < 0.0 {
+        // Left edge wraps tightly around the outer 90-degree corner; right edge meets sharply inside.
+        for i in 0..=ELBOW_OUTER_ARC_SEGMENTS {
+            #[allow(clippy::cast_precision_loss)] // small loop index
+            let theta = (i as f32 / denom) * FRAC_PI_2;
+            let (sin_t, cos_t) = theta.sin_cos();
+            left_pts.push((
+                corner.0 + (n1.0 * cos_t + n2.0 * sin_t) * half_corner,
+                corner.1 + (n1.1 * cos_t + n2.1 * sin_t) * half_corner,
+            ));
+        }
+        right_pts.push((
+            corner.0 - (n1.0 + n2.0) * half_corner,
+            corner.1 - (n1.1 + n2.1) * half_corner,
+        ));
+    } else {
+        // Left edge meets sharply inside; right edge wraps tightly around the outer 90-degree corner.
+        left_pts.push((
+            corner.0 + (n1.0 + n2.0) * half_corner,
+            corner.1 + (n1.1 + n2.1) * half_corner,
+        ));
+        for i in 0..=ELBOW_OUTER_ARC_SEGMENTS {
+            #[allow(clippy::cast_precision_loss)] // small loop index
+            let theta = (i as f32 / denom) * FRAC_PI_2;
+            let (sin_t, cos_t) = theta.sin_cos();
+            right_pts.push((
+                corner.0 - (n1.0 * cos_t + n2.0 * sin_t) * half_corner,
+                corner.1 - (n1.1 * cos_t + n2.1 * sin_t) * half_corner,
+            ));
+        }
     }
 
-    samples.push(SpineSample {
-        pos: end,
-        dir: u2,
-        t: 1.0,
-    });
-    samples
+    left_pts.push(neck_left);
+    right_pts.push(neck_right);
+
+    assemble_closed_arrow(&left_pts, &right_pts, u2, head, half_tail, half_neck, p2)
 }
 
 fn build_arrow_outline(
@@ -978,17 +838,26 @@ fn build_arrow_outline(
         right.push((s.pos.0 - nx * half, s.pos.1 - ny * half));
     }
 
-    let last = samples.last().copied().unwrap_or(SpineSample {
-        pos: target,
-        dir: (0.0, -1.0),
-        t: 1.0,
-    });
-    let (ux, uy) = last.dir;
+    let arrival = samples.last().map_or((0.0, -1.0), |sample| sample.dir);
+    assemble_closed_arrow(&left, &right, arrival, head, half_tail, half_neck, target)
+}
+
+fn assemble_closed_arrow(
+    left: &[(f32, f32)],
+    right: &[(f32, f32)],
+    arrival_dir: (f32, f32),
+    head: HeadSpec,
+    half_tail: f32,
+    half_neck: f32,
+    target: (f32, f32),
+) -> (String, (f32, f32)) {
+    let (ux, uy) = arrival_dir;
     let (nx, ny) = (-uy, ux);
-    let last_idx = samples.len().saturating_sub(1);
+    let last_left = left.len().saturating_sub(1);
+    let last_right = right.len().saturating_sub(1);
 
     let mut path = String::with_capacity(256);
-    let _ = write!(path, "M {:.1} {:.1}", left[last_idx].0, left[last_idx].1);
+    let _ = write!(path, "M {:.1} {:.1}", left[last_left].0, left[last_left].1);
 
     let head_base = match head {
         HeadSpec::Pointed {
@@ -1010,8 +879,8 @@ fn build_arrow_outline(
                 tip.1,
                 wing_right.0,
                 wing_right.1,
-                right[last_idx].0,
-                right[last_idx].1,
+                right[last_right].0,
+                right[last_right].1,
             );
             // Place head label on the base (slightly behind tip for barbed chevrons).
             if notch > 0.0 {
@@ -1029,14 +898,14 @@ fn build_arrow_outline(
             let _ = write!(
                 path,
                 " A {r:.1} {r:.1} 0 1 0 {:.1} {:.1}",
-                right[last_idx].0, right[last_idx].1,
+                right[last_right].0, right[last_right].1,
             );
             target
         }
     };
 
     // Walk back along the right shaft edge to the tail.
-    for &(rx, ry) in right[..last_idx].iter().rev() {
+    for &(rx, ry) in right[..last_right].iter().rev() {
         let _ = write!(path, " L {rx:.1} {ry:.1}");
     }
     // Round semicircular tail cap (counter-clockwise from right[0] to left[0]).
@@ -1046,9 +915,9 @@ fn build_arrow_outline(
         left[0].0, left[0].1
     );
     // Walk forward along the left shaft edge back to the head neck (skip index 0 already reached,
-    // and skip last_idx when straight because Z closes directly to M left[last_idx]).
-    if last_idx > 1 {
-        for &(lx, ly) in &left[1..last_idx] {
+    // and skip last_left when straight because Z closes directly to M left[last_left]).
+    if last_left > 1 {
+        for &(lx, ly) in &left[1..last_left] {
             let _ = write!(path, " L {lx:.1} {ly:.1}");
         }
     }
@@ -1114,18 +983,6 @@ fn styled_head_label(
             scale: 1.0,
             bare: false,
         },
-        ArrowStyle::Sleek => HeadLabel {
-            x,
-            y,
-            text,
-            class,
-            fill_argb: 0xeb11_161f,
-            text_argb: 0xfff8_fafc,
-            border_argb: 0xff00_0000 | rgb,
-            border_width: 1.5,
-            scale: 1.0,
-            bare: false,
-        },
         ArrowStyle::Nibbler => HeadLabel {
             x,
             y,
@@ -1135,28 +992,9 @@ fn styled_head_label(
             text_argb: 0xff0b_0f14,
             border_argb: 0,
             border_width: 0.0,
-            scale: 1.05,
+            scale: 0.88,
             bare: true,
         },
-        ArrowStyle::Bold => {
-            // Light text on deep teal/green/red, dark text on bright amber gold.
-            let text_argb = match class {
-                ArrowClass::Bad => 0xff0b_0f14,
-                _ => 0xfff8_fafc,
-            };
-            HeadLabel {
-                x,
-                y,
-                text,
-                class,
-                fill_argb: 0xff00_0000 | rgb,
-                text_argb,
-                border_argb: 0xaa0b_1120,
-                border_width: 1.2,
-                scale: 1.02,
-                bare: false,
-            }
-        }
         ArrowStyle::Minimal => HeadLabel {
             x,
             y,
@@ -2040,32 +1878,30 @@ mod tests {
         assert!(is_knight_move(nf3.from, nf3.to));
         assert!(!is_knight_move(e4.from, e4.to));
 
-        // Knight move produces three distinct paths for Curved, Elbow, Straight.
-        let curved = arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Curved, false)
-            .expect("curved");
-        let elbow = arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Elbow, false)
+        // Knight move produces distinct paths for Elbow vs Straight, and Elbow turns crisply at g3 (650, 550).
+        let elbow = arrow_shape_styled(&nf3, ArrowStyle::Minimal, KnightArrowStyle::Elbow, false)
             .expect("elbow");
         let straight =
-            arrow_shape_styled(&nf3, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
+            arrow_shape_styled(&nf3, ArrowStyle::Minimal, KnightArrowStyle::Straight, false)
                 .expect("straight");
-        assert_ne!(curved.path, straight.path);
         assert_ne!(elbow.path, straight.path);
-        assert_ne!(curved.path, elbow.path);
+        // Inner 90-degree corner sits crisply inside the g3 elbow square at (647.0, 553.0).
+        assert!(
+            elbow.path.contains("647.0 553.0"),
+            "expected crisp 90-degree inner corner near g3 in {}",
+            elbow.path
+        );
 
         // Non-knight move ignores knight routing.
         assert_eq!(
-            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Curved, false),
-            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
-        );
-        assert_eq!(
-            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Elbow, false),
-            arrow_shape_styled(&e4, ArrowStyle::Sleek, KnightArrowStyle::Straight, false)
+            arrow_shape_styled(&e4, ArrowStyle::Minimal, KnightArrowStyle::Elbow, false),
+            arrow_shape_styled(&e4, ArrowStyle::Minimal, KnightArrowStyle::Straight, false)
         );
 
-        // Nibbler pin uses a circular target arc and anchors the label dead-centre on target square.
-        let pin = arrow_shape_styled(&e4, ArrowStyle::Nibbler, KnightArrowStyle::Curved, false)
+        // Nibbler pin uses a compact circular target arc and anchors the label dead-centre on target square.
+        let pin = arrow_shape_styled(&e4, ArrowStyle::Nibbler, KnightArrowStyle::Elbow, false)
             .expect("pin");
-        assert!(pin.path.contains("A 24.0 24.0 0 1 0"), "{}", pin.path);
+        assert!(pin.path.contains("A 17.5 17.5 0 1 0"), "{}", pin.path);
         assert_eq!(pin.head_base, square_centre(Square::E4, false));
 
         // Nibbler secondary arrow without head ownership draws a compact dot.
@@ -2074,12 +1910,12 @@ mod tests {
         let sub_shape = arrow_shape_styled(
             &sub_pin,
             ArrowStyle::Nibbler,
-            KnightArrowStyle::Curved,
+            KnightArrowStyle::Elbow,
             false,
         )
         .expect("sub pin");
         assert!(
-            sub_shape.path.contains("A 11.0 11.0 0 1 0"),
+            sub_shape.path.contains("A 8.0 8.0 0 1 0"),
             "{}",
             sub_shape.path
         );
@@ -2096,7 +1932,7 @@ mod tests {
         to_h8.to = Square::H8;
         to_h8.has_head = true;
         let edge_shape =
-            arrow_shape_styled(&to_h8, ArrowStyle::Minimal, KnightArrowStyle::Curved, false)
+            arrow_shape_styled(&to_h8, ArrowStyle::Minimal, KnightArrowStyle::Elbow, false)
                 .expect("edge shape");
         assert!(edge_shape.head_base.0 <= ARROW_VIEWBOX_SIZE - 36.0);
         assert!(edge_shape.head_base.1 >= 22.0);
@@ -2120,8 +1956,8 @@ mod tests {
         }
         assert!(
             preview_arrow_layer(
-                ArrowStyle::Sleek,
-                KnightArrowStyle::Curved,
+                ArrowStyle::Minimal,
+                KnightArrowStyle::Elbow,
                 ArrowLabel::None,
                 Color::White
             )
