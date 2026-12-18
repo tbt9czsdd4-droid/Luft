@@ -553,6 +553,9 @@ impl AppState {
             }
             Action::SelectGame(index) => self.select_game(index),
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
+            Action::LoadSetupPosition { position, analyze } => {
+                self.load_setup_position(position, analyze)
+            }
             Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
             Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
@@ -1153,6 +1156,24 @@ impl AppState {
             Ok(tree) => self.replace_game(tree),
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
+    }
+
+    fn load_setup_position(&mut self, position: PositionState, analyze: bool) -> Vec<Effect> {
+        let is_chess960 = position.castling_mode() == CastlingMode::Chess960;
+        let tree = GameTree::from_position_state(position);
+        self.analysis_enabled = analyze;
+        let mut effects = self.replace_game(tree);
+        effects.push(Effect::SyncAnalysis);
+        effects.push(Effect::SyncGamePicker);
+        effects.push(Effect::SyncWindowTitle);
+        let status = match (is_chess960, analyze) {
+            (true, true) => "Loaded Chess960 position — analyzing",
+            (true, false) => "Loaded Chess960 position",
+            (false, true) => "Loaded position — analyzing",
+            (false, false) => "Loaded position",
+        };
+        effects.push(Effect::ShowStatus(status.to_owned()));
+        effects
     }
 
     fn apply_smart_paste(&mut self, input: &str) -> Vec<Effect> {
@@ -2755,6 +2776,47 @@ mod tests {
         );
         assert_eq!(state.current_position(), &pos_before);
         assert_eq!(state.current_node_id(), node_before);
+        assert!(state.analysis_enabled());
+    }
+
+    #[test]
+    fn load_setup_position_replaces_game_and_controls_analysis_state() {
+        let mut state = AppState::new();
+        let _ = state.apply(Action::PlaySanMove("e4".to_owned()));
+        let _ = state.apply(Action::SetAnalysis(true));
+        assert!(state.analysis_enabled());
+
+        // "Load Position" replaces the game with the custom position and stops analysis.
+        let puzzle =
+            PositionState::from_fen("4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1", CastlingMode::Standard)
+                .expect("puzzle fen");
+        let effects = state.apply(Action::LoadSetupPosition {
+            position: puzzle.clone(),
+            analyze: false,
+        });
+        assert!(effects.contains(&Effect::GameReplaced));
+        assert!(effects.contains(&Effect::SyncAnalysis));
+        assert!(effects.contains(&Effect::ShowStatus("Loaded position".to_owned())));
+        assert_eq!(state.current_position(), &puzzle);
+        assert!(!state.analysis_enabled());
+        assert!(!state.is_dirty());
+
+        // "Load & Analyze" on a Chess960 position replaces the game and starts analysis.
+        let pos960 = luft_core::PositionDraft::chess960(0)
+            .expect("sp 0")
+            .validate()
+            .expect("valid sp 0");
+        let effects = state.apply(Action::LoadSetupPosition {
+            position: pos960.clone(),
+            analyze: true,
+        });
+        assert!(effects.contains(&Effect::GameReplaced));
+        assert!(effects.contains(&Effect::SyncAnalysis));
+        assert!(effects.contains(&Effect::ShowStatus(
+            "Loaded Chess960 position — analyzing".to_owned()
+        )));
+        assert_eq!(state.current_position(), &pos960);
+        assert_eq!(state.tree().castling_mode(), CastlingMode::Chess960);
         assert!(state.analysis_enabled());
     }
 }

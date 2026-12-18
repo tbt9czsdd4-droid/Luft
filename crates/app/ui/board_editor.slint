@@ -1,3 +1,5 @@
+import { ScrollView } from "std-widgets.slint";
+
 export struct EditorBoardSquare {
     col: int,
     row: int,
@@ -16,32 +18,46 @@ export struct EditorPaletteItem {
     is-selected: bool,
 }
 
+export struct EditorCastlingOption {
+    is-white: bool,
+    rook-square: string,
+    label: string,
+    available: bool,
+    enabled: bool,
+}
+
 component EditorButton inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     in property <bool> danger: false;
+    in property <bool> primary: false;
+    in property <bool> confirm: false;
     in property <bool> enabled: true;
     callback clicked();
 
-    height: 30px;
+    height: 28px;
     border-radius: 5px;
-    background: !enabled ? #20242b
+    background: !enabled ? #1f232a
         : active ? (danger ? #b91c1c : #2563eb)
+        : primary ? (btn-touch.pressed ? #1d4ed8 : (btn-touch.has-hover ? #3b82f6 : #2563eb))
+        : confirm ? (btn-touch.pressed ? #15803d : (btn-touch.has-hover ? #16a34a : #15803d))
         : (btn-touch.pressed ? #3b4452 : (btn-touch.has-hover ? #333b47 : #2b313c));
     border-width: 1px;
-    border-color: !enabled ? #2d333d
+    border-color: !enabled ? #2a303a
         : active ? (danger ? #ef4444 : #3b82f6)
+        : primary ? #60a5fa
+        : confirm ? #22c55e
         : #39414e;
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 8px;
+        padding-right: 8px;
 
         Text {
             text: root.label;
-            color: !root.enabled ? #64748b : (root.active ? #ffffff : #e2e8f0);
+            color: !root.enabled ? #64748b : ((root.active || root.primary || root.confirm) ? #ffffff : #e2e8f0);
             font-size: 12px;
-            font-weight: root.active ? 700 : 500;
+            font-weight: (root.active || root.primary || root.confirm) ? 700 : 500;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -57,13 +73,253 @@ component EditorButton inherits Rectangle {
     }
 }
 
+component EditorCastlingCheck inherits Rectangle {
+    in property <string> label;
+    in property <bool> available: true;
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    height: 24px;
+    border-radius: 4px;
+    background: !available ? #171a20
+        : checked ? #1e3a5f
+        : (chk-touch.has-hover ? #2b323e : #232832);
+    border-width: 1px;
+    border-color: !available ? #262c36
+        : checked ? #3b82f6
+        : #37404e;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 7px;
+        spacing: 5px;
+        alignment: center;
+
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: !root.available ? #1c2027 : (root.checked ? #2563eb : #161920);
+            border-width: 1px;
+            border-color: !root.available ? #303744 : (root.checked ? #60a5fa : #4b5563);
+
+            if root.checked && root.available : Text {
+                text: "✓";
+                color: #ffffff;
+                font-size: 9px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: !root.available ? #525d6d : (root.checked ? #f8fafc : #cbd5e1);
+            font-size: 11px;
+            font-weight: root.checked ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    chk-touch := TouchArea {
+        enabled: root.available;
+        mouse-cursor: root.available ? pointer : default;
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+component EditorDropdown inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current-index: 0;
+    in property <string> current-text: "None";
+    in property <bool> enabled: true;
+    callback selected(string);
+
+    height: 26px;
+    border-radius: 4px;
+    background: !enabled ? #171a20
+        : (trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : #161920));
+    border-width: 1px;
+    border-color: !enabled ? #262c36 : (root.current-index > 0 ? #3b82f6 : #39414e);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 7px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.current-text != "" ? root.current-text : "None";
+            color: !root.enabled ? #64748b : (root.current-index > 0 ? #f8fafc : #cbd5e1);
+            font-size: 12px;
+            font-weight: root.current-index > 0 ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            text: "▾";
+            color: !root.enabled ? #475569 : #94a3b8;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    trigger-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.options.length > 0) {
+                ep-popup.show();
+            }
+        }
+    }
+
+    ep-popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: max(root.width, 110px);
+        height: min(root.options.length * 26px + 8px, 190px);
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 5px;
+            background: #1d2128;
+            border-width: 1px;
+            border-color: #3b82f6;
+            clip: true;
+
+            ScrollView {
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for opt[idx] in root.options : Rectangle {
+                        height: 24px;
+                        border-radius: 3px;
+                        background: idx == root.current-index ? #2563eb
+                            : (opt-touch.has-hover ? #2b323e : transparent);
+
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: opt;
+                            color: idx == root.current-index ? #ffffff : #e2e8f0;
+                            font-size: 12px;
+                            font-weight: idx == root.current-index ? 700 : 400;
+                            vertical-alignment: center;
+                        }
+
+                        opt-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.selected(opt);
+                                ep-popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component EditorCounterStepper inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value-text;
+    out property <bool> input-focused: counter-input.has-focus;
+    callback decrement();
+    callback increment();
+    callback edited(string);
+    callback committed();
+
+    height: 26px;
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: space-between;
+
+        Text {
+            text: root.label;
+            color: #cbd5e1;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: 3px;
+
+            EditorButton {
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                label: "−";
+                clicked => { root.decrement(); }
+            }
+
+            Rectangle {
+                width: 44px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: #161920;
+                border-width: 1px;
+                border-color: counter-input.has-focus ? #3b82f6 : #333944;
+
+                counter-input := TextInput {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height;
+                    text <=> root.value-text;
+                    color: #f1f5f9;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => {
+                        root.edited(self.text);
+                    }
+                    accepted => {
+                        root.committed();
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.committed();
+                        }
+                    }
+                }
+            }
+
+            EditorButton {
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                label: "+";
+                clicked => { root.increment(); }
+            }
+        }
+    }
+}
+
 export component BoardEditorWindow inherits Window {
     title: "Luft — Board Editor";
     icon: @image-url("../../../assets/icons/luft.svg");
-    preferred-width: 820px;
-    preferred-height: 620px;
-    min-width: 660px;
-    min-height: 480px;
+    preferred-width: 920px;
+    preferred-height: 690px;
+    min-width: 740px;
+    min-height: 560px;
     background: #161920;
 
     // Active board theme & coordinates mirrored from the main window.
@@ -90,6 +346,25 @@ export component BoardEditorWindow inherits Window {
     in property <float> drag-y: 0.0;
     in property <image> drag-piece;
 
+    // Metadata, Chess960, live FEN bar, and validation status.
+    in property <bool> turn-is-white: true;
+    in property <bool> is-chess960: false;
+    in-out property <string> sp-text: "";
+    in property <string> sp-error: "";
+    in property <[EditorCastlingOption]> white-castling;
+    in property <[EditorCastlingOption]> black-castling;
+    in property <[string]> ep-options: ["None"];
+    in property <int> ep-current-index: 0;
+    in property <string> ep-current-label: "None";
+    in-out property <string> halfmove-text: "0";
+    in-out property <string> fullmove-text: "1";
+    in-out property <string> fen-text: "";
+    in property <bool> fen-has-error: false;
+    in property <bool> position-valid: true;
+    in property <bool> validation-is-error: false;
+    in property <bool> validation-is-notice: false;
+    in property <string> validation-message: "Valid position";
+
     // Pointer & tool callbacks.
     callback palette-pointer-down(string, float, float);
     callback board-left-down(float, float);
@@ -100,19 +375,50 @@ export component BoardEditorWindow inherits Window {
     callback select-pointer-tool();
     callback select-trash-tool();
 
-    // Board preset & window actions.
+    // Board preset & orientation callbacks.
     callback start-position-requested();
     callback clear-board-requested();
     callback current-board-requested();
     callback flip-requested();
+
+    // Metadata, Chess960, FEN & commit callbacks.
+    callback turn-changed(bool);
+    callback castling-mode-changed(bool);
+    callback random-chess960-requested();
+    callback sp-edited(string);
+    callback sp-committed();
+    callback castling-toggled(bool, string, bool);
+    callback ep-selected(string);
+    callback halfmoves-stepped(int);
+    callback halfmoves-edited(string);
+    callback halfmoves-committed();
+    callback fullmoves-stepped(int);
+    callback fullmoves-edited(string);
+    callback fullmoves-committed();
+    callback fen-edited(string);
+    callback fen-committed();
+    callback copy-fen-requested();
+    callback load-position-requested();
+    callback load-and-analyze-requested();
     callback close-requested();
+
+    // Unified editor keyboard shortcut handler (Esc, F, Ctrl+C, Ctrl+V).
+    callback editor-key-pressed(string, bool, bool, bool, bool, bool) -> bool;
 
     public function focus-window() {
         editor-keys.focus();
     }
 
-    private property <length> sidebar-width: 256px;
-    private property <length> palette-height: 52px;
+    private property <bool> sp-input-focused: false;
+    private property <bool> text-input-focused:
+        fen-input.has-focus
+        || (root.is-chess960 && root.sp-input-focused)
+        || halfmove-stepper.input-focused
+        || fullmove-stepper.input-focused;
+
+    private property <length> sidebar-width: 318px;
+    private property <length> palette-height: 48px;
+    private property <length> fen-bar-height: 44px;
     private property <length> outer-coord-rim: root.show-outside-coords ? 18px : 0px;
     private property <length> avail-board-w: Math.max(
         200px,
@@ -120,7 +426,7 @@ export component BoardEditorWindow inherits Window {
     );
     private property <length> avail-board-h: Math.max(
         200px,
-        root.height - (palette-height * 2) - 52px - outer-coord-rim
+        root.height - fen-bar-height - (palette-height * 2) - 62px - outer-coord-rim
     );
     private property <length> board-size: Math.min(avail-board-w, avail-board-h);
     private property <length> square-size: board-size / 8;
@@ -130,340 +436,350 @@ export component BoardEditorWindow inherits Window {
         width: 100%;
         height: 100%;
 
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                if (root.drag-active) {
-                    root.pointer-cancel();
-                } else {
-                    root.close-requested();
-                }
-                return accept;
-            }
-            if ((event.text == "f" || event.text == "F")
-                && !event.modifiers.control
-                && !event.modifiers.meta
-                && !event.modifiers.alt) {
-                root.flip-requested();
+        capture-key-pressed(event) => {
+            if (root.text-input-focused && event.text == Key.Escape) {
+                editor-keys.focus();
                 return accept;
             }
             reject
         }
 
-        HorizontalLayout {
+        key-pressed(event) => {
+            if (root.editor-key-pressed(
+                event.text,
+                event.modifiers.control,
+                event.modifiers.meta,
+                event.modifiers.alt,
+                event.modifiers.shift,
+                root.text-input-focused
+            )) {
+                accept
+            } else {
+                reject
+            }
+        }
+
+        VerticalLayout {
             width: parent.width;
             height: parent.height;
-            padding: 16px;
-            spacing: 16px;
+            padding: 14px;
+            spacing: 12px;
 
-            // Left column: top palette, 8x8 active-theme board, bottom palette.
-            Rectangle {
-                horizontal-stretch: 1;
-                background: transparent;
+            // Main row: Left board + palettes, Right metadata & actions sidebar.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
 
-                VerticalLayout {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    alignment: center;
-                    spacing: 10px;
+                // Left column: top palette, 8x8 active-theme board, bottom palette.
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
 
-                    // Top piece palette (Black when White is at bottom; White when flipped).
-                    HorizontalLayout {
+                    VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
                         alignment: center;
+                        spacing: 8px;
 
-                        Rectangle {
-                            width: board-size;
-                            height: palette-height;
-                            border-radius: 6px;
-                            background: #1c2027;
-                            border-width: 1px;
-                            border-color: #2a303a;
+                        // Top piece palette (Black when White is at bottom; White when flipped).
+                        HorizontalLayout {
+                            alignment: center;
 
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 4px;
-                                alignment: center;
+                            Rectangle {
+                                width: board-size;
+                                height: palette-height;
+                                border-radius: 6px;
+                                background: #1c2027;
+                                border-width: 1px;
+                                border-color: #2a303a;
 
-                                for item in root.top-palette : Rectangle {
-                                    width: Math.min(44px, (board-size - 32px) / 6);
-                                    height: palette-height - 8px;
-                                    border-radius: 5px;
-                                    background: item.is-selected ? #1e3a8a
-                                        : (top-tile-touch.has-hover ? #2e3542 : #242a34);
-                                    border-width: item.is-selected ? 2px : 1px;
-                                    border-color: item.is-selected ? #3b82f6 : #343c49;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    alignment: center;
 
-                                    Image {
-                                        source: item.piece;
-                                        x: 3px;
-                                        y: 3px;
-                                        width: parent.width - 6px;
-                                        height: parent.height - 6px;
-                                        image-fit: contain;
-                                    }
+                                    for item in root.top-palette : Rectangle {
+                                        width: Math.min(42px, (board-size - 32px) / 6);
+                                        height: palette-height - 8px;
+                                        border-radius: 5px;
+                                        background: item.is-selected ? #1e3a8a
+                                            : (top-tile-touch.has-hover ? #2e3542 : #242a34);
+                                        border-width: item.is-selected ? 2px : 1px;
+                                        border-color: item.is-selected ? #3b82f6 : #343c49;
 
-                                    top-tile-touch := TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
-
-                                        pointer-event(event) => {
-                                            if (board-size > 0px) {
-                                                if (event.kind == PointerEventKind.down
-                                                    && event.button == PointerEventButton.left) {
-                                                    editor-keys.focus();
-                                                    root.palette-pointer-down(
-                                                        item.code,
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.move) {
-                                                    root.pointer-move(
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.up
-                                                    && event.button == PointerEventButton.left) {
-                                                    root.pointer-up(
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.cancel) {
-                                                    root.pointer-cancel();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Middle row: optional outside rank rim + 8x8 editor board.
-                    HorizontalLayout {
-                        alignment: center;
-
-                        VerticalLayout {
-                            spacing: 0px;
-
-                            HorizontalLayout {
-                                spacing: 0px;
-
-                                if root.show-outside-coords : Rectangle {
-                                    width: outer-coord-rim;
-                                    height: board-size;
-                                    background: transparent;
-
-                                    for label[idx] in root.outside-rank-labels : Text {
-                                        x: 0px;
-                                        y: idx * square-size;
-                                        width: parent.width - 3px;
-                                        height: square-size;
-                                        text: label;
-                                        color: #9aa4b2;
-                                        font-size: Math.max(9px, square-size * 0.18);
-                                        font-weight: 700;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                editor-board := Rectangle {
-                                    width: board-size;
-                                    height: board-size;
-                                    border-width: 1px;
-                                    border-color: #2f3540;
-                                    clip: true;
-
-                                    if root.board-textured : Image {
-                                        x: 0px;
-                                        y: 0px;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        source: root.board-texture;
-                                        image-fit: fill;
-                                    }
-
-                                    for sq in root.squares : Rectangle {
-                                        x: sq.col * square-size;
-                                        y: sq.row * square-size;
-                                        width: square-size;
-                                        height: square-size;
-                                        background: root.board-textured
-                                            ? transparent
-                                            : (sq.is-light ? root.light-square-color : root.dark-square-color);
-
-                                        if sq.is-drag-target : Rectangle {
-                                            width: 100%;
-                                            height: 100%;
-                                            border-width: Math.max(2px, square-size * 0.045);
-                                            border-color: #ffffffaa;
-                                            background: #3b82f633;
-                                        }
-
-                                        if sq.rank-label != "" : Text {
-                                            x: Math.max(2px, square-size * 0.05);
-                                            y: Math.max(1px, square-size * 0.03);
-                                            text: sq.rank-label;
-                                            font-size: coord-font-size;
-                                            font-weight: 700;
-                                            color: sq.is-light ? root.dark-square-color : root.light-square-color;
-                                        }
-
-                                        if sq.file-label != "" : Text {
-                                            x: parent.width - self.width - Math.max(3px, square-size * 0.06);
-                                            y: parent.height - self.height - Math.max(1px, square-size * 0.03);
-                                            text: sq.file-label;
-                                            font-size: coord-font-size;
-                                            font-weight: 700;
-                                            color: sq.is-light ? root.dark-square-color : root.light-square-color;
-                                        }
-
-                                        if sq.has-piece && !sq.hide-piece : Image {
-                                            source: sq.piece;
-                                            width: parent.width;
-                                            height: parent.height;
+                                        Image {
+                                            source: item.piece;
+                                            x: 3px;
+                                            y: 3px;
+                                            width: parent.width - 6px;
+                                            height: parent.height - 6px;
                                             image-fit: contain;
                                         }
-                                    }
 
-                                    board-input := TouchArea {
-                                        x: 0px;
-                                        y: 0px;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        mouse-cursor: root.active-tool-kind == 0 ? default : pointer;
+                                        top-tile-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
 
-                                        pointer-event(event) => {
-                                            if (board-size > 0px) {
-                                                if (event.kind == PointerEventKind.down) {
-                                                    editor-keys.focus();
-                                                    if (event.button == PointerEventButton.right) {
-                                                        root.board-right-down(
-                                                            self.mouse-x / board-size,
-                                                            self.mouse-y / board-size
+                                            pointer-event(event) => {
+                                                if (board-size > 0px) {
+                                                    if (event.kind == PointerEventKind.down
+                                                        && event.button == PointerEventButton.left) {
+                                                        editor-keys.focus();
+                                                        root.palette-pointer-down(
+                                                            item.code,
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
                                                         );
-                                                    } else if (event.button == PointerEventButton.left) {
-                                                        root.board-left-down(
-                                                            self.mouse-x / board-size,
-                                                            self.mouse-y / board-size
+                                                    } else if (event.kind == PointerEventKind.move) {
+                                                        root.pointer-move(
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
                                                         );
+                                                    } else if (event.kind == PointerEventKind.up
+                                                        && event.button == PointerEventButton.left) {
+                                                        root.pointer-up(
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.cancel) {
+                                                        root.pointer-cancel();
                                                     }
-                                                } else if (event.kind == PointerEventKind.move) {
-                                                    root.pointer-move(
-                                                        self.mouse-x / board-size,
-                                                        self.mouse-y / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.up
-                                                    && event.button == PointerEventButton.left) {
-                                                    root.pointer-up(
-                                                        self.mouse-x / board-size,
-                                                        self.mouse-y / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.cancel) {
-                                                    root.pointer-cancel();
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
+                        }
 
-                            if root.show-outside-coords : HorizontalLayout {
+                        // Middle row: optional outside rank rim + 8x8 editor board.
+                        HorizontalLayout {
+                            alignment: center;
+
+                            VerticalLayout {
                                 spacing: 0px;
 
-                                Rectangle {
-                                    width: outer-coord-rim;
-                                    height: outer-coord-rim;
-                                    background: transparent;
+                                HorizontalLayout {
+                                    spacing: 0px;
+
+                                    if root.show-outside-coords : Rectangle {
+                                        width: outer-coord-rim;
+                                        height: board-size;
+                                        background: transparent;
+
+                                        for label[idx] in root.outside-rank-labels : Text {
+                                            x: 0px;
+                                            y: idx * square-size;
+                                            width: parent.width - 3px;
+                                            height: square-size;
+                                            text: label;
+                                            color: #9aa4b2;
+                                            font-size: Math.max(9px, square-size * 0.18);
+                                            font-weight: 700;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    editor-board := Rectangle {
+                                        width: board-size;
+                                        height: board-size;
+                                        border-width: 1px;
+                                        border-color: #2f3540;
+                                        clip: true;
+
+                                        if root.board-textured : Image {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            source: root.board-texture;
+                                            image-fit: fill;
+                                        }
+
+                                        for sq in root.squares : Rectangle {
+                                            x: sq.col * square-size;
+                                            y: sq.row * square-size;
+                                            width: square-size;
+                                            height: square-size;
+                                            background: root.board-textured
+                                                ? transparent
+                                                : (sq.is-light ? root.light-square-color : root.dark-square-color);
+
+                                            if sq.is-drag-target : Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+                                                border-width: Math.max(2px, square-size * 0.045);
+                                                border-color: #ffffffaa;
+                                                background: #3b82f633;
+                                            }
+
+                                            if sq.rank-label != "" : Text {
+                                                x: Math.max(2px, square-size * 0.05);
+                                                y: Math.max(1px, square-size * 0.03);
+                                                text: sq.rank-label;
+                                                font-size: coord-font-size;
+                                                font-weight: 700;
+                                                color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                                            }
+
+                                            if sq.file-label != "" : Text {
+                                                x: parent.width - self.width - Math.max(3px, square-size * 0.06);
+                                                y: parent.height - self.height - Math.max(1px, square-size * 0.03);
+                                                text: sq.file-label;
+                                                font-size: coord-font-size;
+                                                font-weight: 700;
+                                                color: sq.is-light ? root.dark-square-color : root.light-square-color;
+                                            }
+
+                                            if sq.has-piece && !sq.hide-piece : Image {
+                                                source: sq.piece;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                image-fit: contain;
+                                            }
+                                        }
+
+                                        board-input := TouchArea {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            mouse-cursor: root.active-tool-kind == 0 ? default : pointer;
+
+                                            pointer-event(event) => {
+                                                if (board-size > 0px) {
+                                                    if (event.kind == PointerEventKind.down) {
+                                                        editor-keys.focus();
+                                                        if (event.button == PointerEventButton.right) {
+                                                            root.board-right-down(
+                                                                self.mouse-x / board-size,
+                                                                self.mouse-y / board-size
+                                                            );
+                                                        } else if (event.button == PointerEventButton.left) {
+                                                            root.board-left-down(
+                                                                self.mouse-x / board-size,
+                                                                self.mouse-y / board-size
+                                                            );
+                                                        }
+                                                    } else if (event.kind == PointerEventKind.move) {
+                                                        root.pointer-move(
+                                                            self.mouse-x / board-size,
+                                                            self.mouse-y / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.up
+                                                        && event.button == PointerEventButton.left) {
+                                                        root.pointer-up(
+                                                            self.mouse-x / board-size,
+                                                            self.mouse-y / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.cancel) {
+                                                        root.pointer-cancel();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
-                                Rectangle {
-                                    width: board-size;
-                                    height: outer-coord-rim;
-                                    background: transparent;
+                                if root.show-outside-coords : HorizontalLayout {
+                                    spacing: 0px;
 
-                                    for label[idx] in root.outside-file-labels : Text {
-                                        x: idx * square-size;
-                                        y: 2px;
-                                        width: square-size;
-                                        height: parent.height - 2px;
-                                        text: label;
-                                        color: #9aa4b2;
-                                        font-size: Math.max(9px, square-size * 0.18);
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: top;
+                                    Rectangle {
+                                        width: outer-coord-rim;
+                                        height: outer-coord-rim;
+                                        background: transparent;
+                                    }
+
+                                    Rectangle {
+                                        width: board-size;
+                                        height: outer-coord-rim;
+                                        background: transparent;
+
+                                        for label[idx] in root.outside-file-labels : Text {
+                                            x: idx * square-size;
+                                            y: 2px;
+                                            width: square-size;
+                                            height: parent.height - 2px;
+                                            text: label;
+                                            color: #9aa4b2;
+                                            font-size: Math.max(9px, square-size * 0.18);
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: top;
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Bottom piece palette (White when White is at bottom; Black when flipped).
-                    HorizontalLayout {
-                        alignment: center;
+                        // Bottom piece palette (White when White is at bottom; Black when flipped).
+                        HorizontalLayout {
+                            alignment: center;
 
-                        Rectangle {
-                            width: board-size;
-                            height: palette-height;
-                            border-radius: 6px;
-                            background: #1c2027;
-                            border-width: 1px;
-                            border-color: #2a303a;
+                            Rectangle {
+                                width: board-size;
+                                height: palette-height;
+                                border-radius: 6px;
+                                background: #1c2027;
+                                border-width: 1px;
+                                border-color: #2a303a;
 
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 4px;
-                                alignment: center;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    alignment: center;
 
-                                for item in root.bottom-palette : Rectangle {
-                                    width: Math.min(44px, (board-size - 32px) / 6);
-                                    height: palette-height - 8px;
-                                    border-radius: 5px;
-                                    background: item.is-selected ? #1e3a8a
-                                        : (bot-tile-touch.has-hover ? #2e3542 : #242a34);
-                                    border-width: item.is-selected ? 2px : 1px;
-                                    border-color: item.is-selected ? #3b82f6 : #343c49;
+                                    for item in root.bottom-palette : Rectangle {
+                                        width: Math.min(42px, (board-size - 32px) / 6);
+                                        height: palette-height - 8px;
+                                        border-radius: 5px;
+                                        background: item.is-selected ? #1e3a8a
+                                            : (bot-tile-touch.has-hover ? #2e3542 : #242a34);
+                                        border-width: item.is-selected ? 2px : 1px;
+                                        border-color: item.is-selected ? #3b82f6 : #343c49;
 
-                                    Image {
-                                        source: item.piece;
-                                        x: 3px;
-                                        y: 3px;
-                                        width: parent.width - 6px;
-                                        height: parent.height - 6px;
-                                        image-fit: contain;
-                                    }
+                                        Image {
+                                            source: item.piece;
+                                            x: 3px;
+                                            y: 3px;
+                                            width: parent.width - 6px;
+                                            height: parent.height - 6px;
+                                            image-fit: contain;
+                                        }
 
-                                    bot-tile-touch := TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
+                                        bot-tile-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
 
-                                        pointer-event(event) => {
-                                            if (board-size > 0px) {
-                                                if (event.kind == PointerEventKind.down
-                                                    && event.button == PointerEventButton.left) {
-                                                    editor-keys.focus();
-                                                    root.palette-pointer-down(
-                                                        item.code,
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.move) {
-                                                    root.pointer-move(
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.up
-                                                    && event.button == PointerEventButton.left) {
-                                                    root.pointer-up(
-                                                        (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                        (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                    );
-                                                } else if (event.kind == PointerEventKind.cancel) {
-                                                    root.pointer-cancel();
+                                            pointer-event(event) => {
+                                                if (board-size > 0px) {
+                                                    if (event.kind == PointerEventKind.down
+                                                        && event.button == PointerEventButton.left) {
+                                                        editor-keys.focus();
+                                                        root.palette-pointer-down(
+                                                            item.code,
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.move) {
+                                                        root.pointer-move(
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.up
+                                                        && event.button == PointerEventButton.left) {
+                                                        root.pointer-up(
+                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
+                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
+                                                        );
+                                                    } else if (event.kind == PointerEventKind.cancel) {
+                                                        root.pointer-cancel();
+                                                    }
                                                 }
                                             }
                                         }
@@ -473,181 +789,596 @@ export component BoardEditorWindow inherits Window {
                         }
                     }
                 }
-            }
 
-            // Right sidebar: tools, board presets, interaction tips, and window actions.
-            Rectangle {
-                width: sidebar-width;
-                border-radius: 8px;
-                background: #1c2027;
-                border-width: 1px;
-                border-color: #2a303a;
-
-                VerticalLayout {
-                    width: parent.width;
-                    height: parent.height;
-                    padding: 14px;
-                    spacing: 14px;
+                // Right sidebar: tools, presets, metadata controls, live validation & load buttons.
+                Rectangle {
+                    width: sidebar-width;
+                    border-radius: 8px;
+                    background: #1c2027;
+                    border-width: 1px;
+                    border-color: #2a303a;
 
                     VerticalLayout {
-                        spacing: 3px;
+                        width: parent.width;
+                        height: parent.height;
+                        padding: 12px;
+                        spacing: 10px;
 
-                        Text {
-                            text: "Board Editor";
-                            color: #f8fafc;
-                            font-size: 16px;
-                            font-weight: 700;
-                        }
+                        // Scrollable controls area so the validation banner & Load buttons stay pinned.
+                        ScrollView {
+                            vertical-stretch: 1;
+                            horizontal-scrollbar-policy: always-off;
 
-                        Text {
-                            text: "Edit independently without interrupting the main board.";
-                            color: #94a3b8;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-                    }
+                            VerticalLayout {
+                                padding-right: 4px;
+                                spacing: 11px;
+                                alignment: start;
 
-                    Rectangle {
-                        height: 1px;
-                        background: #2a303a;
-                    }
+                                // Tool selector.
+                                VerticalLayout {
+                                    spacing: 6px;
 
-                    // Tool selector (Pointer vs Trash; clicking a palette piece selects stamp mode).
-                    VerticalLayout {
-                        spacing: 8px;
+                                    Text {
+                                        text: "TOOL";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
 
-                        Text {
-                            text: "TOOL";
-                            color: #94a3b8;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 0.8px;
-                        }
+                                    HorizontalLayout {
+                                        spacing: 6px;
 
-                        HorizontalLayout {
-                            spacing: 8px;
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Pointer";
+                                            active: root.active-tool-kind == 0;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.select-pointer-tool();
+                                            }
+                                        }
 
-                            EditorButton {
-                                horizontal-stretch: 1;
-                                label: "Pointer";
-                                active: root.active-tool-kind == 0;
-                                clicked => {
-                                    editor-keys.focus();
-                                    root.select-pointer-tool();
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Trash";
+                                            active: root.active-tool-kind == 1;
+                                            danger: true;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.select-trash-tool();
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.active-tool-label;
+                                        color: #94a3b8;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
                                 }
-                            }
 
-                            EditorButton {
-                                horizontal-stretch: 1;
-                                label: "Trash";
-                                active: root.active-tool-kind == 1;
-                                danger: true;
-                                clicked => {
-                                    editor-keys.focus();
-                                    root.select-trash-tool();
+                                // Board presets (2x2 compact grid).
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "BOARD";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Start Position";
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.start-position-requested();
+                                            }
+                                        }
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Clear";
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.clear-board-requested();
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Current Board";
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.current-board-requested();
+                                            }
+                                        }
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Flip (F)";
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.flip-requested();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: #2a303a;
+                                }
+
+                                // Side to move.
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "SIDE TO MOVE";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "White";
+                                            active: root.turn-is-white;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.turn-changed(true);
+                                            }
+                                        }
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Black";
+                                            active: !root.turn-is-white;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.turn-changed(false);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Rules (Standard | Chess960) + optional Chess960 generator controls.
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "RULES";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Standard";
+                                            active: !root.is-chess960;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.castling-mode-changed(false);
+                                            }
+                                        }
+
+                                        EditorButton {
+                                            horizontal-stretch: 1;
+                                            label: "Chess960";
+                                            active: root.is-chess960;
+                                            clicked => {
+                                                editor-keys.focus();
+                                                root.castling-mode-changed(true);
+                                            }
+                                        }
+                                    }
+
+                                    if root.is-chess960 : VerticalLayout {
+                                        spacing: 4px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            EditorButton {
+                                                horizontal-stretch: 1;
+                                                label: "Random 960";
+                                                clicked => {
+                                                    editor-keys.focus();
+                                                    root.random-chess960-requested();
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 5px;
+
+                                                Text {
+                                                    text: "SP";
+                                                    color: #94a3b8;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Rectangle {
+                                                    width: 68px;
+                                                    height: 28px;
+                                                    border-radius: 5px;
+                                                    background: #161920;
+                                                    border-width: 1px;
+                                                    border-color: root.sp-error != "" ? #ef4444
+                                                        : (sp-input.has-focus ? #3b82f6 : #39414e);
+
+                                                    if root.sp-text == "" : Text {
+                                                        x: 6px;
+                                                        width: parent.width - 12px;
+                                                        height: parent.height;
+                                                        text: "0–959";
+                                                        color: #64748b;
+                                                        font-size: 11px;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    sp-input := TextInput {
+                                                        x: 6px;
+                                                        width: parent.width - 12px;
+                                                        height: parent.height;
+                                                        text <=> root.sp-text;
+                                                        color: #f1f5f9;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                        single-line: true;
+                                                        edited => {
+                                                            root.sp-edited(self.text);
+                                                        }
+                                                        accepted => {
+                                                            root.sp-committed();
+                                                        }
+                                                        changed has-focus => {
+                                                            root.sp-input-focused = self.has-focus;
+                                                            if (!self.has-focus) {
+                                                                root.sp-committed();
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if root.sp-error != "" : Text {
+                                            text: root.sp-error;
+                                            color: #f87171;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Castling rights (Standard K/Q/k/q or dynamic Chess960 back-rank rooks).
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: root.is-chess960 ? "CASTLING (CHESS960 ROOKS)" : "CASTLING";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    // White row.
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        Text {
+                                            width: 40px;
+                                            text: "White";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if root.white-castling.length == 0 : Text {
+                                            text: "None available";
+                                            color: #64748b;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        for opt in root.white-castling : EditorCastlingCheck {
+                                            label: opt.label;
+                                            available: opt.available;
+                                            checked: opt.enabled;
+                                            toggled(next) => {
+                                                editor-keys.focus();
+                                                root.castling-toggled(opt.is-white, opt.rook-square, next);
+                                            }
+                                        }
+                                    }
+
+                                    // Black row.
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        Text {
+                                            width: 40px;
+                                            text: "Black";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if root.black-castling.length == 0 : Text {
+                                            text: "None available";
+                                            color: #64748b;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        for opt in root.black-castling : EditorCastlingCheck {
+                                            label: opt.label;
+                                            available: opt.available;
+                                            checked: opt.enabled;
+                                            toggled(next) => {
+                                                editor-keys.focus();
+                                                root.castling-toggled(opt.is-white, opt.rook-square, next);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // En Passant & move counters.
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "EN PASSANT & COUNTERS";
+                                        color: #94a3b8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: "En passant";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+
+                                        EditorDropdown {
+                                            width: 98px;
+                                            options: root.ep-options;
+                                            current-index: root.ep-current-index;
+                                            current-text: root.ep-current-label;
+                                            enabled: root.ep-options.length > 1 || root.ep-current-index > 0;
+                                            selected(choice) => {
+                                                editor-keys.focus();
+                                                root.ep-selected(choice);
+                                            }
+                                        }
+                                    }
+
+                                    halfmove-stepper := EditorCounterStepper {
+                                        label: "Halfmove clock";
+                                        value-text <=> root.halfmove-text;
+                                        decrement => {
+                                            editor-keys.focus();
+                                            root.halfmoves-stepped(-1);
+                                        }
+                                        increment => {
+                                            editor-keys.focus();
+                                            root.halfmoves-stepped(1);
+                                        }
+                                        edited(val) => {
+                                            root.halfmoves-edited(val);
+                                        }
+                                        committed => {
+                                            root.halfmoves-committed();
+                                        }
+                                    }
+
+                                    fullmove-stepper := EditorCounterStepper {
+                                        label: "Fullmove number";
+                                        value-text <=> root.fullmove-text;
+                                        decrement => {
+                                            editor-keys.focus();
+                                            root.fullmoves-stepped(-1);
+                                        }
+                                        increment => {
+                                            editor-keys.focus();
+                                            root.fullmoves-stepped(1);
+                                        }
+                                        edited(val) => {
+                                            root.fullmoves-edited(val);
+                                        }
+                                        committed => {
+                                            root.fullmoves-committed();
+                                        }
+                                    }
                                 }
                             }
                         }
 
                         Rectangle {
-                            border-radius: 5px;
-                            background: #161920;
+                            height: 1px;
+                            background: #2a303a;
+                        }
+
+                        // Sticky live validation & clipboard feedback banner.
+                        Rectangle {
+                            border-radius: 6px;
+                            background: root.validation-is-error ? #3b181d
+                                : (root.validation-is-notice ? #172a45 : #143026);
                             border-width: 1px;
-                            border-color: #2a303a;
+                            border-color: root.validation-is-error ? #991b1b
+                                : (root.validation-is-notice ? #2563eb : #166534);
 
                             HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
+                                padding-left: 9px;
+                                padding-right: 9px;
                                 padding-top: 6px;
                                 padding-bottom: 6px;
+                                spacing: 6px;
 
                                 Text {
-                                    text: root.active-tool-label;
-                                    color: #cbd5e1;
+                                    text: root.validation-is-error ? "!" : "✓";
+                                    color: root.validation-is-error ? #fca5a5
+                                        : (root.validation-is-notice ? #93c5fd : #86efac);
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    vertical-alignment: top;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.validation-message;
+                                    color: root.validation-is-error ? #fecaca
+                                        : (root.validation-is-notice ? #dbeafe : #bbf7d0);
                                     font-size: 11px;
+                                    font-weight: 500;
                                     wrap: word-wrap;
                                 }
                             }
                         }
-                    }
 
-                    // Board preset buttons.
-                    VerticalLayout {
-                        spacing: 8px;
+                        // Sticky commit & close buttons.
+                        VerticalLayout {
+                            spacing: 6px;
 
-                        Text {
-                            text: "BOARD";
-                            color: #94a3b8;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 0.8px;
-                        }
+                            HorizontalLayout {
+                                spacing: 6px;
 
-                        EditorButton {
-                            label: "Start Position";
-                            clicked => {
-                                editor-keys.focus();
-                                root.start-position-requested();
-                            }
-                        }
+                                EditorButton {
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    label: "Load Position";
+                                    confirm: true;
+                                    enabled: root.position-valid;
+                                    clicked => {
+                                        root.load-position-requested();
+                                    }
+                                }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            EditorButton {
-                                horizontal-stretch: 1;
-                                label: "Clear";
-                                clicked => {
-                                    editor-keys.focus();
-                                    root.clear-board-requested();
+                                EditorButton {
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    label: "Load & Analyze";
+                                    primary: true;
+                                    enabled: root.position-valid;
+                                    clicked => {
+                                        root.load-and-analyze-requested();
+                                    }
                                 }
                             }
 
                             EditorButton {
-                                horizontal-stretch: 1;
-                                label: "Current Board";
+                                height: 26px;
+                                label: "Cancel";
                                 clicked => {
-                                    editor-keys.focus();
-                                    root.current-board-requested();
+                                    root.close-requested();
                                 }
                             }
                         }
-
-                        EditorButton {
-                            label: "Flip Board (F)";
-                            clicked => {
-                                editor-keys.focus();
-                                root.flip-requested();
-                            }
-                        }
                     }
+                }
+            }
 
-                    Rectangle {
-                        height: 1px;
-                        background: #2a303a;
-                    }
+            // Bottom full-width live bidirectional FEN bar + Copy FEN button.
+            Rectangle {
+                height: fen-bar-height;
+                border-radius: 7px;
+                background: #1c2027;
+                border-width: 1px;
+                border-color: root.fen-has-error ? #b91c1c
+                    : (fen-input.has-focus ? #3b82f6 : #2a303a);
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 8px;
 
                     Text {
-                        text: "Drag pieces from either palette onto the board, click a square to stamp, drag pieces off the board or right-click to delete.";
-                        color: #7c8798;
+                        text: "FEN";
+                        color: #94a3b8;
                         font-size: 11px;
-                        wrap: word-wrap;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        vertical-alignment: center;
                     }
 
                     Rectangle {
-                        vertical-stretch: 1;
-                        background: transparent;
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: #161920;
+                        border-width: 1px;
+                        border-color: root.fen-has-error ? #ef4444
+                            : (fen-input.has-focus ? #3b82f6 : #303744);
+
+                        fen-input := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text <=> root.fen-text;
+                            color: #f1f5f9;
+                            font-size: 12px;
+                            font-family: "monospace";
+                            vertical-alignment: center;
+                            single-line: true;
+                            edited => {
+                                root.fen-edited(self.text);
+                            }
+                            accepted => {
+                                root.fen-committed();
+                            }
+                            changed has-focus => {
+                                if (!self.has-focus) {
+                                    root.fen-committed();
+                                }
+                            }
+                        }
                     }
 
-                    HorizontalLayout {
-                        alignment: end;
-
-                        EditorButton {
-                            width: 84px;
-                            label: "Close";
-                            clicked => {
-                                root.close-requested();
-                            }
+                    EditorButton {
+                        width: 86px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        label: "Copy FEN";
+                        clicked => {
+                            editor-keys.focus();
+                            root.copy-fen-requested();
                         }
                     }
                 }

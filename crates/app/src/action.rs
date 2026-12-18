@@ -10,7 +10,7 @@ use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
 use crate::preferences::PreferenceUpdate;
-use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, Role, Square};
+use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, PositionState, Role, Square};
 
 /// A single command handled by [`crate::state::AppState::apply`].
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +42,12 @@ pub enum Action {
     LoadFen {
         fen: String,
         castling_mode: CastlingMode,
+    },
+    /// Load a validated position from the Board Editor into a new game, explicitly setting
+    /// continuous engine analysis on (`analyze: true`) or off (`analyze: false`).
+    LoadSetupPosition {
+        position: PositionState,
+        analyze: bool,
     },
     /// Copy the current position's FEN to the system clipboard (`Ctrl+C` when no text field is focused).
     CopyFen,
