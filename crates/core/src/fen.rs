@@ -69,11 +69,25 @@ pub enum FenError {
     IllegalPosition { reason: String },
 }
 
-/// Parse a FEN / X-FEN / Shredder-FEN string into a validated [`PositionState`].
-///
-/// Accepts both full 6-field FENs and 4-field FENs (filling halfmove clock `0` and
-/// fullmove number `1`), ignoring leading/trailing whitespace and extra internal spaces.
-pub fn parse_fen(fen: &str, castling_mode: CastlingMode) -> Result<PositionState, FenError> {
+/// Syntactically validated FEN parsed into a `shakmaty::fen::Fen` along with raw field strings
+/// needed for diagnostics and Chess960 castling resolution.
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedFenSetup {
+    pub(crate) fen: Fen,
+    pub(crate) castling_str: String,
+    pub(crate) ep_str: String,
+}
+
+impl ParsedFenSetup {
+    pub(crate) fn has_shredder_castling(&self) -> bool {
+        self.castling_str
+            .chars()
+            .any(|ch| matches!(ch, 'A'..='H' | 'a'..='h'))
+    }
+}
+
+/// Validate FEN syntax (4-field or 6-field) and parse into a `Setup` without requiring chess legality.
+pub(crate) fn parse_fen_setup(fen: &str) -> Result<ParsedFenSetup, FenError> {
     let trimmed = fen.trim();
     if trimmed.is_empty() {
         return Err(FenError::Empty);
@@ -106,10 +120,28 @@ pub fn parse_fen(fen: &str, castling_mode: CastlingMode) -> Result<PositionState
         map_parse_fen_error(err, castling_str, ep_str, halfmove_str, fullmove_str)
     })?;
 
-    let setup = parsed.as_setup().clone();
-    let chess: Chess = parsed.into_position(castling_mode).map_err(|err| {
-        let reason =
-            describe_position_error(err.kinds(), &setup, castling_str, ep_str, castling_mode);
+    Ok(ParsedFenSetup {
+        fen: parsed,
+        castling_str: castling_str.to_string(),
+        ep_str: ep_str.to_string(),
+    })
+}
+
+/// Parse a FEN / X-FEN / Shredder-FEN string into a validated [`PositionState`].
+///
+/// Accepts both full 6-field FENs and 4-field FENs (filling halfmove clock `0` and
+/// fullmove number `1`), ignoring leading/trailing whitespace and extra internal spaces.
+pub fn parse_fen(fen: &str, castling_mode: CastlingMode) -> Result<PositionState, FenError> {
+    let parsed = parse_fen_setup(fen)?;
+    let setup = parsed.fen.as_setup().clone();
+    let chess: Chess = parsed.fen.into_position(castling_mode).map_err(|err| {
+        let reason = describe_position_error(
+            err.kinds(),
+            &setup,
+            &parsed.castling_str,
+            &parsed.ep_str,
+            castling_mode,
+        );
         FenError::IllegalPosition { reason }
     })?;
 

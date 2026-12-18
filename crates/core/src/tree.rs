@@ -105,15 +105,20 @@ impl GameTree {
     /// Create a new game starting from a custom FEN (or Chess960 X-FEN / Shredder-FEN).
     pub fn from_fen(fen: &str, castling_mode: CastlingMode) -> Result<Self, CoreError> {
         let position = PositionState::from_fen(fen, castling_mode)?;
+        Ok(Self::from_position_state(position))
+    }
+
+    /// Create a new game starting from an already-validated [`PositionState`].
+    pub fn from_position_state(position: PositionState) -> Self {
         let normalized_fen = position.to_fen();
-        let is_standard_start =
-            castling_mode == CastlingMode::Standard && position == PositionState::initial();
+        let is_standard_start = position.castling_mode() == CastlingMode::Standard
+            && position == PositionState::initial();
         let root_fen = if is_standard_start {
             None
         } else {
             Some(normalized_fen)
         };
-        Ok(Self::from_position(position, root_fen))
+        Self::from_position(position, root_fen)
     }
 
     fn from_position(position: PositionState, root_fen: Option<String>) -> Self {
