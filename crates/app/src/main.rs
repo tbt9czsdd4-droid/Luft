@@ -8752,17 +8752,14 @@ mod tests {
                 .iter()
                 .all(|label| label.bare)
         );
-        pref.invoke_knight_arrows_selected(1); // Straight
+        pref.invoke_knight_arrows_selected(1); // L-Elbow
         assert_eq!(pref.get_knight_arrows_index(), 1);
 
         // Verify persisted TOML kept the original comment and wrote the updated keys.
         let on_disk = std::fs::read_to_string(&config_path).expect("read config");
         assert!(on_disk.contains("# user comment"), "{on_disk}");
         assert!(on_disk.contains("arrow_style = \"nibbler\""), "{on_disk}");
-        assert!(
-            on_disk.contains("knight_arrows = \"straight\""),
-            "{on_disk}"
-        );
+        assert!(on_disk.contains("knight_arrows = \"elbow\""), "{on_disk}");
         assert!(
             on_disk.contains("score_pov = \"side_to_move\""),
             "{on_disk}"

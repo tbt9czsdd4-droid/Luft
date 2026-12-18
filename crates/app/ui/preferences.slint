@@ -1046,7 +1046,7 @@ export component PreferencesWindow inherits Window {
     // 0 = Minimal, 1 = Nibbler Pins, 2 = Classic.
     in property <int> arrow-style-index: 0;
     in property <string> arrow-style-description: "";
-    // 0 = L-Elbow, 1 = Straight.
+    // 0 = Straight, 1 = L-Elbow.
     in property <int> knight-arrows-index: 0;
     in property <[PreviewSquare]> arrow-preview-squares;
     in property <[BoardArrow]> arrow-preview-paths;
@@ -2723,14 +2723,14 @@ export component PreferencesWindow inherits Window {
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "L-Elbow";
+                                                    label: "Straight";
                                                     active: root.knight-arrows-index == 0;
                                                     clicked => { root.knight-arrows-selected(0); }
                                                 }
 
                                                 PrefButton {
                                                     horizontal-stretch: 1;
-                                                    label: "Straight";
+                                                    label: "L-Elbow";
                                                     active: root.knight-arrows-index == 1;
                                                     clicked => { root.knight-arrows-selected(1); }
                                                 }

@@ -236,17 +236,17 @@ impl ArrowStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnightArrowStyle {
-    /// Crisp Chess.com-style 90-degree L-shaped elbow (2 squares along the long axis, then 1).
+    /// Direct straight line from origin to destination.
     #[default]
+    Straight,
+    /// Crisp Chess.com-style 90-degree L-shaped elbow (2 squares along the long axis, then 1).
     #[serde(alias = "curved")]
     Elbow,
-    /// Direct straight line from origin to destination.
-    Straight,
 }
 
 impl KnightArrowStyle {
-    /// Every knight-arrow style in Preferences order.
-    pub const ALL: [Self; 2] = [Self::Elbow, Self::Straight];
+    /// Every knight-arrow style in Preferences order (default on the left).
+    pub const ALL: [Self; 2] = [Self::Straight, Self::Elbow];
 
     /// Human-readable Preferences label.
     #[must_use]
