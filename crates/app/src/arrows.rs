@@ -2,8 +2,9 @@
 //!
 //! Follows Nibbler's `81_arrows.js` (GPL-3.0) ranking and filtering rules:
 //! - Candidates come from [`NodeAnalysis::ranked_lines`] (alpha-beta by `multipv`, MCTS by `N`).
-//! - MCTS arrows need a visit share of at least 1%; alpha-beta arrows are dropped once they lose
-//!   0.10 expected score against the best line. The best line always gets an arrow.
+//! - MCTS arrows need a visit share of at least 1%; alpha-beta engines always show all of their
+//!   MultiPV lines (capped by [`ArrowOptions::alpha_beta_max_arrows`] when set) coloured by
+//!   expected-score loss. The best line always gets an arrow.
 //! - Colour by expected-score loss vs the best line, from the side to move's point of view:
 //!   best, good (`< 0.02`), bad (`< 0.04`), terrible.
 //! - Only the best-ranked arrow to a square owns the head square (label + one-click move);
@@ -46,7 +47,7 @@ pub const ARROW_MAX_WIDTH: f32 = 8.0;
 pub const ARROW_MIN_WIDTH: f32 = 4.0;
 /// Shaft width of an arrow whose loss is unknown (no score, or not an engine line).
 pub const ARROW_UNKNOWN_LOSS_WIDTH: f32 = 6.0;
-/// Loss at which non-best arrows reach minimum width (alpha-beta's hiding threshold).
+/// Loss at which non-best arrows reach minimum shaft width.
 pub const ARROW_WIDTH_LOSS_RANGE: f64 = 0.10;
 /// Alpha of every engine arrow fill in [`ArrowStyle::Classic`] (70%).
 pub const ARROW_ALPHA: u8 = 179;
@@ -358,8 +359,9 @@ impl ArrowLabel {
 pub struct ArrowOptions {
     /// MCTS: minimum share of the node's visits (`N / total`) for an arrow.
     pub mcts_min_visit_share: f64,
-    /// Alpha-beta: arrows losing this much expected score (or more) are hidden.
-    pub alpha_beta_max_loss: f64,
+    /// Alpha-beta: optional cap matching the engine's active `MultiPV` setting (`None` = show all
+    /// alpha-beta lines). Alpha-beta arrows are never hidden for expected-score loss.
+    pub alpha_beta_max_arrows: Option<usize>,
     /// Loss below this is [`ArrowClass::Good`].
     pub good_max_loss: f64,
     /// Loss below this (and not good) is [`ArrowClass::Bad`]; the rest is terrible.
@@ -372,7 +374,7 @@ impl Default for ArrowOptions {
     fn default() -> Self {
         Self {
             mcts_min_visit_share: 0.01,
-            alpha_beta_max_loss: 0.10,
+            alpha_beta_max_arrows: None,
             good_max_loss: 0.02,
             bad_max_loss: 0.04,
             next_move: None,
@@ -438,7 +440,9 @@ pub fn engine_arrows(
         let loss = known_loss.unwrap_or(0.0);
         let kept = is_best
             || match analysis.kind {
-                EngineKind::AlphaBeta => loss < options.alpha_beta_max_loss,
+                EngineKind::AlphaBeta => options
+                    .alpha_beta_max_arrows
+                    .is_none_or(|max| seen.len() <= max),
                 #[allow(clippy::cast_precision_loss)] // ratio only
                 EngineKind::Mcts => match (line.visits(), total) {
                     (Some(n), Some(total)) if n > 0 => {
@@ -1330,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn alpha_beta_arrows_are_coloured_by_expected_score_loss_and_big_losses_hidden() {
+    fn alpha_beta_arrows_are_coloured_by_expected_score_loss_and_respect_multipv() {
         let base = 0.60;
         let cp = |loss: f64| Some(cp_for_white_e(base - loss));
         let lines = vec![
@@ -1338,15 +1342,13 @@ mod tests {
             line("d2d4", 2, cp(0.01), None),
             line("c2c4", 3, cp(0.03), None),
             line("g1f3", 4, cp(0.06), None),
-            line("b1c3", 5, cp(0.15), None),
+            // Large loss (0.45 E) is still kept as Terrible instead of being hidden.
+            line("b1c3", 5, cp(0.45), None),
             // Stale slot repeating a better slot's move.
             line("e2e4", 6, cp(0.0), None),
         ];
-        let arrows = engine_arrows(
-            &analysis(EngineKind::AlphaBeta, lines),
-            &PositionState::initial(),
-            &ArrowOptions::default(),
-        );
+        let node = analysis(EngineKind::AlphaBeta, lines);
+        let arrows = engine_arrows(&node, &PositionState::initial(), &ArrowOptions::default());
         let mut by_rank: Vec<_> = arrows
             .iter()
             .map(|a| (a.rank, a.uci.as_str(), a.class))
@@ -1359,6 +1361,30 @@ mod tests {
                 (Some(1), "d2d4", ArrowClass::Good),
                 (Some(2), "c2c4", ArrowClass::Bad),
                 (Some(3), "g1f3", ArrowClass::Terrible),
+                (Some(4), "b1c3", ArrowClass::Terrible),
+            ]
+        );
+
+        // When MultiPV is active (e.g. 3), at most that many alpha-beta arrows are shown.
+        let capped = engine_arrows(
+            &node,
+            &PositionState::initial(),
+            &ArrowOptions {
+                alpha_beta_max_arrows: Some(3),
+                ..ArrowOptions::default()
+            },
+        );
+        let mut capped_ranks: Vec<_> = capped
+            .iter()
+            .map(|a| (a.rank, a.uci.as_str(), a.class))
+            .collect();
+        capped_ranks.sort_by_key(|(rank, ..)| *rank);
+        assert_eq!(
+            capped_ranks,
+            [
+                (Some(0), "e2e4", ArrowClass::Best),
+                (Some(1), "d2d4", ArrowClass::Good),
+                (Some(2), "c2c4", ArrowClass::Bad),
             ]
         );
     }
@@ -1487,15 +1513,20 @@ mod tests {
         ];
         let node = analysis(EngineKind::AlphaBeta, lines);
         let root = PositionState::initial();
+        let cap_two = ArrowOptions {
+            alpha_beta_max_arrows: Some(2),
+            ..ArrowOptions::default()
+        };
         let next = |uci: &str| ArrowOptions {
+            alpha_beta_max_arrows: Some(2),
             next_move: Some(root.parse_uci(uci).expect("legal")),
             ..ArrowOptions::default()
         };
         let find =
             |arrows: &[EngineArrow], uci: &str| arrows.iter().find(|a| a.uci == uci).cloned();
 
-        // Off by default: f2f3 (loss 0.20) is hidden, nothing is marked.
-        let arrows = engine_arrows(&node, &root, &ArrowOptions::default());
+        // Off by default: f2f3 (beyond MultiPV cap of 2) is hidden, nothing is marked.
+        let arrows = engine_arrows(&node, &root, &cap_two);
         assert!(find(&arrows, "f2f3").is_none());
         assert!(arrows.iter().all(|a| !a.is_next_move));
 
@@ -1507,7 +1538,7 @@ mod tests {
             (ArrowClass::Good, true, Some(1))
         );
 
-        // Played move filtered out: shown anyway in the played-move colour.
+        // Played move filtered out (beyond MultiPV cap): shown anyway in the played-move colour.
         let arrows = engine_arrows(&node, &root, &next("f2f3"));
         let f3 = find(&arrows, "f2f3").expect("f3 arrow");
         assert_eq!(
@@ -1558,7 +1589,6 @@ mod tests {
         ];
         let root = PositionState::initial();
         let options = ArrowOptions {
-            alpha_beta_max_loss: 1.0,
             next_move: Some(root.parse_uci("g1f3").expect("legal")),
             ..ArrowOptions::default()
         };

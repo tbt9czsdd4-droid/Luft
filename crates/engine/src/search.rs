@@ -17,10 +17,13 @@
 //! Desired searches are identified by a fresh [`SearchId`], not by their parameters: a search that
 //! was stopped cannot be resumed, so re-requesting the same position after a stop starts anew.
 
-use luft_core::{Color, CoreError, EngineKind, Eval, GameTree, NodeId, ScoreBound};
+use luft_core::{CastlingMode, Color, CoreError, EngineKind, Eval, GameTree, NodeId, ScoreBound};
 
 use crate::parse::{EngineLine, Info, UciOptionKind, VerboseMoveStats};
 use crate::process::{EngineEvent, EngineIdentity, setoption_command};
+
+/// GUI-managed UCI option toggled automatically to match the searched position's castling mode.
+const UCI_CHESS960_OPTION: &str = "UCI_Chess960";
 
 /// Lc0 analysis defaults (Nibbler `forced_lc0_options` + `standard_lc0_options`).
 pub const LC0_ANALYSIS_DEFAULTS: [(&str, &str); 11] = [
@@ -102,6 +105,8 @@ pub struct SearchRequest {
     pub position: String,
     /// Side to move in the searched position, used to convert scores to White's point of view.
     pub side_to_move: Color,
+    /// Standard or Chess960 castling rules; drives automatic `UCI_Chess960` synchronization.
+    pub castling_mode: CastlingMode,
     pub limit: SearchLimit,
 }
 
@@ -124,6 +129,7 @@ impl SearchRequest {
             node,
             position,
             side_to_move: state.turn(),
+            castling_mode: tree.castling_mode(),
             limit,
         }))
     }
@@ -243,6 +249,8 @@ pub struct SearchMachine {
     held: Vec<IdleCommand>,
     /// Options set at runtime, re-sent after every (re)start of the engine.
     runtime_options: Vec<(String, String)>,
+    /// Last `UCI_Chess960` mode synchronized to the current engine process.
+    applied_chess960: Option<bool>,
     next_id: u64,
 }
 
@@ -256,6 +264,7 @@ impl SearchMachine {
             desired: None,
             held: Vec::new(),
             runtime_options: Vec::new(),
+            applied_chess960: None,
             next_id: 0,
         }
     }
@@ -402,6 +411,18 @@ impl SearchMachine {
         };
         debug_assert!(self.running.is_none());
         let mut actions = Vec::new();
+        if let Some(search) = &self.desired {
+            let want_960 = search.request.castling_mode == CastlingMode::Chess960;
+            if let Some(cmd) = sync_chess960_command(
+                identity,
+                &self.config.profile_option_names,
+                &self.runtime_options,
+                &mut self.applied_chess960,
+                want_960,
+            ) {
+                actions.push(SearchAction::Send(cmd));
+            }
+        }
         for cmd in std::mem::take(&mut self.held) {
             match cmd {
                 IdleCommand::NewGame => actions.push(SearchAction::Send("ucinewgame".to_owned())),
@@ -470,6 +491,7 @@ impl SearchMachine {
     /// The engine is gone (crash, exit, error) or restarted: no search is running any more.
     fn on_lost(&mut self) -> Vec<SearchAction> {
         self.identity = None;
+        self.applied_chess960 = None;
         // `desired` is kept and re-issued (with a fresh id) on the next `Ready`.
         let Some(running) = self.running.take() else {
             return Vec::new();
@@ -558,6 +580,48 @@ pub fn analysis_default_options(identity: &EngineIdentity) -> Vec<(String, Strin
         .iter()
         .filter_map(|&(name, value)| resolve_option(identity, name, value))
         .collect()
+}
+
+fn sync_chess960_command(
+    identity: &EngineIdentity,
+    profile_option_names: &[String],
+    runtime_options: &[(String, String)],
+    applied_chess960: &mut Option<bool>,
+    want_960: bool,
+) -> Option<String> {
+    if *applied_chess960 == Some(want_960) {
+        return None;
+    }
+    let Some(option) = identity.option(UCI_CHESS960_OPTION) else {
+        if want_960 {
+            log::warn!(
+                "Chess960 position requested, but engine {:?} does not advertise {UCI_CHESS960_OPTION}",
+                identity.name
+            );
+        }
+        *applied_chess960 = Some(want_960);
+        return None;
+    };
+    let already_at_default_standard = applied_chess960.is_none()
+        && !want_960
+        && matches!(
+            option.kind,
+            UciOptionKind::Check {
+                default: None | Some(false)
+            }
+        )
+        && !profile_option_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(UCI_CHESS960_OPTION))
+        && !runtime_options
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(UCI_CHESS960_OPTION));
+    *applied_chess960 = Some(want_960);
+    if already_at_default_standard {
+        return None;
+    }
+    let value = if want_960 { "true" } else { "false" };
+    Some(setoption_command(&option.name, value))
 }
 
 /// Matches `name` against the advertised options: returns the advertised spelling and the value
@@ -1223,5 +1287,124 @@ mod tests {
             "button should not replay: {:?}",
             sends(&restart_actions)
         );
+    }
+
+    #[test]
+    fn uci_chess960_syncs_on_mode_changes_and_after_restart() {
+        let mut machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        machine.handle_event(&ready(stockfish(), 0));
+
+        // Starting with Standard does not emit a redundant UCI_Chess960=false when default is false.
+        let std_req = request(1, "e2e4", Color::Black);
+        let actions = machine.set_desired(Some(std_req.clone()));
+        assert_eq!(
+            sends(&actions),
+            ["position startpos moves e2e4", "go infinite"]
+        );
+
+        // Switching to a Chess960 game sends UCI_Chess960=true before ucinewgame and position fen.
+        let fen960 = "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1";
+        let mut tree960 = GameTree::from_fen(fen960, CastlingMode::Chess960).expect("960 tree");
+        let root960 = tree960.root();
+        let req960_root = SearchRequest::for_node(&tree960, root960, SearchLimit::Infinite)
+            .expect("valid")
+            .expect("not terminal");
+        let after_castle = tree960.add_uci_move(root960, "b1a1").expect("960 castle");
+        let req960_after = SearchRequest::for_node(&tree960, after_castle, SearchLimit::Infinite)
+            .expect("valid")
+            .expect("not terminal");
+
+        let stop = machine.new_game();
+        assert_eq!(sends(&stop), ["stop"]);
+        assert!(sends(&machine.set_desired(Some(req960_root.clone()))).is_empty());
+        let start960 = machine.handle_event(&line("bestmove e7e5"));
+        assert_eq!(
+            sends(&start960),
+            [
+                "setoption name UCI_Chess960 value true",
+                "ucinewgame",
+                &req960_root.position,
+                "go infinite",
+            ]
+        );
+
+        // Next move in the same Chess960 game does not re-send UCI_Chess960=true.
+        assert_eq!(
+            sends(&machine.set_desired(Some(req960_after.clone()))),
+            ["stop"]
+        );
+        let next960 = machine.handle_event(&line("bestmove b1a1"));
+        assert_eq!(sends(&next960), [&req960_after.position, "go infinite"]);
+
+        // Crash + restart in a Chess960 game re-sends UCI_Chess960=true before position.
+        machine.handle_event(&EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: true,
+        });
+        let restarted = machine.handle_event(&ready(stockfish(), 1));
+        assert_eq!(
+            sends(&restarted),
+            [
+                "setoption name UCI_Chess960 value true",
+                &req960_after.position,
+                "go infinite",
+            ]
+        );
+
+        // Switching back to Standard sends UCI_Chess960=false before ucinewgame and position.
+        assert_eq!(sends(&machine.new_game()), ["stop"]);
+        assert!(sends(&machine.set_desired(Some(std_req))).is_empty());
+        let back_to_std = machine.handle_event(&line("bestmove b8a8"));
+        assert_eq!(
+            sends(&back_to_std),
+            [
+                "setoption name UCI_Chess960 value false",
+                "ucinewgame",
+                "position startpos moves e2e4",
+                "go infinite",
+            ]
+        );
+    }
+
+    #[test]
+    fn uci_chess960_resets_profile_override_on_standard_and_skips_if_unadvertised() {
+        // If a hand-edited profile set UCI_Chess960, Standard actively resets it to false.
+        let mut machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            profile_option_names: vec!["UCI_Chess960".to_owned()],
+            ..SearchConfig::default()
+        });
+        machine.handle_event(&ready(stockfish(), 0));
+        let std_req = request(1, "", Color::White);
+        let actions = machine.set_desired(Some(std_req));
+        assert_eq!(
+            sends(&actions),
+            [
+                "setoption name UCI_Chess960 value false",
+                "position startpos",
+                "go infinite",
+            ]
+        );
+
+        // An engine that does not advertise UCI_Chess960 skips the option cleanly.
+        let mut no_960_identity = stockfish();
+        no_960_identity
+            .options
+            .retain(|opt| !opt.name.eq_ignore_ascii_case("UCI_Chess960"));
+        let mut machine2 = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        machine2.handle_event(&ready(no_960_identity, 0));
+        let fen960 = "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1";
+        let tree960 = GameTree::from_fen(fen960, CastlingMode::Chess960).expect("960 tree");
+        let req960 = SearchRequest::for_node(&tree960, tree960.root(), SearchLimit::Infinite)
+            .expect("valid")
+            .expect("not terminal");
+        let actions2 = machine2.set_desired(Some(req960.clone()));
+        assert_eq!(sends(&actions2), [&req960.position, "go infinite"]);
     }
 }

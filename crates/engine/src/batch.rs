@@ -18,7 +18,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use luft_core::{Color, CoreError, EngineKind, Eval, GameTree, NodeId, PositionAnalysis};
+use luft_core::{
+    CastlingMode, Color, CoreError, EngineKind, Eval, GameTree, NodeId, PositionAnalysis,
+};
 use thiserror::Error;
 
 use crate::parse::VerboseTarget;
@@ -366,6 +368,7 @@ impl BatchPlan {
 /// [`EngineEvent::Ready`] arrives without cloning the whole `GameTree`.
 #[derive(Debug, Clone)]
 struct LineSnapshot {
+    castling_mode: CastlingMode,
     nodes: Vec<LineNodeSnapshot>,
 }
 
@@ -408,7 +411,10 @@ impl LineSnapshot {
             });
             prev_id = Some(node_id);
         }
-        Ok(Self { nodes })
+        Ok(Self {
+            castling_mode: tree.castling_mode(),
+            nodes,
+        })
     }
 
     fn build_plan(
@@ -456,6 +462,7 @@ impl LineSnapshot {
                         node: entry.node,
                         position: entry.uci_position.clone(),
                         side_to_move: entry.turn,
+                        castling_mode: self.castling_mode,
                         limit: search_limit,
                     },
                 });
@@ -2394,5 +2401,35 @@ mod tests {
             })
         );
         runner.shutdown();
+    }
+
+    #[test]
+    fn coordinator_syncs_uci_chess960_for_chess960_batch_analysis() {
+        let fen960 = "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1";
+        let mut tree = GameTree::from_fen(fen960, CastlingMode::Chess960).expect("960 tree");
+        let root = tree.root();
+        let after_castle = tree.add_uci_move(root, "b1a1").expect("960 castle");
+        let _ = after_castle;
+
+        let opts = BatchOptions {
+            limit: BatchLimit::Depth(10),
+            direction: BatchDirection::Forwards,
+            ..BatchOptions::default()
+        };
+        let mut machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        machine.handle_event(&EngineEvent::Ready {
+            identity: stockfish_identity(),
+            restarts: 0,
+        });
+
+        let mut coord = BatchCoordinator::for_main_line(&tree, opts).expect("batch coord");
+        let start = coord.start(&mut machine);
+        let cmds = sent_commands(&start.search_actions);
+        assert_eq!(cmds[0], "setoption name UCI_Chess960 value true");
+        assert!(cmds[1].starts_with("position fen rk2r3/"));
+        assert_eq!(cmds[2], "go depth 10");
     }
 }

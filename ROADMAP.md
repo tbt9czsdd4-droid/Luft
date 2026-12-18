@@ -134,8 +134,9 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 - [x] **M10.1** Post-v0.1.0 fixes and UX polish: Lichess `/game/{id}[/white|/black]` link import, GitHub Release publish job fix (`v0.1.1`), persistent main window size/maximized state (`[window]`), remove `"Nibbler: ..."` labels from engine options, replace right-pane Start header with an engine selector dropdown, mouse scroll-wheel move navigation (with `[general].scroll_wheel_navigation` toggle, default on), and off-thread Preferences board-asset catalog loading to eliminate open lag.
 - [x] **M10.2** Explore and implement new engine arrow styles (discuss visual directions with the user—geometry, fill/outline, opacity, arrowhead labels/pills, optional style selector in Preferences -> Analysis—and implement the chosen design).
+- [x] **M10.3** Engine analysis correctness fixes (user): automatically synchronize GUI-managed `UCI_Chess960` (`true`/`false`) in `SearchMachine` and `BatchCoordinator` to match the loaded game's `CastlingMode` (including across restarts), and always show all `MultiPV` arrows for classical alpha-beta engines (removing the alpha-beta E-loss hide threshold while keeping MCTS visit-share filtering and backward-compatible TOML loading).
 
-**Done when:** Post-release UX optimizations and the new arrow style(s) are implemented, tested, and verified visually.
+**Done when:** Post-release UX optimizations, engine fixes, and the new arrow style(s) are implemented, tested, and verified visually.
 
 ---
 

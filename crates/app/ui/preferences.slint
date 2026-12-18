@@ -1057,7 +1057,6 @@ export component PreferencesWindow inherits Window {
     in property <bool> show-lc0-stats: false;
     in-out property <string> good-loss-text: "0.02";
     in-out property <string> bad-loss-text: "0.04";
-    in-out property <string> max-loss-text: "0.10";
     in-out property <string> min-visit-text: "1.0%";
     in-out property <string> node-limit-text: "";
     // Active preset chip: 0 = Unlimited, 1 = 1M, 2 = 5M, 3 = 10M, 4 = 25M, -1 = custom.
@@ -1129,8 +1128,6 @@ export component PreferencesWindow inherits Window {
     callback good-loss-submitted(string);
     callback step-bad-loss(int);
     callback bad-loss-submitted(string);
-    callback step-max-loss(int);
-    callback max-loss-submitted(string);
     callback step-min-visit(int);
     callback min-visit-submitted(string);
     callback reset-arrow-thresholds();
@@ -2875,16 +2872,6 @@ export component PreferencesWindow inherits Window {
                                         decrement => { root.step-bad-loss(-1); }
                                         increment => { root.step-bad-loss(1); }
                                         submitted(v) => { root.bad-loss-submitted(v); }
-                                    }
-
-                                    StepperRow {
-                                        title: "Alpha-beta hide threshold";
-                                        subtitle: "Hide non-best alpha-beta arrows at or above this E loss";
-                                        swatch: #cc6666;
-                                        value-text <=> root.max-loss-text;
-                                        decrement => { root.step-max-loss(-1); }
-                                        increment => { root.step-max-loss(1); }
-                                        submitted(v) => { root.max-loss-submitted(v); }
                                     }
 
                                     StepperRow {

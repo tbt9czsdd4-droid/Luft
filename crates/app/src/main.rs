@@ -88,8 +88,6 @@ const NODE_LIMIT_PRESETS: [Option<u64>; 5] = [
 ];
 /// Step size for `arrow_good_loss` and `arrow_bad_loss` steppers in Preferences.
 const LOSS_FINE_STEP: f64 = 0.005;
-/// Step size for `arrow_max_loss` stepper in Preferences.
-const LOSS_COARSE_STEP: f64 = 0.01;
 /// Step size for `arrow_min_visit_share` stepper in Preferences (0.5%).
 const VISIT_SHARE_STEP: f64 = 0.005;
 
@@ -1583,17 +1581,21 @@ impl UiController {
 
     /// Engine arrows (outlines and head labels) of the current node's analysis.
     fn sync_engine_arrows(&mut self, _window: &MainWindow) {
+        let active_multipv = self
+            .active_multipv_state()
+            .and_then(|mpv| usize::try_from(mpv.current).ok());
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
             .analysis
             .get(self.state.current_node_id())
             .filter(|_| self.state.show_engine_arrows() && self.preview.is_none())
             .map(|analysis| {
-                let options = self
+                let mut options = self
                     .config
                     .config()
                     .analysis
                     .arrow_options(self.state.next_move_for_arrows());
+                options.alpha_beta_max_arrows = active_multipv;
                 arrow_layer_styled(
                     analysis,
                     self.state.current_position(),
@@ -3120,7 +3122,6 @@ impl UiController {
             cfg.analysis.arrow_good_loss,
         )));
         pref.set_bad_loss_text(SharedString::from(format_loss(cfg.analysis.arrow_bad_loss)));
-        pref.set_max_loss_text(SharedString::from(format_loss(cfg.analysis.arrow_max_loss)));
         pref.set_min_visit_text(SharedString::from(format_visit_share_percent(
             cfg.analysis.arrow_min_visit_share,
         )));
@@ -3294,7 +3295,6 @@ impl UiController {
             PreferenceUpdate::ShowLc0Stats(show) => Some(self.config.set_show_lc0_stats(*show)),
             PreferenceUpdate::ArrowGoodLoss(loss) => Some(self.config.set_arrow_good_loss(*loss)),
             PreferenceUpdate::ArrowBadLoss(loss) => Some(self.config.set_arrow_bad_loss(*loss)),
-            PreferenceUpdate::ArrowMaxLoss(loss) => Some(self.config.set_arrow_max_loss(*loss)),
             PreferenceUpdate::ArrowMinVisitShare(share) => {
                 Some(self.config.set_arrow_min_visit_share(*share))
             }
@@ -6856,40 +6856,6 @@ fn wire_preferences_callbacks(
     {
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
-        pref_window.on_step_max_loss(move |delta| {
-            let current = controller.borrow().config.config().analysis.arrow_max_loss;
-            let next = (current + f64::from(delta) * LOSS_COARSE_STEP).clamp(0.0, 1.0);
-            dispatch_pref(
-                PreferenceUpdate::ArrowMaxLoss(next),
-                &main_weak,
-                &controller,
-            );
-        });
-    }
-
-    {
-        let main_weak = main_window.as_weak();
-        let pref_weak = pref_window.as_weak();
-        let controller = Rc::clone(&controller);
-        pref_window.on_max_loss_submitted(move |text| {
-            if let Some(val) = parse_loss_input(text.as_str()) {
-                let current = controller.borrow().config.config().analysis.arrow_max_loss;
-                if (current - val).abs() > 1e-6 {
-                    dispatch_pref(PreferenceUpdate::ArrowMaxLoss(val), &main_weak, &controller);
-                    return;
-                }
-            }
-            if let Some(pref) = pref_weak.upgrade() {
-                controller
-                    .borrow_mut()
-                    .sync_preferences(&pref, false, false);
-            }
-        });
-    }
-
-    {
-        let main_weak = main_window.as_weak();
-        let controller = Rc::clone(&controller);
         pref_window.on_step_min_visit(move |delta| {
             let current = controller
                 .borrow()
@@ -8669,7 +8635,8 @@ mod tests {
         });
         assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
         // Black to move: UCI score cp -30 => White +0.30, Black -0.30.
-        // Second line UCI score cp -200 => White +2.00 (loss ~0.15 > 0.10 => hidden at default 0.10).
+        // Second line UCI score cp -200 => White +2.00 (loss ~0.15): alpha-beta still shows all
+        // MultiPV arrows instead of hiding big-loss lines.
         send(EngineEvent::Line(parse_line(
             "info depth 10 multipv 1 score cp -30 pv e7e5 g1f3",
         )));
@@ -8692,14 +8659,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(panel_score(), "+0.30");
-        assert_eq!(arrow_labels(), ["+0.3"]);
+        assert_eq!(window.get_engine_arrows().row_count(), 2);
+        assert_eq!(arrow_labels(), ["+0.3", "+2.0"]);
         assert_eq!(window.get_eval_bar().text.as_str(), "+0.3");
 
-        // Switch Score POV to Side to move: panel & arrow flip to Black POV; eval bar stays White POV.
+        // Switch Score POV to Side to move: panel & arrows flip to Black POV; eval bar stays White POV.
         pref.invoke_score_pov_selected(1);
         assert_eq!(pref.get_score_pov_index(), 1);
         assert_eq!(panel_score(), "-0.30");
-        assert_eq!(arrow_labels(), ["-0.3"]);
+        assert_eq!(arrow_labels(), ["-0.3", "-2.0"]);
         assert_eq!(window.get_eval_bar().text.as_str(), "+0.3");
 
         // Eval bar placement updates live (Right, then Hidden).
@@ -8708,15 +8676,12 @@ mod tests {
         pref.invoke_eval_bar_selected(2);
         assert!(!window.get_eval_bar().visible);
 
-        // Raising alpha-beta hide threshold from 0.10 to 0.20 reveals the 2nd arrow live.
-        for _ in 0..10 {
-            pref.invoke_step_max_loss(1);
-        }
-        assert_eq!(pref.get_max_loss_text().as_str(), "0.20");
-        assert_eq!(window.get_engine_arrows().row_count(), 2);
+        // Adjusting and resetting arrow colour thresholds persists live.
+        pref.invoke_step_bad_loss(2);
+        assert_eq!(pref.get_bad_loss_text().as_str(), "0.05");
         pref.invoke_reset_arrow_thresholds();
-        assert_eq!(pref.get_max_loss_text().as_str(), "0.10");
-        assert_eq!(window.get_engine_arrows().row_count(), 1);
+        assert_eq!(pref.get_bad_loss_text().as_str(), "0.04");
+        assert_eq!(window.get_engine_arrows().row_count(), 2);
 
         // Invalid node limit reports an error without changing config; valid limit updates engine search.
         pref.invoke_node_limit_submitted(SharedString::from("not-a-number"));
@@ -9421,8 +9386,6 @@ mod tests {
         assert_eq!(pref.get_good_loss_text().as_str(), "0.015");
         pref.invoke_bad_loss_submitted(SharedString::from("0.05"));
         assert_eq!(pref.get_bad_loss_text().as_str(), "0.05");
-        pref.invoke_max_loss_submitted(SharedString::from("0.15"));
-        assert_eq!(pref.get_max_loss_text().as_str(), "0.15");
         pref.invoke_min_visit_submitted(SharedString::from("2.5%"));
         assert_eq!(pref.get_min_visit_text().as_str(), "2.5%");
         pref.invoke_min_visit_submitted(SharedString::from("bad"));

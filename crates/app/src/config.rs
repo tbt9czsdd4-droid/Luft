@@ -336,7 +336,6 @@ pub struct AnalysisConfig {
     pub show_lc0_stats: bool,
     pub arrow_good_loss: f64,
     pub arrow_bad_loss: f64,
-    pub arrow_max_loss: f64,
     pub arrow_min_visit_share: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_node_limit: Option<u64>,
@@ -354,7 +353,6 @@ impl Default for AnalysisConfig {
             show_lc0_stats: false,
             arrow_good_loss: arrows.good_max_loss,
             arrow_bad_loss: arrows.bad_max_loss,
-            arrow_max_loss: arrows.alpha_beta_max_loss,
             arrow_min_visit_share: arrows.mcts_min_visit_share,
             default_node_limit: None,
         }
@@ -373,7 +371,7 @@ impl AnalysisConfig {
     pub fn arrow_options(&self, next_move: Option<Move>) -> ArrowOptions {
         ArrowOptions {
             mcts_min_visit_share: self.arrow_min_visit_share,
-            alpha_beta_max_loss: self.arrow_max_loss,
+            alpha_beta_max_arrows: None,
             good_max_loss: self.arrow_good_loss,
             bad_max_loss: self.arrow_bad_loss,
             next_move,
@@ -644,12 +642,6 @@ impl AppConfig {
             ));
             self.analysis.arrow_bad_loss = self.analysis.arrow_good_loss;
         }
-        normalize_unit_float(
-            &mut self.analysis.arrow_max_loss,
-            analysis_defaults.arrow_max_loss,
-            "analysis.arrow_max_loss",
-            &mut warnings,
-        );
         normalize_unit_float(
             &mut self.analysis.arrow_min_visit_share,
             analysis_defaults.arrow_min_visit_share,
@@ -992,15 +984,6 @@ impl ConfigStore {
         })
     }
 
-    /// Set `[analysis].arrow_max_loss` (alpha-beta hide threshold, clamped to `0..=1`) and persist.
-    pub fn set_arrow_max_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
-        let loss = clean_unit_float(loss);
-        self.config.analysis.arrow_max_loss = loss;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_max_loss", loss);
-        })
-    }
-
     /// Set `[analysis].arrow_min_visit_share` (MCTS minimum visit share in `0..=1`) and persist.
     pub fn set_arrow_min_visit_share(&mut self, share: f64) -> Result<Option<PathBuf>> {
         let share = clean_unit_float(share);
@@ -1010,12 +993,11 @@ impl ConfigStore {
         })
     }
 
-    /// Reset all four arrow threshold keys to [`AnalysisConfig::default`] and persist in place.
+    /// Reset all arrow threshold keys to [`AnalysisConfig::default`] and persist in place.
     pub fn reset_arrow_thresholds(&mut self) -> Result<Option<PathBuf>> {
         let defaults = AnalysisConfig::default();
         self.config.analysis.arrow_good_loss = defaults.arrow_good_loss;
         self.config.analysis.arrow_bad_loss = defaults.arrow_bad_loss;
-        self.config.analysis.arrow_max_loss = defaults.arrow_max_loss;
         self.config.analysis.arrow_min_visit_share = defaults.arrow_min_visit_share;
         self.patch(|doc| {
             set_table_value_keeping_decor(
@@ -1029,12 +1011,6 @@ impl ConfigStore {
                 "analysis",
                 "arrow_bad_loss",
                 defaults.arrow_bad_loss,
-            );
-            set_table_value_keeping_decor(
-                doc,
-                "analysis",
-                "arrow_max_loss",
-                defaults.arrow_max_loss,
             );
             set_table_value_keeping_decor(
                 doc,
@@ -1682,7 +1658,6 @@ mod tests {
                 show_lc0_stats: true,
                 arrow_good_loss: 0.015,
                 arrow_bad_loss: 0.05,
-                arrow_max_loss: 0.12,
                 arrow_min_visit_share: 0.02,
                 default_node_limit: Some(5_000_000),
             },
@@ -2002,7 +1977,6 @@ some_setting = true
         store.set_arrow_bad_loss(0.03).expect("set arrow_bad_loss");
         assert_eq!(store.config().analysis.arrow_good_loss, 0.03);
         assert_eq!(store.config().analysis.arrow_bad_loss, 0.03);
-        store.set_arrow_max_loss(0.15).expect("set arrow_max_loss");
         store
             .set_arrow_min_visit_share(0.025)
             .expect("set arrow_min_visit_share");
@@ -2035,11 +2009,11 @@ some_setting = true
         );
         assert_eq!(reloaded.config, *store.config());
 
-        // Legacy arrow style/knight values from earlier drafts deserialize cleanly via serde aliases.
+        // Legacy arrow style/knight values and deprecated `arrow_max_loss` deserialize cleanly.
         let legacy_path = dir.join("legacy.toml");
         fs::write(
             &legacy_path,
-            "version = 1\n[analysis]\narrow_style = \"sleek\"\nknight_arrows = \"curved\"\n",
+            "version = 1\n[analysis]\narrow_style = \"sleek\"\nknight_arrows = \"curved\"\narrow_max_loss = 0.10\n",
         )
         .expect("write legacy config");
         let legacy = load_config_from_path(&legacy_path);
@@ -2064,7 +2038,6 @@ some_setting = true
         assert_eq!(reloaded.config.analysis.default_node_limit, None);
         assert_eq!(reloaded.config.analysis.arrow_good_loss, 0.02);
         assert_eq!(reloaded.config.analysis.arrow_bad_loss, 0.04);
-        assert_eq!(reloaded.config.analysis.arrow_max_loss, 0.10);
         assert_eq!(reloaded.config.analysis.arrow_min_visit_share, 0.01);
 
         let _ = fs::remove_dir_all(&dir);
@@ -2077,7 +2050,7 @@ some_setting = true
         let path = dir.join("config.toml");
         fs::write(
             &path,
-            "[analysis]\narrow_good_loss = 0.08\narrow_bad_loss = 0.03\narrow_max_loss = 1.5\narrow_min_visit_share = -0.2\ndefault_node_limit = 10000000\n",
+            "[analysis]\narrow_good_loss = 0.08\narrow_bad_loss = 0.03\narrow_min_visit_share = -0.2\ndefault_node_limit = 10000000\n",
         )
         .expect("write config");
 
@@ -2085,7 +2058,6 @@ some_setting = true
         assert!(loaded.warning.is_some());
         assert_eq!(loaded.config.analysis.arrow_good_loss, 0.08);
         assert_eq!(loaded.config.analysis.arrow_bad_loss, 0.08);
-        assert_eq!(loaded.config.analysis.arrow_max_loss, 1.0);
         assert_eq!(loaded.config.analysis.arrow_min_visit_share, 0.0);
 
         let inherits = EngineProfile {

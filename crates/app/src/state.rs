@@ -916,7 +916,6 @@ impl AppState {
             }
             PreferenceUpdate::ArrowGoodLoss(_)
             | PreferenceUpdate::ArrowBadLoss(_)
-            | PreferenceUpdate::ArrowMaxLoss(_)
             | PreferenceUpdate::ArrowMinVisitShare(_)
             | PreferenceUpdate::ResetAnalysisThresholds => {
                 effects.push(Effect::SyncBoard);

@@ -35,7 +35,6 @@ pub enum PreferenceUpdate {
     ShowLc0Stats(bool),
     ArrowGoodLoss(f64),
     ArrowBadLoss(f64),
-    ArrowMaxLoss(f64),
     ArrowMinVisitShare(f64),
     DefaultNodeLimit(Option<u64>),
     ResetAnalysisThresholds,
