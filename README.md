@@ -48,8 +48,8 @@ Download the archive for your platform from the [GitHub Releases](https://github
     ```
     To install system-wide, run `PREFIX=/usr/local sudo -E ./install.sh`. To remove an installation, run `./install.sh --uninstall` (with the same `PREFIX`).
 
-- **macOS (`arm64` Apple Silicon / `x86_64` Intel)** — `luft-<version>-macos-<arch>.zip`
-  - Unzip the archive and drag `Luft.app` into `/Applications`.
+- **macOS (`arm64` Apple Silicon)** — `luft-<version>-macos-arm64.zip`
+  - Unzip the archive and drag `Luft.app` into `/Applications`. (On Intel Macs, build from source below.)
   - Release builds are ad-hoc signed rather than Apple-notarized. If macOS Gatekeeper blocks the first launch, run `xattr -cr /Applications/Luft.app` in Terminal (or Control-click `Luft.app` and choose **Open**).
 
 - **Windows (`x86_64`)** — `luft-<version>-windows-x86_64.zip`
