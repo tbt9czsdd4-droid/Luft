@@ -30,6 +30,8 @@ use std::str::FromStr;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+/// Optional environment variable pointing directly at the bundled `assets/` directory.
+pub const ASSETS_DIR_ENV: &str = "LUFT_ASSETS_DIR";
 /// Piece set used when the configured one is missing.
 pub const DEFAULT_PIECE_SET: &str = "cburnett";
 /// Board theme used when the configured one is missing.
@@ -79,24 +81,114 @@ impl AssetRoots {
     }
 }
 
-/// Find the bundled `assets/` folder: in the working directory, next to the executable, or in
-/// the source checkout (for `cargo run` and tests).
+/// Find the bundled `assets/` folder across portable, installed, macOS `.app`, and source
+/// checkout layouts.
+///
+/// Search order:
+/// 1. `LUFT_ASSETS_DIR` environment variable, when set.
+/// 2. `./assets` in the current working directory.
+/// 3. Relative to the executable (and its canonical target if symlinked):
+///    - `<exe_dir>/assets` (portable `.tar.gz` / `.zip` archive)
+///    - `<exe_dir>/../Resources/assets` (macOS `Luft.app` bundle)
+///    - `<exe_dir>/../share/luft/assets` (Unix prefix install, e.g. `~/.local` or `/usr/local`)
+/// 4. Platform data directories (`$XDG_DATA_HOME/luft/assets`, `$HOME/.local/share/luft/assets`,
+///    and `$XDG_DATA_DIRS` entries + `/luft/assets` on Unix).
+/// 5. Source checkout (`CARGO_MANIFEST_DIR/../../assets`, for `cargo run` and tests).
 pub fn locate_bundled_assets() -> Option<PathBuf> {
-    let is_assets = |dir: &Path| dir.join("pieces").is_dir();
-    let relative = PathBuf::from("assets");
-    if is_assets(&relative) {
-        return Some(relative);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
+    let env_override = std::env::var_os(ASSETS_DIR_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    let exe = std::env::current_exe().ok();
+    let data_dirs = platform_asset_data_dirs();
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    locate_bundled_assets_from(
+        env_override.as_deref(),
+        cwd.as_deref(),
+        exe.as_deref(),
+        &data_dirs,
+        Some(workspace.as_path()),
+    )
+}
+
+fn is_valid_assets_dir(dir: &Path) -> bool {
+    dir.join("pieces").is_dir()
+}
+
+fn locate_bundled_assets_from(
+    env_override: Option<&Path>,
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    data_dirs: &[PathBuf],
+    workspace_assets: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_override
+        && is_valid_assets_dir(dir)
     {
-        let beside_exe = exe_dir.join("assets");
-        if is_assets(&beside_exe) {
-            return Some(beside_exe);
+        return Some(dir.to_path_buf());
+    }
+
+    if let Some(cwd) = cwd {
+        let relative = cwd.join("assets");
+        if is_valid_assets_dir(&relative) {
+            return Some(relative);
         }
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    is_assets(&workspace).then_some(workspace)
+
+    if let Some(exe) = exe {
+        let mut exe_candidates = vec![exe.to_path_buf()];
+        if let Ok(canonical) = fs::canonicalize(exe)
+            && canonical != exe
+        {
+            exe_candidates.push(canonical);
+        }
+        for exe_path in exe_candidates {
+            if let Some(exe_dir) = exe_path.parent() {
+                for candidate in [
+                    exe_dir.join("assets"),
+                    exe_dir.join("../Resources/assets"),
+                    exe_dir.join("../share/luft/assets"),
+                ] {
+                    if is_valid_assets_dir(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    for dir in data_dirs {
+        if is_valid_assets_dir(dir) {
+            return Some(dir.clone());
+        }
+    }
+
+    workspace_assets
+        .filter(|dir| is_valid_assets_dir(dir))
+        .map(Path::to_path_buf)
+}
+
+fn platform_asset_data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(unix)]
+    {
+        if let Some(xdg_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(xdg_home).join("luft/assets"));
+        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(home).join(".local/share/luft/assets"));
+        }
+
+        let xdg_dirs = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| std::ffi::OsString::from("/usr/local/share:/usr/share"));
+        for base in std::env::split_paths(&xdg_dirs) {
+            if !base.as_os_str().is_empty() {
+                dirs.push(base.join("luft/assets"));
+            }
+        }
+    }
+    dirs
 }
 
 /// A folder holding all 12 piece SVGs.
@@ -597,5 +689,74 @@ mod tests {
         assert_eq!(&ids[..FEATURED_BOARD_THEMES.len()], FEATURED_BOARD_THEMES);
         assert!(themes.iter().any(|t| t.texture.is_some()));
         assert!(bundled.join("boards/textures/LICENSE").is_file());
+    }
+
+    #[test]
+    fn locate_bundled_assets_supports_portable_macos_unix_xdg_and_env_layouts() {
+        let root = temp_root("locate-layouts");
+
+        // 1. Portable layout: <dir>/luft + <dir>/assets/pieces
+        let portable = root.join("portable");
+        let portable_assets = portable.join("assets");
+        fs::create_dir_all(portable_assets.join("pieces")).unwrap();
+        let portable_exe = portable.join("luft");
+        assert_eq!(
+            locate_bundled_assets_from(None, None, Some(&portable_exe), &[], None),
+            Some(portable_assets.clone())
+        );
+
+        // 2. macOS .app layout: Luft.app/Contents/MacOS/luft -> ../Resources/assets
+        let app_macos = root.join("Luft.app/Contents/MacOS");
+        let app_assets = root.join("Luft.app/Contents/Resources/assets");
+        fs::create_dir_all(&app_macos).unwrap();
+        fs::create_dir_all(app_assets.join("pieces")).unwrap();
+        let app_exe = app_macos.join("luft");
+        let found_app = locate_bundled_assets_from(None, None, Some(&app_exe), &[], None).unwrap();
+        assert_eq!(
+            fs::canonicalize(found_app).unwrap(),
+            fs::canonicalize(&app_assets).unwrap()
+        );
+
+        // 3. Unix prefix install: <prefix>/bin/luft -> ../share/luft/assets
+        let prefix_bin = root.join("prefix/bin");
+        let prefix_assets = root.join("prefix/share/luft/assets");
+        fs::create_dir_all(&prefix_bin).unwrap();
+        fs::create_dir_all(prefix_assets.join("pieces")).unwrap();
+        let prefix_exe = prefix_bin.join("luft");
+        let found_prefix =
+            locate_bundled_assets_from(None, None, Some(&prefix_exe), &[], None).unwrap();
+        assert_eq!(
+            fs::canonicalize(found_prefix).unwrap(),
+            fs::canonicalize(&prefix_assets).unwrap()
+        );
+
+        // 4. XDG data dir fallback when exe dir has no adjacent assets
+        let lonely_exe = root.join("elsewhere/bin/luft");
+        let xdg_assets = root.join("xdg/luft/assets");
+        fs::create_dir_all(xdg_assets.join("pieces")).unwrap();
+        assert_eq!(
+            locate_bundled_assets_from(
+                None,
+                None,
+                Some(&lonely_exe),
+                std::slice::from_ref(&xdg_assets),
+                None
+            ),
+            Some(xdg_assets.clone())
+        );
+
+        // 5. LUFT_ASSETS_DIR override takes precedence over cwd and exe dir
+        let override_assets = root.join("override-assets");
+        fs::create_dir_all(override_assets.join("pieces")).unwrap();
+        assert_eq!(
+            locate_bundled_assets_from(
+                Some(&override_assets),
+                Some(&portable),
+                Some(&portable_exe),
+                std::slice::from_ref(&xdg_assets),
+                None
+            ),
+            Some(override_assets)
+        );
     }
 }

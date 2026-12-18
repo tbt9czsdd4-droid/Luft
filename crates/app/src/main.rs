@@ -1,5 +1,7 @@
 //! Luft desktop chess analysis GUI.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(all(feature = "dev-mcp", not(debug_assertions)))]
 compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in release builds.");
 
