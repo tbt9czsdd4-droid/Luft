@@ -951,6 +951,7 @@ export component PreferencesWindow inherits Window {
     in property <int> score-pov-index: 0;
     // 0 = Left, 1 = Right, 2 = Hidden.
     in property <int> eval-bar-index: 0;
+    in property <bool> scroll-wheel-navigation: true;
     in property <string> config-path: "";
 
     // Board & Pieces tab state.
@@ -1001,7 +1002,7 @@ export component PreferencesWindow inherits Window {
     in property <string> engine-hash-subtitle: "Transposition table size in MB (alpha-beta)";
     in-out property <string> engine-multipv-text: "";
     in property <string> engine-multipv-placeholder: "Default";
-    in property <string> engine-multipv-subtitle: "Number of candidate lines (Nibbler default is 3 for alpha-beta)";
+    in property <string> engine-multipv-subtitle: "Number of candidate lines (default is 3 for alpha-beta)";
     in-out property <string> engine-syzygy-text: "";
     in-out property <string> engine-weights-text: "";
     in-out property <string> engine-backend-text: "";
@@ -1048,6 +1049,7 @@ export component PreferencesWindow inherits Window {
     // Callbacks into Rust.
     callback score-pov-selected(int);
     callback eval-bar-selected(int);
+    callback scroll-wheel-navigation-toggled(bool);
     callback piece-set-selected(string);
     callback board-theme-selected(string);
     callback board-coordinates-selected(int);
@@ -1379,6 +1381,15 @@ export component PreferencesWindow inherits Window {
                                 }
 
                                 PrefCard {
+                                    ToggleRow {
+                                        title: "Scroll wheel move navigation";
+                                        subtitle: "Scroll down over the board for next move, scroll up for previous move";
+                                        checked: root.scroll-wheel-navigation;
+                                        toggled(v) => { root.scroll-wheel-navigation-toggled(v); }
+                                    }
+                                }
+
+                                PrefCard {
                                     Text {
                                         text: "Configuration file";
                                         color: #f1f5f9;
@@ -1652,6 +1663,12 @@ export component PreferencesWindow inherits Window {
                                         }
                                     }
 
+                                    if root.piece-set-rows.length == 0 : Text {
+                                        text: "Loading piece sets…";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                    }
+
                                     VerticalLayout {
                                         spacing: 8px;
 
@@ -1687,6 +1704,12 @@ export component PreferencesWindow inherits Window {
                                             font-size: 12px;
                                             font-weight: 600;
                                         }
+                                    }
+
+                                    if root.featured-theme-rows.length == 0 && root.more-theme-rows.length == 0 : Text {
+                                        text: "Loading board themes…";
+                                        color: #8b949e;
+                                        font-size: 11px;
                                     }
 
                                     if root.featured-theme-rows.length > 0 : Text {
@@ -2010,7 +2033,7 @@ export component PreferencesWindow inherits Window {
                                     }
 
                                     ToggleRow {
-                                        title: "Nibbler analysis defaults";
+                                        title: "Analysis defaults";
                                         subtitle: "Apply UCI_ShowWDL, Contempt=0, MultiPV=3 (alpha-beta) or VerboseMoveStats & MultiPV=500 (Lc0) unless overridden below";
                                         checked: root.engine-nibbler-defaults;
                                         toggled(v) => { root.engine-nibbler-defaults-toggled(v); }

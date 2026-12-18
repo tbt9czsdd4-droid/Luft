@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use luft::{
@@ -20,22 +20,23 @@ use luft::{
     EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide,
     EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, Key, KeyChord,
     Keymap, LineHover, LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN,
-    MAX_VISIBLE_LOG_ROWS, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand,
-    MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet,
-    PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory, ShortcutScope,
-    UciOptionValue, arrow_layer, direction_from_index, direction_to_index,
-    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
-    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
-    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
-    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
-    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
-    outside_coordinate_labels, parse_chess_url, parse_cli_args, parse_engine_node_limit,
-    parse_loss_input, parse_node_limit, parse_spin_input, parse_visit_share_percent_input,
-    piece_asset_code, piece_set_display_name, project_analysis_rows, project_eval_graph,
-    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
-    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
-    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
+    MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
+    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
+    ScorePov, ShortcutCategory, ShortcutScope, UciOptionValue, WindowConfig, arrow_layer,
+    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
+    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
+    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
+    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
+    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
+    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
+    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_set_display_name,
+    project_analysis_rows, project_eval_graph, project_menu_state, project_move_context_menu,
+    project_move_list, project_promotion_choices, project_shortcut_cheat_sheet,
+    project_shortcuts_overview, project_squares, project_uci_option_rows, project_user_drawings,
+    promotion_role_from_index, resolve_board_theme, resolve_piece_set, sides_from_index,
+    sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, EngineKind, Nag, NodeId, Square};
 use luft_engine::{
@@ -62,6 +63,12 @@ use ui::{
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
+/// Delay after the last window resize before persisting `[window]` to `config.toml`.
+const WINDOW_GEOMETRY_SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
+/// Logical-pixel threshold before smooth trackpad deltas step one move.
+const SCROLL_WHEEL_THRESHOLD_PX: f32 = 20.0;
+/// Idle gap after which accumulated partial trackpad scroll deltas reset.
+const SCROLL_WHEEL_RESET_WINDOW: Duration = Duration::from_millis(250);
 /// Engine output is drained and the analysis view refreshed at most this often.
 const ENGINE_DRAIN_INTERVAL: Duration = Duration::from_millis(150);
 /// Prefix of `menu-action` ids that select an engine profile (`engine:<id>`).
@@ -132,17 +139,19 @@ struct AssetCatalog {
 /// ~3–4 MiB per full-resolution texture).
 const BOARD_SWATCH_MAX_PX: u32 = 96;
 
-/// Downsample a full-resolution board texture into a compact preview swatch via box filtering so
-/// Preferences does not hold dozens of MiB of decoded full-res textures in RAM.
+/// Downsample a full-resolution board texture into a compact `Send`-safe pixel buffer via box
+/// filtering so Preferences can decode textures off the UI thread and avoid holding dozens of MiB
+/// of full-res textures in RAM.
 #[allow(clippy::cast_possible_truncation)]
-fn downsample_texture_swatch(image: &Image, max_side: u32) -> Image {
-    let Some(src) = image.to_rgba8() else {
-        return image.clone();
-    };
+fn downsample_texture_swatch_buffer(
+    image: &Image,
+    max_side: u32,
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let src = image.to_rgba8()?;
     let sw = src.width();
     let sh = src.height();
     if sw == 0 || sh == 0 || (sw <= max_side && sh <= max_side) {
-        return image.clone();
+        return Some(src);
     }
     let (dw, dh) = if sw >= sh {
         (
@@ -199,12 +208,47 @@ fn downsample_texture_swatch(image: &Image, max_side: u32) -> Image {
             );
         }
     }
-    Image::from_rgba8(dst)
+    Some(dst)
+}
+
+#[cfg(test)]
+fn downsample_texture_swatch(image: &Image, max_side: u32) -> Image {
+    downsample_texture_swatch_buffer(image, max_side)
+        .map_or_else(|| image.clone(), Image::from_rgba8)
+}
+
+struct LoadedAssetCatalog {
+    piece_sets: Vec<PieceSet>,
+    board_themes: Vec<(
+        BoardTheme,
+        Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    )>,
 }
 
 impl AssetCatalog {
-    fn discover(roots: &AssetRoots) -> Self {
-        let piece_sets = find_piece_sets(roots)
+    fn discover_off_thread(roots: &AssetRoots) -> LoadedAssetCatalog {
+        let piece_sets = find_piece_sets(roots);
+        let (themes, _warnings) = find_board_themes(roots);
+        let board_themes = themes
+            .into_iter()
+            .map(|theme| {
+                let swatch = theme.texture.as_deref().and_then(|path| {
+                    Image::load_from_path(path)
+                        .ok()
+                        .and_then(|img| downsample_texture_swatch_buffer(&img, BOARD_SWATCH_MAX_PX))
+                });
+                (theme, swatch)
+            })
+            .collect();
+        LoadedAssetCatalog {
+            piece_sets,
+            board_themes,
+        }
+    }
+
+    fn from_loaded(loaded: LoadedAssetCatalog) -> Self {
+        let piece_sets = loaded
+            .piece_sets
             .into_iter()
             .map(|set| {
                 let preview_light =
@@ -218,24 +262,23 @@ impl AssetCatalog {
                 }
             })
             .collect();
-
-        let (themes, _warnings) = find_board_themes(roots);
-        let board_themes = themes
+        let board_themes = loaded
+            .board_themes
             .into_iter()
-            .map(|theme| {
-                let texture = theme.texture.as_deref().and_then(|path| {
-                    Image::load_from_path(path)
-                        .ok()
-                        .map(|img| downsample_texture_swatch(&img, BOARD_SWATCH_MAX_PX))
-                });
-                BoardThemeEntry { theme, texture }
+            .map(|(theme, swatch)| BoardThemeEntry {
+                theme,
+                texture: swatch.map(Image::from_rgba8),
             })
             .collect();
-
         Self {
             piece_sets,
             board_themes,
         }
+    }
+
+    #[cfg(test)]
+    fn discover(roots: &AssetRoots) -> Self {
+        Self::from_loaded(Self::discover_off_thread(roots))
     }
 }
 
@@ -633,6 +676,8 @@ struct UiController {
     active_theme: BoardTheme,
     active_theme_texture: Option<Image>,
     asset_catalog: Option<AssetCatalog>,
+    asset_catalog_rx: Option<std::sync::mpsc::Receiver<LoadedAssetCatalog>>,
+    board_catalog_synced_selection: Option<(String, String)>,
     move_list: MoveListView,
     /// Cached main-line evaluation graph projection for hit-testing clicks/hovers.
     eval_graph: EvalGraphView,
@@ -711,6 +756,14 @@ struct UiController {
     shortcut_recording_id: Option<String>,
     /// Last inline status or error message shown in Preferences -> Shortcuts (`(message, is_error)`).
     shortcut_notice: Option<(String, bool)>,
+    /// Most recent non-maximized, non-minimized logical `(width, height)` seen on `MainWindow`.
+    window_geometry_last_normal: Option<(u32, u32)>,
+    /// Pending resized `[window]` geometry waiting for [`WINDOW_GEOMETRY_SAVE_DEBOUNCE`] to elapse.
+    window_geometry_pending: Option<(WindowConfig, Instant)>,
+    /// Accumulated smooth-scroll delta (logical px) for mouse/trackpad move navigation.
+    wheel_scroll_accum: f32,
+    /// Timestamp of the last scroll-wheel move-navigation event.
+    wheel_scroll_last: Option<Instant>,
 }
 
 impl UiController {
@@ -761,6 +814,11 @@ impl UiController {
         state.apply_config_defaults(config.config());
         let (keymap, _) = Keymap::from_overrides(&config.config().shortcuts);
         let move_list = project_move_list(&state);
+        let initial_normal_window =
+            match (config.config().window.width, config.config().window.height) {
+                (Some(w), Some(h)) => Some((w, h)),
+                _ => None,
+            };
         Self {
             state,
             config,
@@ -771,6 +829,8 @@ impl UiController {
             active_theme,
             active_theme_texture: None,
             asset_catalog: None,
+            asset_catalog_rx: None,
+            board_catalog_synced_selection: None,
             move_list,
             eval_graph: EvalGraphView::default(),
             eval_graph_hover: None,
@@ -824,6 +884,132 @@ impl UiController {
             uci_option_rows_model: Rc::new(VecModel::default()),
             shortcut_recording_id: None,
             shortcut_notice: None,
+            window_geometry_last_normal: initial_normal_window,
+            window_geometry_pending: None,
+            wheel_scroll_accum: 0.0,
+            wheel_scroll_last: None,
+        }
+    }
+
+    fn handle_board_wheel_scroll(&mut self, delta_y: f32, window: &MainWindow) {
+        if !self.config.config().general.scroll_wheel_navigation
+            || !delta_y.is_finite()
+            || delta_y == 0.0
+        {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .wheel_scroll_last
+            .is_some_and(|prev| now.duration_since(prev) > SCROLL_WHEEL_RESET_WINDOW)
+            || (self.wheel_scroll_accum != 0.0
+                && self.wheel_scroll_accum.signum() != delta_y.signum())
+        {
+            self.wheel_scroll_accum = 0.0;
+        }
+        self.wheel_scroll_last = Some(now);
+
+        let step = if delta_y.abs() >= SCROLL_WHEEL_THRESHOLD_PX {
+            self.wheel_scroll_accum = 0.0;
+            Some(delta_y)
+        } else {
+            self.wheel_scroll_accum += delta_y;
+            if self.wheel_scroll_accum.abs() >= SCROLL_WHEEL_THRESHOLD_PX {
+                let total = self.wheel_scroll_accum;
+                self.wheel_scroll_accum = 0.0;
+                Some(total)
+            } else {
+                None
+            }
+        };
+
+        if let Some(dir) = step {
+            let action = if dir < 0.0 {
+                Action::NextMove
+            } else {
+                Action::PrevMove
+            };
+            self.dispatch(window, action);
+        }
+    }
+
+    fn read_window_geometry(&mut self, window: &MainWindow) -> Option<WindowConfig> {
+        let slint_win = window.window();
+        if slint_win.is_minimized() {
+            return None;
+        }
+        let maximized = slint_win.is_maximized();
+        let scale = slint_win.scale_factor();
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let logical = slint_win.size().to_logical(scale);
+        let raw_w = logical.width.round();
+        let raw_h = logical.height.round();
+        let valid_size = raw_w.is_finite()
+            && raw_h.is_finite()
+            && raw_w >= MIN_WINDOW_WIDTH as f32
+            && raw_h >= MIN_WINDOW_HEIGHT as f32
+            && raw_w <= MAX_WINDOW_WIDTH as f32
+            && raw_h <= MAX_WINDOW_HEIGHT as f32;
+
+        if !maximized {
+            if !valid_size {
+                return None;
+            }
+            let normal = (raw_w as u32, raw_h as u32);
+            self.window_geometry_last_normal = Some(normal);
+            return Some(WindowConfig {
+                width: Some(normal.0),
+                height: Some(normal.1),
+                maximized: false,
+            });
+        }
+
+        let (width, height) = self
+            .window_geometry_last_normal
+            .unwrap_or_else(|| self.config.config().window.effective_size());
+        Some(WindowConfig {
+            width: Some(width),
+            height: Some(height),
+            maximized: true,
+        })
+    }
+
+    fn should_persist_window_geometry(&self, candidate: WindowConfig) -> bool {
+        !self.config.broken_file_on_disk()
+            && !candidate.effective_matches(&self.config.config().window)
+    }
+
+    fn poll_window_geometry(&mut self, window: &MainWindow) {
+        let Some(current) = self.read_window_geometry(window) else {
+            return;
+        };
+        if !self.should_persist_window_geometry(current) {
+            self.window_geometry_pending = None;
+            return;
+        }
+        match self.window_geometry_pending {
+            Some((pending, since)) if pending == current => {
+                if since.elapsed() >= WINDOW_GEOMETRY_SAVE_DEBOUNCE {
+                    self.window_geometry_pending = None;
+                    let _ = self.config.set_window_geometry(current);
+                }
+            }
+            _ => {
+                self.window_geometry_pending = Some((current, Instant::now()));
+            }
+        }
+    }
+
+    fn save_window_geometry_now(&mut self, window: &MainWindow) {
+        self.window_geometry_pending = None;
+        if let Some(current) = self.read_window_geometry(window)
+            && self.should_persist_window_geometry(current)
+        {
+            let _ = self.config.set_window_geometry(current);
         }
     }
 
@@ -832,10 +1018,51 @@ impl UiController {
         self.active_theme_texture = texture;
     }
 
+    #[cfg(test)]
     fn ensure_asset_catalog(&mut self) -> &AssetCatalog {
         let roots = &self.asset_roots;
         self.asset_catalog
             .get_or_insert_with(|| AssetCatalog::discover(roots))
+    }
+
+    fn start_asset_catalog_load(&mut self) {
+        if self.asset_catalog.is_some() || self.asset_catalog_rx.is_some() {
+            return;
+        }
+        let roots = self.asset_roots.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.asset_catalog_rx = Some(rx);
+        let spawn = std::thread::Builder::new()
+            .name("luft-asset-catalog".to_owned())
+            .spawn(move || {
+                let loaded = AssetCatalog::discover_off_thread(&roots);
+                let _ = tx.send(loaded);
+            });
+        if spawn.is_err() {
+            self.asset_catalog_rx = None;
+        }
+    }
+
+    fn poll_asset_catalog(&mut self) -> bool {
+        let Some(rx) = &self.asset_catalog_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(loaded) => {
+                self.asset_catalog_rx = None;
+                self.asset_catalog = Some(AssetCatalog::from_loaded(loaded));
+                self.board_catalog_synced_selection = None;
+                if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+                    self.sync_board_preferences(&pref, false);
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.asset_catalog_rx = None;
+                false
+            }
+        }
     }
 
     fn set_preferences_window(&mut self, pref: slint::Weak<PreferencesWindow>) {
@@ -891,6 +1118,7 @@ impl UiController {
 
     fn sync_all(&mut self, window: &MainWindow) {
         self.bind_persistent_models(window);
+        window.set_scroll_wheel_navigation(self.config.config().general.scroll_wheel_navigation);
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
@@ -1090,7 +1318,9 @@ impl UiController {
 
     fn sync_engine_menu(&self, window: &MainWindow) {
         let config = self.config.config();
-        let active = config.active_engine_profile().map(|p| p.id.as_str());
+        let active_profile = config.active_engine_profile();
+        let active = active_profile.map(|p| p.id.as_str());
+        let active_name = active_profile.map_or("", EngineProfile::display_name);
         let items: Vec<EngineMenuItem> = config
             .engines
             .iter()
@@ -1101,6 +1331,7 @@ impl UiController {
             })
             .collect();
         window.set_engine_profiles(ModelRc::new(VecModel::from(items)));
+        window.set_active_engine_name(SharedString::from(active_name));
     }
 
     /// Live `MultiPV` state for the running alpha-beta engine when it advertises `MultiPV`.
@@ -2339,10 +2570,19 @@ impl UiController {
             .unwrap_or_default();
         pref.set_user_assets_hint(SharedString::from(hint));
 
-        if !load_catalog && self.asset_catalog.is_none() {
+        if self.asset_catalog.is_none() {
+            if load_catalog {
+                self.start_asset_catalog_load();
+            }
             return;
         }
-        let catalog = self.ensure_asset_catalog();
+        let selection = (active_pieces_id.clone(), active_theme_id.clone());
+        if self.board_catalog_synced_selection.as_ref() == Some(&selection) {
+            return;
+        }
+        let Some(catalog) = self.asset_catalog.as_ref() else {
+            return;
+        };
 
         let piece_rows = chunk_piece_sets(&catalog.piece_sets, &active_pieces_id);
         pref.set_piece_set_rows(ModelRc::new(VecModel::from(piece_rows)));
@@ -2367,6 +2607,7 @@ impl UiController {
             &active_theme_id,
             MORE_THEME_GRID_COLS,
         ))));
+        self.board_catalog_synced_selection = Some(selection);
     }
 
     fn selected_engine_profile(&self) -> Option<EngineProfile> {
@@ -2710,12 +2951,11 @@ impl UiController {
             .or_else(|| multipv_def.map(|d| d.to_string()))
             .unwrap_or_else(|| "Default".to_owned());
         pref.set_engine_multipv_placeholder(SharedString::from(multipv_placeholder));
-        pref.set_engine_multipv_subtitle(SharedString::from(match (multipv_def, multipv_nib) {
-            (Some(d), Some(nib)) => format!(
-                "Candidate lines · Default: {d} · Nibbler: {nib} · Range: {multipv_min}–{multipv_max}"
-            ),
-            (Some(d), None) => format!("Candidate lines · Default: {d} · Range: {multipv_min}–{multipv_max}"),
-            _ => "Number of candidate lines (Nibbler default is 3 for alpha-beta)".to_owned(),
+        pref.set_engine_multipv_subtitle(SharedString::from(match multipv_def {
+            Some(d) => {
+                format!("Candidate lines · Default: {d} · Range: {multipv_min}–{multipv_max}")
+            }
+            None => "Number of candidate lines (default is 3 for alpha-beta)".to_owned(),
         }));
 
         let syzygy = uci_option_string(&profile.uci_options, "SyzygyPath").unwrap_or_default();
@@ -2762,6 +3002,7 @@ impl UiController {
             .and_then(|i| i32::try_from(i).ok())
             .unwrap_or(0);
         pref.set_eval_bar_index(eval_bar_idx);
+        pref.set_scroll_wheel_navigation(cfg.general.scroll_wheel_navigation);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
@@ -2846,12 +3087,13 @@ impl UiController {
         if let Some(tab_index) = tab {
             pref.set_active_tab(tab_index);
         }
-        self.sync_preferences(&pref, true, true);
+        self.sync_preferences(&pref, false, true);
         if let Err(err) = pref.show() {
             eprintln!("luft: failed to open Preferences window: {err}");
         } else {
             pref.invoke_focus_window();
         }
+        self.start_asset_catalog_load();
     }
 
     fn open_preferences(&mut self) {
@@ -2863,6 +3105,11 @@ impl UiController {
         let result = match update {
             PreferenceUpdate::ScorePov(pov) => Some(self.config.set_score_pov(*pov)),
             PreferenceUpdate::EvalBar(placement) => Some(self.config.set_eval_bar(*placement)),
+            PreferenceUpdate::ScrollWheelNavigation(enabled) => {
+                self.wheel_scroll_accum = 0.0;
+                window.set_scroll_wheel_navigation(*enabled);
+                Some(self.config.set_scroll_wheel_navigation(*enabled))
+            }
             PreferenceUpdate::BoardPieces(id) => {
                 let dir = self
                     .asset_catalog
@@ -4261,6 +4508,25 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_board_wheel_scrolled(move |delta_y| {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .handle_board_wheel_scroll(delta_y, &win);
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(&controller);
+        window.on_engine_configure_requested(move || {
+            controller.borrow_mut().open_preferences_on_tab(Some(2));
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_board_right_down(move |nx, ny, ctrl_mod, meta, alt, shift| {
             let Some(win) = win_weak.upgrade() else {
                 return;
@@ -5261,6 +5527,18 @@ fn wire_preferences_callbacks(
                     &controller,
                 );
             }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_scroll_wheel_navigation_toggled(move |enabled| {
+            dispatch_pref(
+                PreferenceUpdate::ScrollWheelNavigation(enabled),
+                &main_weak,
+                &controller,
+            );
         });
     }
 
@@ -6810,14 +7088,31 @@ fn wire_engine_log_callbacks(
     }
 }
 
+fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
+    let (width, height) = geometry.effective_size();
+    window.set_initial_width(width as f32);
+    window.set_initial_height(height as f32);
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(width as f32, height as f32));
+    if geometry.maximized {
+        window.window().set_maximized(true);
+    }
+}
+
 fn wire_secondary_window_shutdown(
     main_window: &MainWindow,
     pref_window: &PreferencesWindow,
     engine_log_window: &EngineLogWindow,
+    controller: Rc<RefCell<UiController>>,
 ) {
+    let main_weak = main_window.as_weak();
     let pref_weak = pref_window.as_weak();
     let log_weak = engine_log_window.as_weak();
     main_window.window().on_close_requested(move || {
+        if let Some(main_win) = main_weak.upgrade() {
+            controller.borrow_mut().save_window_geometry_now(&main_win);
+        }
         if let Some(pref) = pref_weak.upgrade() {
             let _ = pref.hide();
         }
@@ -6849,6 +7144,8 @@ fn main() -> Result<()> {
     let window = MainWindow::new().context("failed to create Slint main window")?;
     // Match the Wayland/X11 desktop entry (`luft.desktop`) before any window is shown.
     let _ = slint::set_xdg_app_id(APP_ID);
+    let saved_window_geometry = controller.borrow().config.config().window;
+    apply_saved_window_geometry(&window, saved_window_geometry);
     let pref_window =
         PreferencesWindow::new().context("failed to create Slint Preferences window")?;
     let engine_log_window =
@@ -6865,7 +7162,20 @@ fn main() -> Result<()> {
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
     wire_engine_log_callbacks(&window, &engine_log_window, Rc::clone(&controller));
-    wire_secondary_window_shutdown(&window, &pref_window, &engine_log_window);
+    wire_secondary_window_shutdown(
+        &window,
+        &pref_window,
+        &engine_log_window,
+        Rc::clone(&controller),
+    );
+    if saved_window_geometry.maximized {
+        let win_weak = window.as_weak();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(win) = win_weak.upgrade() {
+                win.window().set_maximized(true);
+            }
+        });
+    }
     let file_io_timer = Timer::default();
     {
         let win_weak = window.as_weak();
@@ -6876,6 +7186,8 @@ fn main() -> Result<()> {
                 ctrl.poll_file_io(&win);
                 ctrl.poll_link_import(&win);
                 ctrl.poll_engine_probes(&win);
+                ctrl.poll_asset_catalog();
+                ctrl.poll_window_geometry(&win);
             }
         });
     }
@@ -6890,7 +7202,9 @@ fn main() -> Result<()> {
         });
     }
 
-    window.run().context("Slint event loop exited with error")
+    let run_result = window.run().context("Slint event loop exited with error");
+    controller.borrow_mut().save_window_geometry_now(&window);
+    run_result
 }
 
 #[cfg(test)]
@@ -8308,8 +8622,18 @@ mod tests {
         wire_ui_callbacks(&window, Rc::clone(&controller));
         wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
 
-        // Opening Preferences populates piece-set and board-theme swatch grids lazily.
+        // Opening Preferences shows immediately without blocking on board texture decoding;
+        // the background asset catalog worker finishes off-thread and populates swatch grids.
         controller.borrow_mut().open_preferences();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while controller.borrow().asset_catalog.is_none() {
+            controller.borrow_mut().poll_asset_catalog();
+            assert!(
+                Instant::now() < deadline,
+                "background asset catalog load timed out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(pref.get_piece_set_rows().row_count() >= 3);
         assert_eq!(pref.get_featured_theme_rows().row_count(), 1);
         assert!(pref.get_more_theme_rows().row_count() >= 4);
@@ -11491,6 +11815,216 @@ mod tests {
                 .uci_options
                 .is_empty()
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_window_size_restores_at_startup_and_persists_on_close() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct WindowSizePlatform;
+        impl slint::platform::Platform for WindowSizePlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(WindowSizePlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-window-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let make_ctrl = |store: ConfigStore| {
+            UiController::with_sinks(
+                PieceAtlas::new(),
+                store,
+                Box::new(RecordingClipboard {
+                    writes: Rc::new(RefCell::new(Vec::new())),
+                    next_read: Rc::new(RefCell::new(None)),
+                    read_count: Rc::new(RefCell::new(0)),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+        };
+
+        // 1. Default size on first launch does not create config.toml unnecessarily.
+        let window = MainWindow::new().expect("headless MainWindow");
+        let mut ctrl = make_ctrl(ConfigStore::load_from_path(cfg_path.clone()));
+        apply_saved_window_geometry(&window, ctrl.config.config().window);
+        ctrl.save_window_geometry_now(&window);
+        assert!(!cfg_path.exists());
+
+        // 2. Resizing the window and closing persists the new size to config.toml.
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(1360.0, 840.0));
+        ctrl.save_window_geometry_now(&window);
+        assert!(cfg_path.exists());
+
+        // 3. Reloading config on the next launch restores 1360x840 onto MainWindow.
+        let reloaded_store = ConfigStore::load_from_path(cfg_path.clone());
+        let saved = reloaded_store.config().window;
+        assert_eq!(
+            saved,
+            WindowConfig {
+                width: Some(1360),
+                height: Some(840),
+                maximized: false,
+            }
+        );
+        let next_window = MainWindow::new().expect("second MainWindow");
+        apply_saved_window_geometry(&next_window, saved);
+        assert_eq!(next_window.get_initial_width(), 1360.0);
+        assert_eq!(next_window.get_initial_height(), 840.0);
+        assert_eq!(
+            next_window.window().size(),
+            slint::PhysicalSize::new(1360, 840)
+        );
+
+        // 4. Broken config on disk is never overwritten by closing the window.
+        std::fs::write(&cfg_path, "not valid = [toml").expect("write broken config");
+        let mut broken_ctrl = make_ctrl(ConfigStore::load_from_path(cfg_path.clone()));
+        assert!(broken_ctrl.config.broken_file_on_disk());
+        next_window
+            .window()
+            .set_size(slint::LogicalSize::new(1500.0, 920.0));
+        broken_ctrl.save_window_geometry_now(&next_window);
+        assert_eq!(
+            std::fs::read_to_string(&cfg_path).expect("read broken"),
+            "not valid = [toml"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_engine_dropdown_and_scroll_wheel_navigation_with_preference_toggle() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct ScrollAndEnginePlatform;
+        impl slint::platform::Platform for ScrollAndEnginePlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(ScrollAndEnginePlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-scroll-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let mut store = ConfigStore::load_from_path(cfg_path.clone());
+        assert!(store.config().general.scroll_wheel_navigation);
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish 17".to_owned(),
+                path: PathBuf::from("/usr/bin/stockfish"),
+                ..EngineProfile::default()
+            })
+            .expect("add stockfish");
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "lc0".to_owned(),
+                name: "Lc0".to_owned(),
+                path: PathBuf::from("/usr/bin/lc0"),
+                kind: EngineKindOverride::Mcts,
+                ..EngineProfile::default()
+            })
+            .expect("add lc0");
+
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            PieceAtlas::new(),
+            store,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        controller
+            .borrow_mut()
+            .sync_preferences(&pref, false, false);
+
+        // 1. Engine dropdown reflects active engine and switches via menu-action.
+        assert_eq!(window.get_active_engine_name().as_str(), "Stockfish 17");
+        window.invoke_menu_action(SharedString::from("engine:lc0"));
+        assert_eq!(window.get_active_engine_name().as_str(), "Lc0");
+
+        // Clicking "Configure engines…" opens Preferences directly to the Engines tab (index 2).
+        window.invoke_engine_configure_requested();
+        assert_eq!(pref.get_active_tab(), 2);
+
+        // 2. Scroll wheel navigation is on by default: down -> next move, up -> previous move.
+        assert!(window.get_scroll_wheel_navigation());
+        assert!(pref.get_scroll_wheel_navigation());
+        let tree = luft_core::parse_pgn("1. e4 e5 2. Nf3 Nc6 *").expect("parse test game");
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: dir.join("game.pgn"),
+                games: vec![tree],
+            },
+        );
+        assert!(window.get_move_is_at_root());
+
+        // Discrete mouse wheel down (-60px) -> 1. e4, then 1... e5.
+        window.invoke_board_wheel_scrolled(-60.0);
+        assert_eq!(window.get_move_status_title().as_str(), "1. e4");
+        window.invoke_board_wheel_scrolled(-60.0);
+        assert_eq!(window.get_move_status_title().as_str(), "1... e5");
+
+        // Smooth trackpad deltas accumulate past threshold (20px) to step once.
+        window.invoke_board_wheel_scrolled(-8.0);
+        assert_eq!(window.get_move_status_title().as_str(), "1... e5");
+        window.invoke_board_wheel_scrolled(-14.0);
+        assert_eq!(window.get_move_status_title().as_str(), "2. Nf3");
+
+        // Discrete mouse wheel up (+60px) -> back to 1... e5.
+        window.invoke_board_wheel_scrolled(60.0);
+        assert_eq!(window.get_move_status_title().as_str(), "1... e5");
+
+        // 3. Toggling off in Preferences disables scroll wheel navigation and persists to disk.
+        pref.invoke_scroll_wheel_navigation_toggled(false);
+        assert!(!window.get_scroll_wheel_navigation());
+        assert!(!pref.get_scroll_wheel_navigation());
+        window.invoke_board_wheel_scrolled(-60.0);
+        assert_eq!(window.get_move_status_title().as_str(), "1... e5");
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert_eq!(reloaded.warning, None);
+        assert!(!reloaded.config.general.scroll_wheel_navigation);
+
+        // Re-enabling restores scroll wheel navigation immediately.
+        pref.invoke_scroll_wheel_navigation_toggled(true);
+        assert!(window.get_scroll_wheel_navigation());
+        window.invoke_board_wheel_scrolled(-60.0);
+        assert_eq!(window.get_move_status_title().as_str(), "2. Nf3");
 
         let _ = std::fs::remove_dir_all(dir);
     }

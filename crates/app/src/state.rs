@@ -849,6 +849,7 @@ impl AppState {
                 }
                 effects.push(Effect::SyncBoard);
             }
+            PreferenceUpdate::ScrollWheelNavigation(_) => {}
             PreferenceUpdate::BoardPieces(_) | PreferenceUpdate::BoardTheme(_) => {
                 effects.push(Effect::SyncBoard);
             }

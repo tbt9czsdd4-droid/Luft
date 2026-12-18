@@ -427,8 +427,10 @@ export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
     icon: @image-url("../../../assets/icons/luft.svg");
-    preferred-width: 1020px;
-    preferred-height: 700px;
+    in property <length> initial-width: 1020px;
+    in property <length> initial-height: 700px;
+    preferred-width: root.initial-width;
+    preferred-height: root.initial-height;
     min-width: 640px;
     min-height: 420px;
     background: #1f2226;
@@ -501,6 +503,8 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-analysis-enabled: false;
     in-out property <bool> menu-engine-io-logging: false;
     in property <[EngineMenuItem]> engine-profiles;
+    in property <string> active-engine-name: "";
+    in property <bool> scroll-wheel-navigation: true;
 
     in-out property <bool> menu-show-engine-stats: false;
     in-out property <bool> menu-show-engine-arrows: true;
@@ -658,6 +662,8 @@ export component MainWindow inherits Window {
     callback eval-graph-clicked(float);
     callback eval-graph-hovered(float);
     callback eval-graph-unhovered();
+    callback engine-configure-requested();
+    callback board-wheel-scrolled(float);
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
     property <length> board-padding: 16px;
@@ -1388,6 +1394,30 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Scroll wheel over the board pane (margins, coordinates, eval bar) navigates moves.
+        board-pane-scroll := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: board-area-width;
+            height: content-height;
+
+            scroll-event(event) => {
+                if (root.scroll-wheel-navigation
+                    && !root.promotion-active
+                    && !root.game-picker-open
+                    && !root.shortcut-help-open
+                    && !root.about-open
+                    && !root.game-analysis-open
+                    && !root.link-import-open
+                    && event.delta-y != 0px) {
+                    key-handler.focus();
+                    root.board-wheel-scrolled(event.delta-y / 1px);
+                    return accept;
+                }
+                reject
+            }
+        }
+
         // Evaluation bar: White's share of `E`, flip-aware; score at the leading side's end.
         if root.eval-bar.visible : Rectangle {
             property <color> white-color: #f2f2f2;
@@ -1657,6 +1687,22 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+
+                scroll-event(event) => {
+                    if (root.scroll-wheel-navigation
+                        && !root.promotion-active
+                        && !root.game-picker-open
+                        && !root.shortcut-help-open
+                        && !root.about-open
+                        && !root.game-analysis-open
+                        && !root.link-import-open
+                        && event.delta-y != 0px) {
+                        key-handler.focus();
+                        root.board-wheel-scrolled(event.delta-y / 1px);
+                        return accept;
+                    }
+                    reject
+                }
             }
 
             // Promotion picker overlay (topmost inside board).
@@ -1733,35 +1779,182 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 spacing: 0px;
 
-                // Header showing current move / game status + clickable Start button.
+                // Header with active engine selector dropdown (+ multi-game badge when applicable).
                 Rectangle {
-                    height: 52px;
+                    height: 40px;
                     background: #1c2027;
 
                     HorizontalLayout {
-                        padding-left: 12px;
+                        padding-left: 10px;
                         padding-right: 10px;
-                        padding-top: 8px;
-                        padding-bottom: 8px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
                         spacing: 8px;
 
-                        VerticalLayout {
+                        engine-dropdown := Rectangle {
                             horizontal-stretch: 1;
-                            spacing: 2px;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: engine-dropdown-touch.pressed ? #262d38
+                                : (engine-dropdown-touch.has-hover ? #252b35 : #181b21);
+                            border-width: 1px;
+                            border-color: engine-dropdown-touch.has-hover ? #475569 : #333944;
 
-                            Text {
-                                text: root.move-status-title;
-                                color: #f1f5f9;
-                                font-size: 14px;
-                                font-weight: 700;
-                                overflow: elide;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 7px;
+
+                                VerticalLayout {
+                                    alignment: center;
+
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: root.active-engine-name == "" ? #475569
+                                            : (root.menu-analysis-enabled ? #3b82f6 : #64748b);
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.active-engine-name != "" ? root.active-engine-name : "Configure engine…";
+                                    color: root.active-engine-name != "" ? #f1f5f9 : #94a3b8;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
                             }
 
-                            Text {
-                                text: root.move-status-subtitle;
-                                color: #94a3b8;
-                                font-size: 11px;
-                                overflow: elide;
+                            engine-dropdown-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    key-handler.focus();
+                                    if (root.engine-profiles.length > 0) {
+                                        engine-selector-popup.show();
+                                    } else {
+                                        root.engine-configure-requested();
+                                    }
+                                }
+                            }
+
+                            engine-selector-popup := PopupWindow {
+                                x: 0px;
+                                y: engine-dropdown.height + 2px;
+                                width: Math.max(engine-dropdown.width, 200px);
+                                height: Math.min(root.engine-profiles.length * 28px + 43px, 240px);
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: #1d2128;
+                                    border-width: 1px;
+                                    border-color: #3b82f6;
+                                    clip: true;
+
+                                    ScrollView {
+                                        width: 100%;
+                                        height: 100%;
+                                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                        vertical-scrollbar-policy: root.engine-profiles.length > 6 ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+
+                                        VerticalLayout {
+                                            padding: 4px;
+                                            spacing: 0px;
+
+                                            for eng in root.engine-profiles : Rectangle {
+                                                height: 28px;
+                                                border-radius: 4px;
+                                                background: eng.active ? #1e3a8a
+                                                    : (eng-opt-touch.has-hover ? #2d3440 : transparent);
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    spacing: 6px;
+
+                                                    Text {
+                                                        width: 12px;
+                                                        text: eng.active ? "✓" : "";
+                                                        color: #ffffff;
+                                                        font-size: 11px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: eng.title;
+                                                        color: eng.active ? #ffffff : #e2e8f0;
+                                                        font-size: 12px;
+                                                        font-weight: eng.active ? 600 : 400;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                eng-opt-touch := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        key-handler.focus();
+                                                        root.menu-action("engine:" + eng.id);
+                                                        engine-selector-popup.close();
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 5px;
+                                                background: transparent;
+
+                                                Rectangle {
+                                                    y: 2px;
+                                                    width: parent.width;
+                                                    height: 1px;
+                                                    background: #333944;
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 28px;
+                                                border-radius: 4px;
+                                                background: eng-cfg-touch.has-hover ? #2d3440 : transparent;
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    spacing: 6px;
+
+                                                    Text {
+                                                        width: 12px;
+                                                        text: "";
+                                                    }
+
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: "Configure engines…";
+                                                        color: #93c5fd;
+                                                        font-size: 12px;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                eng-cfg-touch := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        key-handler.focus();
+                                                        root.engine-configure-requested();
+                                                        engine-selector-popup.close();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -1790,46 +1983,6 @@ export component MainWindow inherits Window {
                                 clicked => {
                                     key-handler.focus();
                                     root.game-picker-requested();
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            width: 52px;
-                            height: 26px;
-                            border-radius: 4px;
-                            background: root.move-is-at-root ? #2563eb : (start-touch.has-hover ? #333b47 : #2b313c);
-                            border-width: 1px;
-                            border-color: root.move-is-at-root ? #3b82f6 : #3b4452;
-
-                            Text {
-                                text: "Start";
-                                color: root.move-is-at-root ? #ffffff : #cbd5e1;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                width: 100%;
-                                height: 100%;
-                            }
-
-                            start-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    key-handler.focus();
-                                    root.nav-first();
-                                }
-                                pointer-event(event) => {
-                                    if (event.kind == PointerEventKind.up
-                                        && event.button == PointerEventButton.right
-                                        && self.mouse-x >= 0px && self.mouse-x <= self.width
-                                        && self.mouse-y >= 0px && self.mouse-y <= self.height) {
-                                        root.open-move-context-menu(
-                                            root.move-root-node-id,
-                                            self.absolute-position.x + self.mouse-x - move-context-menu.absolute-position.x,
-                                            self.absolute-position.y + self.mouse-y - move-context-menu.absolute-position.y
-                                        );
-                                    }
                                 }
                             }
                         }

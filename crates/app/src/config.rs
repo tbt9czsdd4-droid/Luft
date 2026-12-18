@@ -36,6 +36,19 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 /// Environment variable overriding the default OS config file path.
 pub const CONFIG_PATH_ENV: &str = "LUFT_CONFIG";
 
+/// Default main window width in logical pixels (matches `MainWindow` in `main.slint`).
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1020;
+/// Default main window height in logical pixels (matches `MainWindow` in `main.slint`).
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 700;
+/// Minimum allowed main window width in logical pixels.
+pub const MIN_WINDOW_WIDTH: u32 = 640;
+/// Minimum allowed main window height in logical pixels.
+pub const MIN_WINDOW_HEIGHT: u32 = 420;
+/// Maximum allowed main window width in logical pixels.
+pub const MAX_WINDOW_WIDTH: u32 = 16_384;
+/// Maximum allowed main window height in logical pixels.
+pub const MAX_WINDOW_HEIGHT: u32 = 16_384;
+
 static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Manual engine kind override stored in an [`EngineProfile`].
@@ -289,12 +302,25 @@ impl EvalBarPlacement {
     }
 }
 
-/// `[general]` section: score display perspective and default eval-bar placement.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `[general]` section: score display perspective, default eval-bar placement,
+/// and mouse scroll-wheel move navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     pub score_pov: ScorePov,
     pub eval_bar: EvalBarPlacement,
+    /// Scroll down/up over the board to step to next/previous played move (default: `true`).
+    pub scroll_wheel_navigation: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            score_pov: ScorePov::default(),
+            eval_bar: EvalBarPlacement::default(),
+            scroll_wheel_navigation: true,
+        }
+    }
 }
 
 /// `[analysis]` section: engine arrows, arrowhead labels, colour/filter thresholds,
@@ -415,6 +441,70 @@ impl Default for BoardConfig {
     }
 }
 
+/// `[window]` section: persisted main window size (in logical pixels) and maximized state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowConfig {
+    /// Window width in logical pixels (`None` uses [`DEFAULT_WINDOW_WIDTH`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Window height in logical pixels (`None` uses [`DEFAULT_WINDOW_HEIGHT`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Whether the main window was maximized.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
+}
+
+impl WindowConfig {
+    /// True when no custom window geometry or maximized state is recorded.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        self.width.is_none() && self.height.is_none() && !self.maximized
+    }
+
+    /// Effective `(width, height)` in logical pixels, falling back to defaults for missing sides.
+    #[must_use]
+    pub const fn effective_size(&self) -> (u32, u32) {
+        let width = match self.width {
+            Some(w) => w,
+            None => DEFAULT_WINDOW_WIDTH,
+        };
+        let height = match self.height {
+            Some(h) => h,
+            None => DEFAULT_WINDOW_HEIGHT,
+        };
+        (width, height)
+    }
+
+    /// True if both configs produce the exact same restored window size and maximized state.
+    #[must_use]
+    pub fn effective_matches(&self, other: &Self) -> bool {
+        self.effective_size() == other.effective_size() && self.maximized == other.maximized
+    }
+
+    fn normalize(&mut self, warnings: &mut Vec<String>) {
+        if let Some(w) = self.width {
+            let clamped = w.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+            if clamped != w {
+                warnings.push(format!(
+                    "`window.width` ({w}) was out of range {MIN_WINDOW_WIDTH}..={MAX_WINDOW_WIDTH}; clamped to {clamped}"
+                ));
+                self.width = Some(clamped);
+            }
+        }
+        if let Some(h) = self.height {
+            let clamped = h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+            if clamped != h {
+                warnings.push(format!(
+                    "`window.height` ({h}) was out of range {MIN_WINDOW_HEIGHT}..={MAX_WINDOW_HEIGHT}; clamped to {clamped}"
+                ));
+                self.height = Some(clamped);
+            }
+        }
+    }
+}
+
 /// Top-level persisted Luft configuration (`config.toml`).
 ///
 /// Uses `#[serde(default)]` so partial hand-edited files load cleanly and future
@@ -427,6 +517,9 @@ pub struct AppConfig {
     /// Optional `id` of the currently selected [`EngineProfile`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_engine: Option<String>,
+    /// Main window geometry (`[window]`).
+    #[serde(default, skip_serializing_if = "WindowConfig::is_default")]
+    pub window: WindowConfig,
     /// General preferences (`[general]`).
     pub general: GeneralConfig,
     /// Board look (`[board]`).
@@ -446,6 +539,7 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: None,
+            window: WindowConfig::default(),
             general: GeneralConfig::default(),
             board: BoardConfig::default(),
             analysis: AnalysisConfig::default(),
@@ -518,6 +612,7 @@ impl AppConfig {
         }
 
         let board_defaults = BoardConfig::default();
+        self.window.normalize(&mut warnings);
         if self.board.pieces.trim().is_empty() {
             self.board.pieces = board_defaults.pieces;
         }
@@ -715,6 +810,30 @@ impl ConfigStore {
         })
     }
 
+    /// Set `[window]` geometry (clamped to valid logical pixel bounds) and persist it in place.
+    pub fn set_window_geometry(&mut self, mut geometry: WindowConfig) -> Result<Option<PathBuf>> {
+        let mut ignored_warnings = Vec::new();
+        geometry.normalize(&mut ignored_warnings);
+        self.config.window = geometry;
+        self.patch(|doc| {
+            if let Some(width) = geometry.width {
+                set_table_value_keeping_decor(doc, "window", "width", i64::from(width));
+            } else {
+                remove_table_key(doc, "window", "width");
+            }
+            if let Some(height) = geometry.height {
+                set_table_value_keeping_decor(doc, "window", "height", i64::from(height));
+            } else {
+                remove_table_key(doc, "window", "height");
+            }
+            if geometry.maximized {
+                set_table_value_keeping_decor(doc, "window", "maximized", true);
+            } else {
+                remove_table_key(doc, "window", "maximized");
+            }
+        })
+    }
+
     /// Set `[general].score_pov` and persist it in place.
     pub fn set_score_pov(&mut self, pov: ScorePov) -> Result<Option<PathBuf>> {
         self.config.general.score_pov = pov;
@@ -728,6 +847,14 @@ impl ConfigStore {
         self.config.general.eval_bar = placement;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
+        })
+    }
+
+    /// Set `[general].scroll_wheel_navigation` and persist it in place.
+    pub fn set_scroll_wheel_navigation(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
+        self.config.general.scroll_wheel_navigation = enabled;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "scroll_wheel_navigation", enabled);
         })
     }
 
@@ -1512,9 +1639,11 @@ mod tests {
         let config = AppConfig {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: Some("lc0-bt4".to_string()),
+            window: WindowConfig::default(),
             general: GeneralConfig {
                 score_pov: ScorePov::SideToMove,
                 eval_bar: EvalBarPlacement::Right,
+                scroll_wheel_navigation: false,
             },
             board: BoardConfig {
                 pieces: "merida".to_string(),
@@ -2113,6 +2242,79 @@ some_setting = true
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
         assert!(reloaded.config.shortcuts.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_geometry_normalizes_and_patches_in_place() {
+        let dir = unique_temp_dir("window-geometry");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "# preserve comment\nversion = 1\n\n[board]\ntheme = \"brown\"\n",
+        )
+        .expect("seed config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(store.config().window.is_default());
+        assert_eq!(
+            store.config().window.effective_size(),
+            (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        );
+
+        store
+            .set_window_geometry(WindowConfig {
+                width: Some(1440),
+                height: Some(900),
+                maximized: false,
+            })
+            .expect("save normal window geometry");
+        let on_disk = fs::read_to_string(&path).expect("read config");
+        assert!(on_disk.contains("# preserve comment"), "{on_disk}");
+        assert!(on_disk.contains("[window]"), "{on_disk}");
+        assert!(on_disk.contains("width = 1440"), "{on_disk}");
+        assert!(on_disk.contains("height = 900"), "{on_disk}");
+        assert!(!on_disk.contains("maximized"), "{on_disk}");
+
+        let reloaded = load_config_from_path(&path);
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(
+            reloaded.config.window,
+            WindowConfig {
+                width: Some(1440),
+                height: Some(900),
+                maximized: false,
+            }
+        );
+
+        store
+            .set_window_geometry(WindowConfig {
+                width: Some(1440),
+                height: Some(900),
+                maximized: true,
+            })
+            .expect("save maximized geometry");
+        let on_disk = fs::read_to_string(&path).expect("read maximized config");
+        assert!(on_disk.contains("maximized = true"), "{on_disk}");
+
+        // Out-of-range manual edits are clamped with a non-fatal warning.
+        fs::write(
+            &path,
+            "version = 1\n\n[window]\nwidth = 100\nheight = 99999\n",
+        )
+        .expect("write out-of-range window");
+        let clamped = load_config_from_path(&path);
+        assert!(clamped.warning.is_some());
+        assert_eq!(
+            clamped.config.window,
+            WindowConfig {
+                width: Some(MIN_WINDOW_WIDTH),
+                height: Some(MAX_WINDOW_HEIGHT),
+                maximized: false,
+            }
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

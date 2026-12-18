@@ -1,30 +1,25 @@
-# Handoff: 2026-12-18, after M9.6 (M9 milestone gate)
+# Handoff: 2026-12-18, after M10.1 (v0.1.1 released; post-release optimizations)
 
 ## State
-- Milestone: **M9 Polish and release** — all v1 tasks complete (**M0**–**M9.4** and **M9.6** done; **M9.5** move sounds deferred to post-v1). Awaiting user review at the **M9 milestone gate** before tagging v0.1.0 or planning post-v1 work.
-- Build and tests: green (`./scripts/check.sh` — 269 offline tests passing, 5 `#[ignore]` live/stress tests; `desktop-file-validate` passes; GitHub Actions YAML parses cleanly).
-- Local Linux release packaging verified: `./scripts/package-linux.sh` built `dist/luft-0.1.0-linux-x86_64.tar.gz` (18 MB); extracted tarball and repo-mode `scripts/install-linux.sh` both passed install, `desktop-file-validate`, asset/icon checks, and `--uninstall`.
+- Release: **v0.1.1** published on GitHub (`linux-x86_64`, `macos-arm64`, `windows-x86_64`, `SHA256SUMS.txt`).
+- Milestone: **M10 Post-release optimizations** — **M10.1** complete; next task is **M10.2** (explore and implement new engine arrow styles).
+- Build and tests: green (`./scripts/check.sh` passes — `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`).
 
-## What M9.6 added
-- **Runtime asset discovery (`crates/app/src/themes.rs`):** `locate_bundled_assets()` now searches `LUFT_ASSETS_DIR`, `./assets`, `<exe_dir>/assets` (portable), `<exe_dir>/../Resources/assets` (macOS `Luft.app`), `<exe_dir>/../share/luft/assets` (Unix prefix installs, following symlinks), XDG data directories (`$XDG_DATA_HOME`, `$XDG_DATA_DIRS`), and the source checkout, with unit test coverage.
-- **Windows release subsystem (`crates/app/src/main.rs`):** Added `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release builds launch without an extra console window.
-- **Packaging & install scripts (`scripts/`):**
-  - `scripts/install-linux.sh` (install/uninstall from either extracted tarball or repo checkout into `$PREFIX`, default `~/.local`)
-  - `scripts/package-linux.sh` (`dist/luft-<ver>-linux-<arch>.tar.gz`)
-  - `scripts/package-macos.sh` (ad-hoc-signed `Luft.app` in `dist/luft-<ver>-macos-<arch>.zip`)
-  - `scripts/package-windows.ps1` (`dist/luft-<ver>-windows-<arch>.zip`)
-- **GitHub Actions (`.github/workflows/`):**
-  - `ci.yml`: Linux/macOS/Windows checks (`fmt`, `clippy`, `cargo test`, `desktop-file-validate`) on push/PR.
-  - `release.yml`: builds `linux-x86_64` (`ubuntu-22.04`), `macos-arm64` (`macos-latest`), and `windows-x86_64` (`windows-latest`) on `v*` tags or manual `workflow_dispatch`, generates `SHA256SUMS.txt`, and publishes GitHub Releases on tags.
-- **User docs (`README.md`):** Updated features, release install guides for Linux/macOS/Windows, clone-and-run Cargo manual (with note on `cargo install`), local packaging commands, engine setup, and full shortcuts table.
+## What M10.1 added
+- **Lichess `/game/` links (`crates/app/src/link_import.rs`):** Added support for `/game/{id}[/white|/black]` URLs (8- or 12-char IDs) alongside `/game/export/{id}` and `/{id}`.
+- **Release publish fix (`.github/workflows/release.yml`):** Added `actions/checkout@v4`, `GH_REPO`, and `--verify-tag` to the `publish` job; cut and published `v0.1.1`.
+- **Persistent window size (`crates/app/src/config.rs`, `crates/app/ui/main.slint`, `crates/app/src/main.rs`):** Added optional `[window]` (`width`, `height`, `maximized`) config, restored before `MainWindow` shows and saved on close + 800 ms resize debounce (never overwriting broken configs).
+- **Cleaner engine options (`crates/app/src/preferences.rs`, `crates/app/ui/preferences.slint`, `crates/app/src/main.rs`):** Removed `"Nibbler: ..."` suffixes from UCI option subtitles/meta labels and renamed the toggle title to `"Analysis defaults"` (preserving `nibbler_defaults` in TOML).
+- **Right-pane engine selector dropdown (`crates/app/ui/main.slint`, `crates/app/src/main.rs`):** Replaced the `"Start position"` header and `"Start"` button with a compact engine selector dropdown (+ `"Configure engines…"` jumping to Preferences → Engines; multi-game badge retained).
+- **Scroll-wheel move navigation (`crates/app/src/config.rs`, `crates/app/ui/main.slint`, `crates/app/ui/preferences.slint`, `crates/app/src/main.rs`):** Scrolling down/up over the board pane steps to next/previous move (20 px accumulator for discrete wheels and smooth trackpads), controlled by `[general].scroll_wheel_navigation` (default `true`, toggle in Preferences → General).
+- **Instant Preferences open (`crates/app/src/main.rs`, `crates/app/ui/preferences.slint`):** Moved `AssetCatalog` board texture decoding and swatch downsampling to a background thread (`luft-asset-catalog`) polled on the timer, eliminating the ~3 s UI freeze on first Preferences open.
 
 ## Next
-- User review of the **M9 milestone gate** (optionally dry-run the `Release` workflow via `workflow_dispatch` on GitHub to verify macOS arm64 and Windows bundles on clean runners, and test the local Linux tarball/install).
-- Decide next steps: cut `v0.1.0` tag or plan post-v1 backlog (e.g. M9.5 move sounds, Chess960 UI, narrow-panel stats elision).
+- Start **M10.2** in `ROADMAP.md`: explore new engine arrow styles with the user before implementing. Current arrow geometry, ranking, colours, and head-pill rendering live in `crates/app/src/arrows.rs`, `crates/app/ui/main.slint` (`engine-arrows` / `engine-arrow-labels`), and `crates/app/ui/preferences.slint` (Analysis tab).
 
 ## Open issues and gotchas
-- macOS and Windows packages could not be executed locally on this Linux host; verify via GitHub Actions `Release` (`workflow_dispatch`) and clean-machine smoke tests before tagging `v0.1.0`.
-- Panel stats rows elide on narrow panels; revisit post-v1 if needed.
+- Earlier GitHub Actions CI run (`ci.yml`) showed `menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state` failing on `macos-latest` (`Ctrl+C` vs `Cmd+C`) and a `windows-latest` clippy issue; worth investigating in a later M10 task.
+- Deferred post-v1 ideas: M9.5 move sounds, Chess960 UI, narrow-panel stats elision.
 
 ## How to run
 - `./scripts/check.sh`

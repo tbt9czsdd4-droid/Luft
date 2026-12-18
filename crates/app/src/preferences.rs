@@ -20,6 +20,7 @@ use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 pub enum PreferenceUpdate {
     ScorePov(ScorePov),
     EvalBar(EvalBarPlacement),
+    ScrollWheelNavigation(bool),
     BoardPieces(String),
     BoardTheme(String),
     BoardCoordinates(BoardCoordinates),
@@ -633,14 +634,11 @@ pub fn project_uci_option_rows(
                     .or_else(|| nibbler_val.map(|v| v.eq_ignore_ascii_case("true")))
                     .or(*default)
                     .unwrap_or(false);
-                let mut meta = match default {
+                let meta = match default {
                     Some(true) => "Default: true".to_owned(),
                     Some(false) => "Default: false".to_owned(),
                     None => "Boolean option".to_owned(),
                 };
-                if let Some(nib) = nibbler_val {
-                    meta.push_str(&format!(" · Nibbler: {nib}"));
-                }
                 UciOptionRowView {
                     name: option.name.clone(),
                     kind: UciOptionWidgetKind::Check,
@@ -678,9 +676,6 @@ pub fn project_uci_option_rows(
                     (None, Some(hi)) => parts.push(format!("Max: {hi}")),
                     (None, None) => {}
                 }
-                if let Some(nib) = nibbler_val {
-                    parts.push(format!("Nibbler: {nib}"));
-                }
                 UciOptionRowView {
                     name: option.name.clone(),
                     kind: UciOptionWidgetKind::Spin,
@@ -712,13 +707,10 @@ pub fn project_uci_option_rows(
                     .iter()
                     .position(|v| v.eq_ignore_ascii_case(&effective_choice))
                     .unwrap_or(0);
-                let mut meta = match default {
+                let meta = match default {
                     Some(d) if !d.is_empty() => format!("Default: {d}"),
                     _ => "Choice".to_owned(),
                 };
-                if let Some(nib) = nibbler_val {
-                    meta.push_str(&format!(" · Nibbler: {nib}"));
-                }
                 UciOptionRowView {
                     name: option.name.clone(),
                     kind: UciOptionWidgetKind::Combo,
@@ -741,14 +733,11 @@ pub fn project_uci_option_rows(
                     .filter(|s| !s.is_empty())
                     .or_else(|| (!default.is_empty()).then(|| default.clone()))
                     .unwrap_or_else(|| "<empty>".to_owned());
-                let mut meta = if default.is_empty() {
+                let meta = if default.is_empty() {
                     "Default: <empty>".to_owned()
                 } else {
                     format!("Default: {default}")
                 };
-                if let Some(nib) = nibbler_val {
-                    meta.push_str(&format!(" · Nibbler: {nib}"));
-                }
                 UciOptionRowView {
                     name: option.name.clone(),
                     kind: UciOptionWidgetKind::String,
@@ -1264,7 +1253,11 @@ mod tests {
             .expect("MultiPV row");
         assert!(!multipv.modified);
         assert_eq!(multipv.placeholder, "3");
-        assert!(multipv.meta.contains("Nibbler: 3"));
+        assert!(
+            proj.rows
+                .iter()
+                .all(|r| !r.meta.to_ascii_lowercase().contains("nibbler"))
+        );
 
         let clear_hash = proj
             .rows
