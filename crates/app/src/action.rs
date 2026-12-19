@@ -13,7 +13,7 @@ use crate::link_fetch::FetchedLink;
 use crate::preferences::PreferenceUpdate;
 use crate::vision_worker::VisionImageSource;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, PositionState, Role, Square};
-use luft_vision::{RecognitionResult, RgbaImage};
+use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
 
 /// A single command handled by [`crate::state::AppState::apply`].
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +68,12 @@ pub enum Action {
     RecognizeImageFile(PathBuf),
     /// Run offline board recognition on a clipboard RGBA bitmap off the UI thread.
     RecognizeClipboardImage(Arc<RgbaImage>),
+    /// Re-run Stages 2–3 offline board recognition on an explicit manual crop rectangle.
+    RecognizeImageCrop {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        rect: BoardRect,
+    },
     /// Cancel/ignore any in-flight background board recognition.
     CancelImageRecognition,
     /// Apply a completed off-thread board recognition result (opens Board Editor for review).
@@ -75,6 +81,12 @@ pub enum Action {
         source: VisionImageSource,
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
+    },
+    /// Stage 1 auto-localization failed on a decoded image; open Board Editor in Adjust Crop mode.
+    ImageBoardNotFound {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        error: String,
     },
     /// Report a non-fatal image decode, model load, or board localization failure.
     ImageRecognitionFailed(String),

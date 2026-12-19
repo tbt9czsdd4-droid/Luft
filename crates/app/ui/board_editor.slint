@@ -5,6 +5,8 @@ export struct EditorBoardSquare {
     row: int,
     is-light: bool,
     is-drag-target: bool,
+    is-low-confidence: bool,
+    is-repaired: bool,
     has-piece: bool,
     hide-piece: bool,
     piece: image,
@@ -365,6 +367,37 @@ export component BoardEditorWindow inherits Window {
     in property <bool> validation-is-notice: false;
     in property <string> validation-message: "Valid position";
 
+    // Offline image-recognition review state (shown when reviewing a recognized/pasted image).
+    in property <bool> vision-review-active: false;
+    in property <string> vision-source-label: "";
+    in property <bool> vision-board-not-found: false;
+    in property <string> vision-orientation-label: "";
+    in property <bool> vision-orientation-ambiguous: false;
+    in property <string> vision-summary-line: "";
+    in property <string> vision-detail-line: "";
+    in property <int> vision-low-confidence-count: 0;
+    in property <int> vision-repaired-count: 0;
+    in property <bool> vision-can-rotate: false;
+    in property <bool> vision-can-adjust-crop: false;
+    in property <bool> vision-busy: false;
+    in property <string> vision-busy-message: "";
+    in property <image> vision-thumbnail;
+
+    // Interactive Adjust Crop overlay state.
+    in property <bool> crop-overlay-open: false;
+    in property <string> crop-source-label: "";
+    in property <image> crop-source-image;
+    in property <float> crop-image-width: 1.0;
+    in property <float> crop-image-height: 1.0;
+    in property <bool> crop-has-selection: false;
+    in property <float> crop-x: 0.0;
+    in property <float> crop-y: 0.0;
+    in property <float> crop-w: 0.0;
+    in property <float> crop-h: 0.0;
+    in property <bool> crop-can-recognize: false;
+    in property <string> crop-status-text: "";
+    in property <bool> crop-status-warning: false;
+
     // Pointer & tool callbacks.
     callback palette-pointer-down(string, float, float);
     callback board-left-down(float, float);
@@ -402,7 +435,17 @@ export component BoardEditorWindow inherits Window {
     callback load-and-analyze-requested();
     callback close-requested();
 
-    // Unified editor keyboard shortcut handler (Esc, F, Ctrl+C, Ctrl+V).
+    // Vision review & Adjust Crop callbacks.
+    callback rotate-180-requested();
+    callback adjust-crop-requested();
+    callback crop-pointer-down(float, float);
+    callback crop-pointer-move(float, float);
+    callback crop-pointer-up(float, float);
+    callback crop-pointer-cancel();
+    callback crop-recognize-requested();
+    callback crop-cancel-requested();
+
+    // Unified editor keyboard shortcut handler (Esc, F, Enter, Ctrl+C, Ctrl+V).
     callback editor-key-pressed(string, bool, bool, bool, bool, bool) -> bool;
 
     public function focus-window() {
@@ -609,6 +652,22 @@ export component BoardEditorWindow inherits Window {
                                                 ? transparent
                                                 : (sq.is-light ? root.light-square-color : root.dark-square-color);
 
+                                            if sq.is-repaired : Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+                                                background: #ef444442;
+                                                border-width: Math.max(2px, square-size * 0.05);
+                                                border-color: #ef4444dd;
+                                            }
+
+                                            if sq.is-low-confidence && !sq.is-repaired : Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+                                                background: #f59e0b3a;
+                                                border-width: Math.max(2px, square-size * 0.05);
+                                                border-color: #f59e0bdd;
+                                            }
+
                                             if sq.is-drag-target : Rectangle {
                                                 width: 100%;
                                                 height: 100%;
@@ -640,6 +699,26 @@ export component BoardEditorWindow inherits Window {
                                                 width: parent.width;
                                                 height: parent.height;
                                                 image-fit: contain;
+                                            }
+
+                                            if sq.is-repaired || sq.is-low-confidence : Rectangle {
+                                                x: parent.width - self.width - Math.max(2px, square-size * 0.04);
+                                                y: Math.max(2px, square-size * 0.04);
+                                                width: Math.max(13px, square-size * 0.24);
+                                                height: Math.max(13px, square-size * 0.24);
+                                                border-radius: self.width / 2;
+                                                background: sq.is-repaired ? #dc2626ee : #d97706ee;
+                                                border-width: 1px;
+                                                border-color: #ffffffcc;
+
+                                                Text {
+                                                    text: sq.is-repaired ? "!" : "?";
+                                                    color: #ffffff;
+                                                    font-size: Math.max(9px, parent.height * 0.68);
+                                                    font-weight: 800;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
                                             }
                                         }
 
@@ -813,6 +892,245 @@ export component BoardEditorWindow inherits Window {
                                 padding-right: 4px;
                                 spacing: 11px;
                                 alignment: start;
+
+                                // Non-blocking recognition progress strip (e.g. Ctrl+V image or Adjust Crop).
+                                if root.vision-busy : Rectangle {
+                                    border-radius: 6px;
+                                    background: #172a45;
+                                    border-width: 1px;
+                                    border-color: #2563eb;
+
+                                    HorizontalLayout {
+                                        padding: 8px;
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "⏳";
+                                            color: #93c5fd;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.vision-busy-message != ""
+                                                ? root.vision-busy-message
+                                                : "Recognizing chessboard...";
+                                            color: #dbeafe;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Offline image-recognition review card (thumbnail, orientation, flags, Rotate 180°, Adjust Crop).
+                                if root.vision-review-active : Rectangle {
+                                    border-radius: 7px;
+                                    background: #161b24;
+                                    border-width: 1px;
+                                    border-color: root.vision-board-not-found ? #b91c1c
+                                        : (root.vision-orientation-ambiguous || root.vision-repaired-count > 0 || root.vision-low-confidence-count > 0
+                                            ? #b45309
+                                            : #2f3b4d);
+
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: space-between;
+
+                                            Text {
+                                                text: "IMAGE RECOGNITION";
+                                                color: #94a3b8;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                letter-spacing: 0.8px;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: root.vision-source-label;
+                                                color: #64748b;
+                                                font-size: 10px;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 9px;
+
+                                            // Clickable detected-board thumbnail.
+                                            Rectangle {
+                                                width: 74px;
+                                                height: 74px;
+                                                border-radius: 5px;
+                                                background: #0d1015;
+                                                border-width: 1px;
+                                                border-color: thumb-touch.has-hover ? #3b82f6 : #334155;
+                                                clip: true;
+
+                                                Image {
+                                                    x: 2px;
+                                                    y: 2px;
+                                                    width: parent.width - 4px;
+                                                    height: parent.height - 4px;
+                                                    source: root.vision-thumbnail;
+                                                    image-fit: contain;
+                                                }
+
+                                                thumb-touch := TouchArea {
+                                                    enabled: root.vision-can-adjust-crop;
+                                                    mouse-cursor: root.vision-can-adjust-crop ? pointer : default;
+                                                    clicked => {
+                                                        editor-keys.focus();
+                                                        root.adjust-crop-requested();
+                                                    }
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 4px;
+                                                alignment: center;
+
+                                                // Orientation pill.
+                                                Rectangle {
+                                                    height: 20px;
+                                                    border-radius: 4px;
+                                                    background: root.vision-board-not-found ? #3b181d
+                                                        : (root.vision-orientation-ambiguous ? #422006 : #1e293b);
+                                                    border-width: 1px;
+                                                    border-color: root.vision-board-not-found ? #991b1b
+                                                        : (root.vision-orientation-ambiguous ? #d97706 : #334155);
+
+                                                    Text {
+                                                        x: 6px;
+                                                        width: parent.width - 12px;
+                                                        height: parent.height;
+                                                        text: root.vision-orientation-label;
+                                                        color: root.vision-board-not-found ? #fecaca
+                                                            : (root.vision-orientation-ambiguous ? #fde68a : #e2e8f0);
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: root.vision-summary-line;
+                                                    color: root.vision-board-not-found ? #fca5a5
+                                                        : (root.vision-orientation-ambiguous ? #fcd34d : #cbd5e1);
+                                                    font-size: 11px;
+                                                    font-weight: 500;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                if root.vision-detail-line != "" : Text {
+                                                    text: root.vision-detail-line;
+                                                    color: (root.vision-low-confidence-count > 0 || root.vision-repaired-count > 0)
+                                                        ? #fbbf24
+                                                        : #94a3b8;
+                                                    font-size: 10px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            EditorButton {
+                                                horizontal-stretch: 1;
+                                                label: "Rotate 180°";
+                                                enabled: root.vision-can-rotate;
+                                                active: root.vision-orientation-ambiguous;
+                                                clicked => {
+                                                    editor-keys.focus();
+                                                    root.rotate-180-requested();
+                                                }
+                                            }
+
+                                            EditorButton {
+                                                horizontal-stretch: 1;
+                                                label: "Adjust Crop";
+                                                enabled: root.vision-can-adjust-crop;
+                                                primary: root.vision-board-not-found;
+                                                clicked => {
+                                                    editor-keys.focus();
+                                                    root.adjust-crop-requested();
+                                                }
+                                            }
+                                        }
+
+                                        if root.vision-low-confidence-count > 0 || root.vision-repaired-count > 0 : HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+
+                                            if root.vision-low-confidence-count > 0 : HorizontalLayout {
+                                                spacing: 4px;
+
+                                                Rectangle {
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 6px;
+                                                    background: #d97706;
+
+                                                    Text {
+                                                        text: "?";
+                                                        color: #ffffff;
+                                                        font-size: 8px;
+                                                        font-weight: 800;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "Low confidence";
+                                                    color: #cbd5e1;
+                                                    font-size: 10px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            if root.vision-repaired-count > 0 : HorizontalLayout {
+                                                spacing: 4px;
+
+                                                Rectangle {
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 6px;
+                                                    background: #dc2626;
+
+                                                    Text {
+                                                        text: "!";
+                                                        color: #ffffff;
+                                                        font-size: 8px;
+                                                        font-weight: 800;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "Auto-repaired";
+                                                    color: #cbd5e1;
+                                                    font-size: 10px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
                                 // Tool selector.
                                 VerticalLayout {
@@ -1386,13 +1704,281 @@ export component BoardEditorWindow inherits Window {
         }
 
         // Top-level drag ghost (unclipped across palettes and board edges).
-        if root.drag-active : Image {
+        if root.drag-active && !root.crop-overlay-open : Image {
             source: root.drag-piece;
             width: square-size * 1.06;
             height: square-size * 1.06;
             x: editor-board.absolute-position.x + root.drag-x * board-size - self.width / 2;
             y: editor-board.absolute-position.y + root.drag-y * board-size - self.height / 2;
             image-fit: contain;
+        }
+
+        // Interactive Adjust Crop modal overlay (full-window image canvas + 8×8 grid alignment preview).
+        if root.crop-overlay-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #101319f4;
+
+            // Absorb background clicks so the board underneath is never modified while cropping.
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 14px;
+                spacing: 10px;
+
+                // Header.
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "Adjust Board Crop";
+                            color: #f8fafc;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        if root.crop-source-label != "" : Text {
+                            text: root.crop-source-label;
+                            color: #94a3b8;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    Text {
+                        text: "Drag to select · Drag corners to resize · Drag inside to move · Esc to cancel";
+                        color: #94a3b8;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Image canvas with exact aspect-fitted coordinate space.
+                crop-stage := Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 7px;
+                    background: #0b0e13;
+                    border-width: 1px;
+                    border-color: #2a303a;
+                    clip: true;
+
+                    private property <length> pad: 12px;
+                    private property <length> avail-w: Math.max(1px, self.width - pad * 2);
+                    private property <length> avail-h: Math.max(1px, self.height - pad * 2);
+                    private property <float> img-aspect: root.crop-image-height > 0.0
+                        ? (root.crop-image-width / root.crop-image-height)
+                        : 1.0;
+                    private property <float> avail-aspect: (avail-w / 1px) / Math.max(1.0, avail-h / 1px);
+                    private property <length> fit-w: avail-aspect > img-aspect ? (avail-h * img-aspect) : avail-w;
+                    private property <length> fit-h: fit-w / Math.max(0.01, img-aspect);
+
+                    crop-canvas := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: crop-stage.fit-w;
+                        height: crop-stage.fit-h;
+                        border-width: 1px;
+                        border-color: #334155;
+                        clip: true;
+
+                        Image {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.crop-source-image;
+                            image-fit: fill;
+                        }
+
+                        // Dimmed scrim outside the active crop rectangle.
+                        if root.crop-has-selection : Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: Math.max(0px, root.crop-y * parent.height);
+                            background: #0000008c;
+                        }
+                        if root.crop-has-selection : Rectangle {
+                            x: 0px;
+                            y: (root.crop-y + root.crop-h) * parent.height;
+                            width: parent.width;
+                            height: Math.max(0px, parent.height - self.y);
+                            background: #0000008c;
+                        }
+                        if root.crop-has-selection : Rectangle {
+                            x: 0px;
+                            y: root.crop-y * parent.height;
+                            width: Math.max(0px, root.crop-x * parent.width);
+                            height: Math.max(0px, root.crop-h * parent.height);
+                            background: #0000008c;
+                        }
+                        if root.crop-has-selection : Rectangle {
+                            x: (root.crop-x + root.crop-w) * parent.width;
+                            y: root.crop-y * parent.height;
+                            width: Math.max(0px, parent.width - self.x);
+                            height: Math.max(0px, root.crop-h * parent.height);
+                            background: #0000008c;
+                        }
+
+                        // Selection box with live 8×8 alignment grid and 4 corner handles.
+                        if root.crop-has-selection : Rectangle {
+                            x: root.crop-x * parent.width;
+                            y: root.crop-y * parent.height;
+                            width: Math.max(2px, root.crop-w * parent.width);
+                            height: Math.max(2px, root.crop-h * parent.height);
+                            background: transparent;
+                            border-width: 2px;
+                            border-color: root.crop-can-recognize ? #38bdf8 : #f59e0b;
+
+                            for idx in [1, 2, 3, 4, 5, 6, 7] : Rectangle {
+                                x: idx * parent.width / 8;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: #38bdf877;
+                            }
+
+                            for idx in [1, 2, 3, 4, 5, 6, 7] : Rectangle {
+                                x: 0px;
+                                y: idx * parent.height / 8;
+                                width: parent.width;
+                                height: 1px;
+                                background: #38bdf877;
+                            }
+
+                            // Top-left handle.
+                            Rectangle {
+                                x: -4px;
+                                y: -4px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 2px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #0284c7;
+                            }
+                            // Top-right handle.
+                            Rectangle {
+                                x: parent.width - 5px;
+                                y: -4px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 2px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #0284c7;
+                            }
+                            // Bottom-left handle.
+                            Rectangle {
+                                x: -4px;
+                                y: parent.height - 5px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 2px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #0284c7;
+                            }
+                            // Bottom-right handle.
+                            Rectangle {
+                                x: parent.width - 5px;
+                                y: parent.height - 5px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 2px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #0284c7;
+                            }
+                        }
+
+                        crop-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: crosshair;
+
+                            pointer-event(event) => {
+                                if (parent.width > 0px && parent.height > 0px) {
+                                    if (event.kind == PointerEventKind.down
+                                        && event.button == PointerEventButton.left) {
+                                        editor-keys.focus();
+                                        root.crop-pointer-down(
+                                            self.mouse-x / parent.width,
+                                            self.mouse-y / parent.height
+                                        );
+                                    } else if (event.kind == PointerEventKind.move) {
+                                        root.crop-pointer-move(
+                                            self.mouse-x / parent.width,
+                                            self.mouse-y / parent.height
+                                        );
+                                    } else if (event.kind == PointerEventKind.up
+                                        && event.button == PointerEventButton.left) {
+                                        root.crop-pointer-up(
+                                            self.mouse-x / parent.width,
+                                            self.mouse-y / parent.height
+                                        );
+                                    } else if (event.kind == PointerEventKind.cancel) {
+                                        root.crop-pointer-cancel();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Footer status & buttons.
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.crop-status-text;
+                        color: root.crop-status-warning ? #fcd34d : #cbd5e1;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        EditorButton {
+                            width: 88px;
+                            height: 32px;
+                            label: "Cancel";
+                            clicked => {
+                                editor-keys.focus();
+                                root.crop-cancel-requested();
+                            }
+                        }
+
+                        EditorButton {
+                            width: 140px;
+                            height: 32px;
+                            label: "Recognize Crop";
+                            primary: true;
+                            enabled: root.crop-can-recognize;
+                            clicked => {
+                                editor-keys.focus();
+                                root.crop-recognize-requested();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

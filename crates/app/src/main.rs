@@ -30,16 +30,17 @@ use luft::{
     direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
     find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
     format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
-    format_progress, format_recognition_summary, format_visit_share_percent, hover_is_valid,
-    hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
+    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
-    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
-    parse_smart_paste, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
-    piece_from_asset_code, piece_set_display_name, preview_arrow_layer, project_analysis_rows,
-    project_eval_graph, project_menu_state, project_move_context_menu, project_move_list,
-    project_promotion_choices, project_shortcut_cheat_sheet, project_shortcuts_overview,
-    project_squares, project_uci_option_rows, project_user_drawings, promotion_role_from_index,
-    resolve_board_theme, resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
+    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_image_file_paste,
+    parse_loss_input, parse_node_limit, parse_smart_paste, parse_spin_input,
+    parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
+    piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
+    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
+    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
+    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId, Square,
@@ -48,7 +49,7 @@ use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
     EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
 };
-use luft_vision::{BoardOrientation, RecognitionResult, RgbaImage};
+use luft_vision::{BoardRect, PostprocessOptions, RecognitionResult, RgbaImage};
 use slint::platform::Key as SlintKey;
 use slint::{
     ComponentHandle, Image, Keys, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
@@ -219,6 +220,106 @@ fn downsample_texture_swatch_buffer(
 fn downsample_texture_swatch(image: &Image, max_side: u32) -> Image {
     downsample_texture_swatch_buffer(image, max_side)
         .map_or_else(|| image.clone(), Image::from_rgba8)
+}
+
+/// Crop (optionally) and box-downsample a vision [`RgbaImage`] into a Slint [`Image`] bounded
+/// by `max_side` on its longest edge so thumbnails and Adjust Crop previews stay fast and
+/// memory-light even for 4K screenshots.
+#[allow(clippy::cast_possible_truncation)]
+fn rgba_image_region_to_slint(
+    image: &RgbaImage,
+    region: Option<BoardRect>,
+    max_side: u32,
+) -> Image {
+    let img_w = image.width();
+    let img_h = image.height();
+    if img_w == 0 || img_h == 0 || max_side == 0 {
+        return Image::default();
+    }
+
+    let (rx, ry, rw, rh) = match region {
+        Some(rect) if rect.width > 0 && rect.height > 0 && rect.x < img_w && rect.y < img_h => {
+            let rw = rect.width.min(img_w - rect.x);
+            let rh = rect.height.min(img_h - rect.y);
+            (rect.x, rect.y, rw, rh)
+        }
+        _ => (0, 0, img_w, img_h),
+    };
+    if rw == 0 || rh == 0 {
+        return Image::default();
+    }
+
+    if rx == 0 && ry == 0 && rw == img_w && rh == img_h && rw <= max_side && rh <= max_side {
+        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            image.as_rgba(),
+            rw,
+            rh,
+        );
+        return Image::from_rgba8(buf);
+    }
+
+    let (dw, dh) = if rw <= max_side && rh <= max_side {
+        (rw, rh)
+    } else if rw >= rh {
+        (
+            max_side,
+            ((u64::from(rh) * u64::from(max_side)) / u64::from(rw)).max(1) as u32,
+        )
+    } else {
+        (
+            ((u64::from(rw) * u64::from(max_side)) / u64::from(rh)).max(1) as u32,
+            max_side,
+        )
+    };
+
+    let src = image.as_rgba();
+    let stride = img_w as usize;
+    let mut dst = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(dw, dh);
+    let dst_px = dst.make_mut_slice();
+
+    for y in 0..dh {
+        let sy0 = ry + (u64::from(y) * u64::from(rh) / u64::from(dh)) as u32;
+        let sy1 = (ry + ((u64::from(y + 1) * u64::from(rh)) / u64::from(dh)) as u32)
+            .max(sy0 + 1)
+            .min(ry + rh);
+        for x in 0..dw {
+            let sx0 = rx + (u64::from(x) * u64::from(rw) / u64::from(dw)) as u32;
+            let sx1 = (rx + ((u64::from(x + 1) * u64::from(rw)) / u64::from(dw)) as u32)
+                .max(sx0 + 1)
+                .min(rx + rw);
+            let mut r = 0u64;
+            let mut g = 0u64;
+            let mut b = 0u64;
+            let mut a = 0u64;
+            let mut count = 0u64;
+            let step_y = ((sy1 - sy0) / 4).max(1);
+            let step_x = ((sx1 - sx0) / 4).max(1);
+            let mut sy = sy0;
+            while sy < sy1 {
+                let row = sy as usize * stride;
+                let mut sx = sx0;
+                while sx < sx1 {
+                    let base = (row + sx as usize) * 4;
+                    r += u64::from(src[base]);
+                    g += u64::from(src[base + 1]);
+                    b += u64::from(src[base + 2]);
+                    a += u64::from(src[base + 3]);
+                    count += 1;
+                    sx += step_x;
+                }
+                sy += step_y;
+            }
+            let count = count.max(1);
+            dst_px[(y * dw + x) as usize] = slint::Rgba8Pixel::new(
+                (r / count) as u8,
+                (g / count) as u8,
+                (b / count) as u8,
+                (a / count) as u8,
+            );
+        }
+    }
+
+    Image::from_rgba8(dst)
 }
 
 struct LoadedAssetCatalog {
@@ -626,6 +727,7 @@ impl VisionSink for VisionWorker {
 /// Live UI state for an in-flight background board recognition job.
 struct ActiveVision {
     request_id: u64,
+    from_editor: bool,
 }
 
 /// Non-blocking UCI option probe driver abstracted for deterministic headless testing.
@@ -764,6 +866,10 @@ struct UiController {
     board_editor_white_castling_model: Rc<VecModel<EditorCastlingOption>>,
     board_editor_black_castling_model: Rc<VecModel<EditorCastlingOption>>,
     board_editor_ep_options_model: Rc<VecModel<SharedString>>,
+    /// Cached Slint images for the Board Editor's vision review thumbnail & Adjust Crop preview.
+    board_editor_vision_image_gen: u64,
+    board_editor_vision_thumbnail: Image,
+    board_editor_crop_image: Image,
     /// Persistent Slint row model for the virtualized Engine I/O Log `ListView`.
     engine_log_rows_model: Rc<VecModel<EngineLogRow>>,
     /// Snapshot of the log buffer state currently reflected in `engine_log_rows_model`.
@@ -922,6 +1028,9 @@ impl UiController {
             board_editor_white_castling_model: Rc::new(VecModel::default()),
             board_editor_black_castling_model: Rc::new(VecModel::default()),
             board_editor_ep_options_model: Rc::new(VecModel::default()),
+            board_editor_vision_image_gen: 0,
+            board_editor_vision_thumbnail: Image::default(),
+            board_editor_crop_image: Image::default(),
             engine_log_rows_model: Rc::new(VecModel::default()),
             engine_log_synced_seq: 0,
             engine_log_synced_gen: 0,
@@ -3792,6 +3901,9 @@ impl UiController {
                 self.state.current_position(),
                 self.state.board_flipped(),
             );
+            self.board_editor_vision_image_gen = 0;
+            self.board_editor_vision_thumbnail = Image::default();
+            self.board_editor_crop_image = Image::default();
         }
         self.board_editor_visible = true;
         if let Some(editor_win) = self
@@ -3808,11 +3920,21 @@ impl UiController {
         }
     }
 
-    fn open_recognized_position(&mut self, source: &VisionImageSource, result: &RecognitionResult) {
-        let flipped = result.orientation.orientation == BoardOrientation::BlackBottom;
-        let mut editor_state = BoardEditorState::from_draft(result.draft.clone(), flipped);
-        editor_state.set_notice(format_recognition_summary(source, result), false);
-        self.board_editor_state = editor_state;
+    fn open_recognized_position(
+        &mut self,
+        source: &VisionImageSource,
+        image: &Arc<RgbaImage>,
+        result: &RecognitionResult,
+    ) {
+        if !self.board_editor_visible {
+            self.board_editor_state =
+                BoardEditorState::from_recognition(source.clone(), Arc::clone(image), result);
+            self.board_editor_vision_image_gen = 0;
+        } else {
+            self.board_editor_state
+                .apply_recognition(source.clone(), Arc::clone(image), result);
+        }
+        self.refresh_board_editor_vision_images();
         self.board_editor_visible = true;
         if let Some(editor_win) = self
             .board_editor_window
@@ -3825,6 +3947,57 @@ impl UiController {
             } else {
                 editor_win.invoke_focus_window();
             }
+        }
+    }
+
+    fn open_board_editor_for_crop(
+        &mut self,
+        source: &VisionImageSource,
+        image: &Arc<RgbaImage>,
+        error: &str,
+    ) {
+        if !self.board_editor_visible {
+            self.board_editor_state = BoardEditorState::from_board_not_found(
+                source.clone(),
+                Arc::clone(image),
+                error.to_owned(),
+            );
+            self.board_editor_vision_image_gen = 0;
+        } else {
+            self.board_editor_state.apply_board_not_found(
+                source.clone(),
+                Arc::clone(image),
+                error.to_owned(),
+            );
+        }
+        self.refresh_board_editor_vision_images();
+        self.board_editor_visible = true;
+        if let Some(editor_win) = self
+            .board_editor_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            self.sync_board_editor(&editor_win);
+            if let Err(err) = editor_win.show() {
+                eprintln!("luft: failed to open Board Editor window: {err}");
+            } else {
+                editor_win.invoke_focus_window();
+            }
+        }
+    }
+
+    fn refresh_board_editor_vision_images(&mut self) {
+        let generation = self.board_editor_state.vision_image_generation();
+        if generation == self.board_editor_vision_image_gen {
+            return;
+        }
+        self.board_editor_vision_image_gen = generation;
+        if let Some((img, rect)) = self.board_editor_state.vision_source_image() {
+            self.board_editor_vision_thumbnail = rgba_image_region_to_slint(img, rect, 160);
+            self.board_editor_crop_image = rgba_image_region_to_slint(img, None, 1280);
+        } else {
+            self.board_editor_vision_thumbnail = Image::default();
+            self.board_editor_crop_image = Image::default();
         }
     }
 
@@ -3847,6 +4020,7 @@ impl UiController {
         self.sync_board_editor_tools(editor_win);
         self.sync_board_editor_drag(editor_win);
         self.sync_board_editor_metadata(editor_win);
+        self.sync_board_editor_vision(editor_win);
     }
 
     fn sync_board_editor_theme(&self, editor_win: &BoardEditorWindow) {
@@ -3871,6 +4045,8 @@ impl UiController {
                     row: i32::from(sq.row),
                     is_light: sq.is_light,
                     is_drag_target: sq.is_drag_target,
+                    is_low_confidence: sq.is_low_confidence,
+                    is_repaired: sq.is_repaired,
                     has_piece: sq.piece.is_some(),
                     hide_piece: sq.hide_piece,
                     piece: piece_img,
@@ -4013,6 +4189,42 @@ impl UiController {
         editor_win.set_validation_message(SharedString::from(meta.validation.message));
     }
 
+    fn sync_board_editor_vision(&self, editor_win: &BoardEditorWindow) {
+        let review = self.board_editor_state.project_vision_review();
+        editor_win.set_vision_review_active(review.active);
+        editor_win.set_vision_source_label(SharedString::from(review.source_label));
+        editor_win.set_vision_board_not_found(review.board_not_found);
+        editor_win.set_vision_orientation_label(SharedString::from(review.orientation_label));
+        editor_win.set_vision_orientation_ambiguous(review.orientation_ambiguous);
+        editor_win.set_vision_summary_line(SharedString::from(review.summary_line));
+        editor_win.set_vision_detail_line(SharedString::from(review.detail_line));
+        editor_win.set_vision_low_confidence_count(
+            i32::try_from(review.low_confidence_count).unwrap_or(i32::MAX),
+        );
+        editor_win
+            .set_vision_repaired_count(i32::try_from(review.repaired_count).unwrap_or(i32::MAX));
+        editor_win.set_vision_can_rotate(review.can_rotate);
+        editor_win.set_vision_can_adjust_crop(review.can_adjust_crop);
+        editor_win.set_vision_busy(review.busy);
+        editor_win.set_vision_busy_message(SharedString::from(review.busy_message));
+        editor_win.set_vision_thumbnail(self.board_editor_vision_thumbnail.clone());
+
+        let crop = self.board_editor_state.project_crop_overlay();
+        editor_win.set_crop_overlay_open(crop.active);
+        editor_win.set_crop_source_label(SharedString::from(crop.source_label));
+        editor_win.set_crop_source_image(self.board_editor_crop_image.clone());
+        editor_win.set_crop_image_width(crop.image_width.max(1) as f32);
+        editor_win.set_crop_image_height(crop.image_height.max(1) as f32);
+        editor_win.set_crop_has_selection(crop.has_selection);
+        editor_win.set_crop_x(crop.x);
+        editor_win.set_crop_y(crop.y);
+        editor_win.set_crop_w(crop.width);
+        editor_win.set_crop_h(crop.height);
+        editor_win.set_crop_can_recognize(crop.can_recognize);
+        editor_win.set_crop_status_text(SharedString::from(crop.status_text));
+        editor_win.set_crop_status_warning(crop.is_warning);
+    }
+
     fn copy_board_editor_fen(&mut self, editor_win: &BoardEditorWindow) {
         let fen = self.board_editor_state.fen_for_copy();
         match self.clipboard.set_text(&fen) {
@@ -4028,32 +4240,128 @@ impl UiController {
         self.sync_board_editor_metadata(editor_win);
     }
 
-    fn paste_board_editor_fen(&mut self, editor_win: &BoardEditorWindow) {
+    fn paste_board_editor_clipboard(
+        &mut self,
+        main_win: &MainWindow,
+        editor_win: &BoardEditorWindow,
+    ) {
         match self.clipboard.get_text() {
             Ok(Some(text)) => {
+                // Priority 1: local image path / `file://` URI.
+                if let Some(path) = parse_image_file_paste(&text) {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeFile { path },
+                        main_win,
+                        true,
+                    );
+                    self.sync_board_editor_vision(editor_win);
+                    return;
+                }
+                // Priority 2: FEN text.
                 if self.board_editor_state.paste_fen(&text).is_ok() {
+                    self.refresh_board_editor_vision_images();
                     self.sync_board_editor_board(editor_win);
                     self.sync_board_editor_drag(editor_win);
+                    self.sync_board_editor_metadata(editor_win);
+                    self.sync_board_editor_vision(editor_win);
+                    return;
+                }
+                // Priority 3: browser "Copy Image" places alt-text/URL alongside an RGBA bitmap.
+                if let Ok(Some(image)) = self.clipboard.get_image() {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeImage {
+                            source: VisionImageSource::Clipboard,
+                            image: Arc::new(image),
+                        },
+                        main_win,
+                        true,
+                    );
+                    self.sync_board_editor_vision(editor_win);
+                    return;
                 }
                 self.sync_board_editor_metadata(editor_win);
             }
-            Ok(None) => {
-                self.board_editor_state
-                    .set_notice("Clipboard is empty or does not contain text", true);
-                self.sync_board_editor_metadata(editor_win);
-            }
-            Err(err) => {
-                eprintln!("luft: {err:#}");
-                self.board_editor_state
-                    .set_notice("Failed to read system clipboard", true);
-                self.sync_board_editor_metadata(editor_win);
+            Ok(None) => match self.clipboard.get_image() {
+                Ok(Some(image)) => {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeImage {
+                            source: VisionImageSource::Clipboard,
+                            image: Arc::new(image),
+                        },
+                        main_win,
+                        true,
+                    );
+                    self.sync_board_editor_vision(editor_win);
+                }
+                Ok(None) => {
+                    self.board_editor_state.set_notice(
+                        "Clipboard is empty or does not contain a FEN or image",
+                        true,
+                    );
+                    self.sync_board_editor_metadata(editor_win);
+                }
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    self.board_editor_state
+                        .set_notice("Failed to read image from system clipboard", true);
+                    self.sync_board_editor_metadata(editor_win);
+                }
+            },
+            Err(text_err) => {
+                if let Ok(Some(image)) = self.clipboard.get_image() {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeImage {
+                            source: VisionImageSource::Clipboard,
+                            image: Arc::new(image),
+                        },
+                        main_win,
+                        true,
+                    );
+                    self.sync_board_editor_vision(editor_win);
+                } else {
+                    eprintln!("luft: {text_err:#}");
+                    self.board_editor_state
+                        .set_notice("Failed to read system clipboard", true);
+                    self.sync_board_editor_metadata(editor_win);
+                }
             }
         }
+    }
+
+    fn submit_board_editor_crop(&mut self, main_win: &MainWindow, editor_win: &BoardEditorWindow) {
+        let Some(VisionRequest::RecognizeCrop {
+            source,
+            image,
+            rect,
+            ..
+        }) = self.board_editor_state.build_crop_request()
+        else {
+            return;
+        };
+        self.board_editor_state.close_crop_overlay();
+        self.board_editor_state
+            .set_vision_busy(Some("Recognizing cropped chessboard...".to_owned()));
+        self.sync_board_editor_vision(editor_win);
+        self.dispatch(
+            main_win,
+            Action::RecognizeImageCrop {
+                source,
+                image,
+                rect,
+            },
+        );
     }
 
     fn close_board_editor(&mut self, editor_win: &BoardEditorWindow) {
         self.board_editor_visible = false;
         let _ = self.board_editor_state.pointer_cancel();
+        let _ = self.board_editor_state.crop_pointer_cancel();
+        self.board_editor_state.close_crop_overlay();
+        self.board_editor_state.set_vision_busy(None);
+        if self.active_vision.as_ref().is_some_and(|v| v.from_editor) {
+            self.active_vision = None;
+            self.vision.cancel();
+        }
         let _ = editor_win.hide();
     }
 
@@ -4084,6 +4392,7 @@ impl UiController {
 
     fn handle_board_editor_key(
         &mut self,
+        main_win: &MainWindow,
         editor_win: &BoardEditorWindow,
         text: &str,
         mods: Modifiers,
@@ -4093,6 +4402,26 @@ impl UiController {
         let Some(key) = slint_text_to_key(text, ctrl_or_meta) else {
             return false;
         };
+
+        if self.board_editor_state.is_crop_overlay_open() {
+            if key == Key::Escape {
+                let _ = self.board_editor_state.crop_pointer_cancel();
+                self.board_editor_state.close_crop_overlay();
+                self.sync_board_editor_vision(editor_win);
+                return true;
+            }
+            if key == Key::Enter && !ctrl_or_meta && !mods.alt {
+                if self.board_editor_state.project_crop_overlay().can_recognize {
+                    self.submit_board_editor_crop(main_win, editor_win);
+                }
+                return true;
+            }
+            if key == Key::Char('v') && mods.primary && !mods.alt && !mods.shift {
+                self.paste_board_editor_clipboard(main_win, editor_win);
+                return true;
+            }
+            return false;
+        }
 
         if key == Key::Escape && !text_focused {
             if self.board_editor_state.is_dragging() {
@@ -4127,7 +4456,7 @@ impl UiController {
         }
 
         if key == Key::Char('v') && mods.primary && !mods.alt && !mods.shift {
-            self.paste_board_editor_fen(editor_win);
+            self.paste_board_editor_clipboard(main_win, editor_win);
             return true;
         }
 
@@ -4337,10 +4666,29 @@ impl UiController {
         }
     }
 
-    fn start_vision_recognition(&mut self, request: VisionRequest, window: &MainWindow) {
+    fn start_vision_recognition(
+        &mut self,
+        request: VisionRequest,
+        window: &MainWindow,
+        from_editor: bool,
+    ) {
         let initial_status = request.initial_status();
         let request_id = self.vision.submit(request);
-        self.active_vision = Some(ActiveVision { request_id });
+        self.active_vision = Some(ActiveVision {
+            request_id,
+            from_editor,
+        });
+        if self.board_editor_visible {
+            self.board_editor_state
+                .set_vision_busy(Some(initial_status.clone()));
+            if let Some(editor_win) = self
+                .board_editor_window
+                .as_ref()
+                .and_then(slint::Weak::upgrade)
+            {
+                self.sync_board_editor_vision(&editor_win);
+            }
+        }
         self.set_banner_with_action(
             window,
             &initial_status,
@@ -4352,6 +4700,15 @@ impl UiController {
     fn cancel_vision_recognition(&mut self, window: &MainWindow) {
         if self.active_vision.take().is_some() {
             self.vision.cancel();
+            self.board_editor_state.set_vision_busy(None);
+            if self.board_editor_visible
+                && let Some(editor_win) = self
+                    .board_editor_window
+                    .as_ref()
+                    .and_then(slint::Weak::upgrade)
+            {
+                self.sync_board_editor_vision(&editor_win);
+            }
             self.set_banner(window, "Image recognition cancelled", false);
         }
     }
@@ -4369,6 +4726,17 @@ impl UiController {
                         .as_ref()
                         .is_some_and(|active| active.request_id == request_id)
                     {
+                        if self.board_editor_visible {
+                            self.board_editor_state
+                                .set_vision_busy(Some(message.clone()));
+                            if let Some(editor_win) = self
+                                .board_editor_window
+                                .as_ref()
+                                .and_then(slint::Weak::upgrade)
+                            {
+                                self.sync_board_editor_vision(&editor_win);
+                            }
+                        }
                         self.set_banner_with_action(
                             window,
                             &message,
@@ -4389,6 +4757,7 @@ impl UiController {
                         .is_some_and(|active| active.request_id == request_id)
                     {
                         self.active_vision = None;
+                        self.board_editor_state.set_vision_busy(None);
                         self.dispatch(
                             window,
                             Action::ImageRecognitionCompleted {
@@ -4400,7 +4769,11 @@ impl UiController {
                     }
                 }
                 VisionEvent::Failed {
-                    request_id, error, ..
+                    request_id,
+                    source,
+                    image,
+                    board_not_found,
+                    error,
                 } => {
                     if self
                         .active_vision
@@ -4408,7 +4781,30 @@ impl UiController {
                         .is_some_and(|active| active.request_id == request_id)
                     {
                         self.active_vision = None;
-                        self.dispatch(window, Action::ImageRecognitionFailed(error));
+                        self.board_editor_state.set_vision_busy(None);
+                        if board_not_found && let Some(decoded) = image {
+                            self.dispatch(
+                                window,
+                                Action::ImageBoardNotFound {
+                                    source,
+                                    image: decoded,
+                                    error,
+                                },
+                            );
+                        } else {
+                            if self.board_editor_visible {
+                                self.board_editor_state.set_notice(error.clone(), true);
+                                if let Some(editor_win) = self
+                                    .board_editor_window
+                                    .as_ref()
+                                    .and_then(slint::Weak::upgrade)
+                                {
+                                    self.sync_board_editor_metadata(&editor_win);
+                                    self.sync_board_editor_vision(&editor_win);
+                                }
+                            }
+                            self.dispatch(window, Action::ImageRecognitionFailed(error));
+                        }
                     }
                 }
             }
@@ -4893,6 +5289,7 @@ impl UiController {
                     self.start_vision_recognition(
                         VisionRequest::RecognizeFile { path: path.clone() },
                         window,
+                        false,
                     );
                 }
                 Effect::RecognizeClipboardImage(image) => {
@@ -4902,13 +5299,41 @@ impl UiController {
                             image: Arc::clone(image),
                         },
                         window,
+                        false,
+                    );
+                }
+                Effect::RecognizeImageCrop {
+                    source,
+                    image,
+                    rect,
+                } => {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeCrop {
+                            source: source.clone(),
+                            image: Arc::clone(image),
+                            rect: *rect,
+                            options: PostprocessOptions::default(),
+                        },
+                        window,
+                        true,
                     );
                 }
                 Effect::CancelImageRecognition => {
                     self.cancel_vision_recognition(window);
                 }
-                Effect::OpenRecognizedPosition { source, result, .. } => {
-                    self.open_recognized_position(source, result);
+                Effect::OpenRecognizedPosition {
+                    source,
+                    image,
+                    result,
+                } => {
+                    self.open_recognized_position(source, image, result);
+                }
+                Effect::OpenBoardEditorForCrop {
+                    source,
+                    image,
+                    error,
+                } => {
+                    self.open_board_editor_for_crop(source, image, error);
                 }
                 Effect::SavePgnDialog {
                     initial_dir,
@@ -7853,6 +8278,7 @@ fn wire_board_editor_callbacks(
             if changed && let Some(win) = editor_weak.upgrade() {
                 ctrl.sync_board_editor_board(&win);
                 ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
             }
         });
     }
@@ -7872,6 +8298,7 @@ fn wire_board_editor_callbacks(
                 }
                 if update.metadata_changed {
                     ctrl.sync_board_editor_metadata(&win);
+                    ctrl.sync_board_editor_vision(&win);
                 }
             }
         });
@@ -7909,6 +8336,7 @@ fn wire_board_editor_callbacks(
                 }
                 if update.metadata_changed {
                     ctrl.sync_board_editor_metadata(&win);
+                    ctrl.sync_board_editor_vision(&win);
                 }
             }
         });
@@ -7963,10 +8391,12 @@ fn wire_board_editor_callbacks(
         editor_window.on_start_position_requested(move || {
             let mut ctrl = controller.borrow_mut();
             ctrl.board_editor_state.reset_startpos();
+            ctrl.refresh_board_editor_vision_images();
             if let Some(win) = editor_weak.upgrade() {
                 ctrl.sync_board_editor_board(&win);
                 ctrl.sync_board_editor_drag(&win);
                 ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
             }
         });
     }
@@ -7977,10 +8407,12 @@ fn wire_board_editor_callbacks(
         editor_window.on_clear_board_requested(move || {
             let mut ctrl = controller.borrow_mut();
             ctrl.board_editor_state.clear_board();
+            ctrl.refresh_board_editor_vision_images();
             if let Some(win) = editor_weak.upgrade() {
                 ctrl.sync_board_editor_board(&win);
                 ctrl.sync_board_editor_drag(&win);
                 ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
             }
         });
     }
@@ -7992,10 +8424,12 @@ fn wire_board_editor_callbacks(
             let mut ctrl = controller.borrow_mut();
             let current = ctrl.state.current_position().clone();
             ctrl.board_editor_state.load_position(&current);
+            ctrl.refresh_board_editor_vision_images();
             if let Some(win) = editor_weak.upgrade() {
                 ctrl.sync_board_editor_board(&win);
                 ctrl.sync_board_editor_drag(&win);
                 ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
             }
         });
     }
@@ -8050,10 +8484,12 @@ fn wire_board_editor_callbacks(
         editor_window.on_random_chess960_requested(move || {
             let mut ctrl = controller.borrow_mut();
             ctrl.board_editor_state.load_random_chess960();
+            ctrl.refresh_board_editor_vision_images();
             if let Some(win) = editor_weak.upgrade() {
                 ctrl.sync_board_editor_board(&win);
                 ctrl.sync_board_editor_drag(&win);
                 ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
             }
         });
     }
@@ -8064,10 +8500,14 @@ fn wire_board_editor_callbacks(
         editor_window.on_sp_edited(move |text| {
             let mut ctrl = controller.borrow_mut();
             let board_changed = ctrl.board_editor_state.set_chess960_sp_input(text.as_str());
+            if board_changed {
+                ctrl.refresh_board_editor_vision_images();
+            }
             if let Some(win) = editor_weak.upgrade() {
                 if board_changed {
                     ctrl.sync_board_editor_board(&win);
                     ctrl.sync_board_editor_drag(&win);
+                    ctrl.sync_board_editor_vision(&win);
                 }
                 ctrl.sync_board_editor_metadata(&win);
             }
@@ -8192,10 +8632,14 @@ fn wire_board_editor_callbacks(
         editor_window.on_fen_edited(move |text| {
             let mut ctrl = controller.borrow_mut();
             let board_changed = ctrl.board_editor_state.set_fen_input(text.as_str());
+            if board_changed {
+                ctrl.refresh_board_editor_vision_images();
+            }
             if let Some(win) = editor_weak.upgrade() {
                 if board_changed {
                     ctrl.sync_board_editor_board(&win);
                     ctrl.sync_board_editor_drag(&win);
+                    ctrl.sync_board_editor_vision(&win);
                 }
                 ctrl.sync_board_editor_metadata(&win);
             }
@@ -8255,9 +8699,122 @@ fn wire_board_editor_callbacks(
     {
         let editor_weak = editor_window.as_weak();
         let controller = Rc::clone(&controller);
+        editor_window.on_rotate_180_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.board_editor_state.rotate_180();
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_board(&win);
+                ctrl.sync_board_editor_tools(&win);
+                ctrl.sync_board_editor_drag(&win);
+                ctrl.sync_board_editor_metadata(&win);
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_adjust_crop_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.board_editor_state.open_crop_overlay() {
+                ctrl.refresh_board_editor_vision_images();
+                if let Some(win) = editor_weak.upgrade() {
+                    ctrl.sync_board_editor_drag(&win);
+                    ctrl.sync_board_editor_vision(&win);
+                }
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_pointer_down(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.board_editor_state.crop_pointer_down(nx, ny)
+                && let Some(win) = editor_weak.upgrade()
+            {
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_pointer_move(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.board_editor_state.crop_pointer_move(nx, ny)
+                && let Some(win) = editor_weak.upgrade()
+            {
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_pointer_up(move |nx, ny| {
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.board_editor_state.crop_pointer_up(nx, ny)
+                && let Some(win) = editor_weak.upgrade()
+            {
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_pointer_cancel(move || {
+            let mut ctrl = controller.borrow_mut();
+            if ctrl.board_editor_state.crop_pointer_cancel()
+                && let Some(win) = editor_weak.upgrade()
+            {
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_recognize_requested(move || {
+            if let (Some(main_win), Some(editor_win)) = (main_weak.upgrade(), editor_weak.upgrade())
+            {
+                controller
+                    .borrow_mut()
+                    .submit_board_editor_crop(&main_win, &editor_win);
+            }
+        });
+    }
+
+    {
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
+        editor_window.on_crop_cancel_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            let _ = ctrl.board_editor_state.crop_pointer_cancel();
+            ctrl.board_editor_state.close_crop_overlay();
+            if let Some(win) = editor_weak.upgrade() {
+                ctrl.sync_board_editor_vision(&win);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let editor_weak = editor_window.as_weak();
+        let controller = Rc::clone(&controller);
         editor_window.on_editor_key_pressed(
             move |text, control, meta, alt, shift, text_focused| {
-                let Some(win) = editor_weak.upgrade() else {
+                let (Some(main_win), Some(editor_win)) =
+                    (main_weak.upgrade(), editor_weak.upgrade())
+                else {
                     return false;
                 };
                 let primary = if cfg!(target_os = "macos") {
@@ -8271,7 +8828,8 @@ fn wire_board_editor_callbacks(
                     shift,
                 };
                 controller.borrow_mut().handle_board_editor_key(
-                    &win,
+                    &main_win,
+                    &editor_win,
                     text.as_str(),
                     mods,
                     control || meta,
@@ -8297,6 +8855,13 @@ fn wire_board_editor_callbacks(
             let mut ctrl = controller.borrow_mut();
             ctrl.board_editor_visible = false;
             let _ = ctrl.board_editor_state.pointer_cancel();
+            let _ = ctrl.board_editor_state.crop_pointer_cancel();
+            ctrl.board_editor_state.close_crop_overlay();
+            ctrl.board_editor_state.set_vision_busy(None);
+            if ctrl.active_vision.as_ref().is_some_and(|v| v.from_editor) {
+                ctrl.active_vision = None;
+                ctrl.vision.cancel();
+            }
             slint::CloseRequestResponse::HideWindow
         });
     }
@@ -13899,7 +14464,8 @@ mod tests {
     #[test]
     fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
         use luft_vision::{
-            OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+            BoardOrientation, OrientationEstimate, PieceClass, SideToMoveInference,
+            SquareRecognition,
         };
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
@@ -14187,6 +14753,299 @@ mod tests {
                 .as_str()
                 .contains("No chessboard detected")
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
+        use luft_vision::{
+            BoardOrientation, OrientationEstimate, PieceClass, RepairReason, SideToMoveInference,
+            SquareRecognition,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct VisionM126Platform;
+        impl slint::platform::Platform for VisionM126Platform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(VisionM126Platform));
+
+        let dir = std::env::temp_dir().join(format!(
+            "luft_m126_vision_review_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp config dir");
+        let cfg = ConfigStore::load_from_path(dir.join("config.toml"));
+        let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+
+        let clip_text = Rc::new(RefCell::new(None::<String>));
+        let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+        let clip_image_reads = Rc::new(RefCell::new(0usize));
+        let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+        let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+        let vision_cancels = Rc::new(RefCell::new(0usize));
+
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&pieces_dir).expect("load pieces"),
+                cfg,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::clone(&clip_text),
+                    read_count: Rc::default(),
+                    next_image: Rc::clone(&clip_image),
+                    image_read_count: Rc::clone(&clip_image_reads),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_vision(Box::new(RecordingVision::new(
+                Rc::clone(&vision_requests),
+                Rc::clone(&vision_events),
+                Rc::clone(&vision_cancels),
+            ))),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow must instantiate");
+        let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+        controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let full_screen_img = Arc::new(
+            RgbaImage::from_rgba(400, 300, vec![160u8; 400 * 300 * 4])
+                .expect("valid 400x300 test screenshot"),
+        );
+
+        // 1. Pasting an image where Stage 1 returns `BoardNotFound` with decoded image routes
+        //    directly into `BoardEditorWindow` with the interactive Adjust Crop overlay open.
+        *clip_image.borrow_mut() = Some((*full_screen_img).clone());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(vision_requests.borrow().len(), 1);
+        vision_events.borrow_mut().push(VisionEvent::Failed {
+            request_id: 1,
+            source: VisionImageSource::Clipboard,
+            image: Some(Arc::clone(&full_screen_img)),
+            board_not_found: true,
+            error: "No chessboard detected in clipboard image".to_owned(),
+        });
+        controller.borrow_mut().poll_vision(&window);
+
+        assert!(controller.borrow().board_editor_visible);
+        assert!(editor_win.get_vision_review_active());
+        assert!(editor_win.get_vision_board_not_found());
+        assert!(editor_win.get_crop_overlay_open());
+        assert!(!editor_win.get_crop_can_recognize());
+        assert!(!editor_win.get_vision_can_rotate());
+
+        // 2. Dragging a rectangle over the crop canvas enables Recognize Crop and dispatches
+        //    `VisionRequest::RecognizeCrop` with exact pixel coordinates.
+        editor_win.invoke_crop_pointer_down(0.25, 0.20);
+        editor_win.invoke_crop_pointer_move(0.75, 0.80);
+        editor_win.invoke_crop_pointer_up(0.75, 0.80);
+        assert!(editor_win.get_crop_has_selection());
+        assert!(editor_win.get_crop_can_recognize());
+
+        editor_win.invoke_crop_recognize_requested();
+        assert!(!editor_win.get_crop_overlay_open());
+        assert!(editor_win.get_vision_busy());
+        assert_eq!(vision_requests.borrow().len(), 2);
+        assert_eq!(
+            vision_requests.borrow()[1],
+            (
+                2,
+                VisionRequest::RecognizeCrop {
+                    source: VisionImageSource::Clipboard,
+                    image: Arc::clone(&full_screen_img),
+                    rect: BoardRect {
+                        x: 100,
+                        y: 60,
+                        width: 200,
+                        height: 180,
+                    },
+                    options: PostprocessOptions::default(),
+                }
+            )
+        );
+
+        // 3. Completing crop recognition populates Board Editor with highlights, orientation notice,
+        //    thumbnail, and clears busy state.
+        let recognized_fen = "4k3/8/8/8/8/2N5/8/4K3 w - - 0 1";
+        let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+            .expect("recognized draft");
+        let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+            let sq = Square::ALL[i];
+            let cls = PieceClass::from_piece(draft.piece_at(sq));
+            let is_low = sq == Square::C3;
+            let is_repaired = sq == Square::E8;
+            SquareRecognition {
+                square: sq,
+                raw_class: cls,
+                raw_confidence: if is_low { 0.65 } else { 0.99 },
+                final_class: cls,
+                confidence: if is_low { 0.65 } else { 0.99 },
+                margin: 0.9,
+                repaired: is_repaired,
+                repair_reason: is_repaired.then_some(RepairReason::MissingKingAdded),
+                low_confidence: is_low,
+            }
+        }));
+        let result = RecognitionResult {
+            draft,
+            orientation: OrientationEstimate {
+                orientation: BoardOrientation::WhiteBottom,
+                white_bottom_score: 1.8,
+                black_bottom_score: 1.2,
+                confidence: 0.65,
+                ambiguous: true,
+            },
+            side_to_move: SideToMoveInference::DefaultWhite,
+            squares,
+            overall_confidence: 0.88,
+            localization: None,
+            board_rect: Some(BoardRect {
+                x: 100,
+                y: 60,
+                width: 200,
+                height: 180,
+            }),
+        };
+        vision_events.borrow_mut().push(VisionEvent::Recognized {
+            request_id: 2,
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&full_screen_img),
+            result: Box::new(result),
+        });
+        controller.borrow_mut().poll_vision(&window);
+
+        assert!(!editor_win.get_vision_busy());
+        assert!(!editor_win.get_vision_board_not_found());
+        assert!(editor_win.get_vision_orientation_ambiguous());
+        assert_eq!(editor_win.get_vision_low_confidence_count(), 1);
+        assert_eq!(editor_win.get_vision_repaired_count(), 1);
+        assert_eq!(
+            editor_win.get_vision_orientation_label().as_str(),
+            "White at bottom"
+        );
+        assert!(editor_win.get_vision_can_rotate());
+        assert_eq!(editor_win.get_fen_text().as_str(), recognized_fen);
+        let low_count = (0..64)
+            .filter(|&i| {
+                editor_win
+                    .get_squares()
+                    .row_data(i)
+                    .expect("sq")
+                    .is_low_confidence
+            })
+            .count();
+        let rep_count = (0..64)
+            .filter(|&i| {
+                editor_win
+                    .get_squares()
+                    .row_data(i)
+                    .expect("sq")
+                    .is_repaired
+            })
+            .count();
+        assert_eq!(low_count, 1);
+        assert_eq!(rep_count, 1);
+
+        // 4. Clicking Rotate 180° inverts coordinates & FEN (`c3 -> f6`, `e1 -> d8`, `e8 -> d1`),
+        //    clears ambiguity, and sets orientation to Black at bottom.
+        editor_win.invoke_rotate_180_requested();
+        let rotated_fen = "3K4/8/5N2/8/8/8/8/3k4 w - - 0 1";
+        assert_eq!(editor_win.get_fen_text().as_str(), rotated_fen);
+        assert!(!editor_win.get_vision_orientation_ambiguous());
+        assert_eq!(
+            editor_win.get_vision_orientation_label().as_str(),
+            "Black at bottom"
+        );
+        assert!(controller.borrow().board_editor_state.flipped());
+
+        // 5. Esc closes Adjust Crop overlay without closing the Board Editor window.
+        editor_win.invoke_adjust_crop_requested();
+        assert!(editor_win.get_crop_overlay_open());
+        let is_macos = cfg!(target_os = "macos");
+        assert!(editor_win.invoke_editor_key_pressed(
+            SharedString::from(char::from(SlintKey::Escape).to_string()),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!editor_win.get_crop_overlay_open());
+        assert!(controller.borrow().board_editor_visible);
+
+        // 6. Ctrl+V inside Board Editor supports pasting a clipboard RGBA image bitmap and a
+        //    local image file path cleanly.
+        *clip_text.borrow_mut() = None;
+        *clip_image.borrow_mut() = Some((*full_screen_img).clone());
+        assert!(editor_win.invoke_editor_key_pressed(
+            SharedString::from("v"),
+            !is_macos,
+            is_macos,
+            false,
+            false,
+            false,
+        ));
+        assert_eq!(vision_requests.borrow().len(), 3);
+        assert!(matches!(
+            vision_requests.borrow()[2],
+            (
+                3,
+                VisionRequest::RecognizeImage {
+                    source: VisionImageSource::Clipboard,
+                    ..
+                }
+            )
+        ));
+        assert!(editor_win.get_vision_busy());
+
+        *clip_text.borrow_mut() = Some("/tmp/another_diagram.png".to_owned());
+        assert!(editor_win.invoke_editor_key_pressed(
+            SharedString::from("v"),
+            !is_macos,
+            is_macos,
+            false,
+            false,
+            false,
+        ));
+        assert_eq!(vision_requests.borrow().len(), 4);
+        assert_eq!(
+            vision_requests.borrow()[3],
+            (
+                4,
+                VisionRequest::RecognizeFile {
+                    path: PathBuf::from("/tmp/another_diagram.png")
+                }
+            )
+        );
+
+        // 7. Clicking Load Position commits the rotated position with Black-bottom orientation,
+        //    closes the editor, and cancels the still-in-flight editor vision request.
+        editor_win.invoke_load_position_requested();
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(*vision_cancels.borrow(), 1);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            rotated_fen
+        );
+        assert!(controller.borrow().state.board_flipped());
 
         let _ = std::fs::remove_dir_all(dir);
     }

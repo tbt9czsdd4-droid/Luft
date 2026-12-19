@@ -6,17 +6,29 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
 use luft_core::{
     CHESS960_POSITION_COUNT, CastlingMode, CastlingOption, CastlingSide, Color, DraftError, Piece,
     PositionDraft, PositionState, Role, Square,
 };
+use luft_vision::{
+    BoardOrientation, BoardRect, PostprocessOptions, RecognitionResult, RgbaImage,
+    SideToMoveInference,
+};
 
 use crate::board::{grid_to_square, normalized_to_square, piece_asset_code};
 use crate::config::BoardCoordinates;
+use crate::vision_worker::{VisionImageSource, VisionRequest, format_recognition_summary};
 
 /// Normalized pointer movement distance (fraction of board size) before a press becomes a drag.
 const EDITOR_DRAG_THRESHOLD_NORM: f32 = 0.02;
+
+/// Minimum pixel width and height accepted for a manual **Adjust Crop** selection.
+pub const MIN_CROP_SIDE_PX: u32 = 16;
+
+/// Normalized hit radius around each corner of an existing crop selection box.
+const CROP_CORNER_HIT_RADIUS_NORM: f32 = 0.035;
 
 /// Canonical piece order shown in the White and Black editor palettes.
 pub const PALETTE_ROLES: [Role; 6] = [
@@ -71,10 +83,250 @@ pub struct EditorSquareView {
     pub row: u8,
     pub is_light: bool,
     pub is_drag_target: bool,
+    pub is_low_confidence: bool,
+    pub is_repaired: bool,
     pub piece: Option<Piece>,
     pub hide_piece: bool,
     pub rank_label: Option<char>,
     pub file_label: Option<char>,
+}
+
+/// Projected offline image-recognition review summary shown in the Board Editor sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditorVisionReviewView {
+    pub active: bool,
+    pub source_label: String,
+    pub board_not_found: bool,
+    pub orientation_label: String,
+    pub orientation_ambiguous: bool,
+    pub summary_line: String,
+    pub detail_line: String,
+    pub low_confidence_count: usize,
+    pub repaired_count: usize,
+    pub can_rotate: bool,
+    pub can_adjust_crop: bool,
+    pub busy: bool,
+    pub busy_message: String,
+}
+
+/// Projected interactive **Adjust Crop** overlay state (normalized `[0.0, 1.0]` image coords).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorCropOverlayView {
+    pub active: bool,
+    pub source_label: String,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub has_selection: bool,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub can_recognize: bool,
+    pub status_text: String,
+    pub is_warning: bool,
+}
+
+impl Default for EditorCropOverlayView {
+    fn default() -> Self {
+        Self {
+            active: false,
+            source_label: String::new(),
+            image_width: 0,
+            image_height: 0,
+            has_selection: false,
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            can_recognize: false,
+            status_text: String::new(),
+            is_warning: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SquareReviewFlag {
+    low_confidence: bool,
+    repaired: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NormalizedRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl NormalizedRect {
+    fn from_points(ax: f32, ay: f32, bx: f32, by: f32) -> Self {
+        let ax = ax.clamp(0.0, 1.0);
+        let ay = ay.clamp(0.0, 1.0);
+        let bx = bx.clamp(0.0, 1.0);
+        let by = by.clamp(0.0, 1.0);
+        Self {
+            x0: ax.min(bx),
+            y0: ay.min(by),
+            x1: ax.max(bx),
+            y1: ay.max(by),
+        }
+    }
+
+    fn from_board_rect(rect: BoardRect, img_w: u32, img_h: u32) -> Option<Self> {
+        if img_w == 0 || img_h == 0 {
+            return None;
+        }
+        let wf = img_w as f32;
+        let hf = img_h as f32;
+        Some(Self::from_points(
+            rect.x as f32 / wf,
+            rect.y as f32 / hf,
+            rect.right() as f32 / wf,
+            rect.bottom() as f32 / hf,
+        ))
+    }
+
+    fn to_board_rect(self, img_w: u32, img_h: u32) -> Option<BoardRect> {
+        if img_w < MIN_CROP_SIDE_PX || img_h < MIN_CROP_SIDE_PX {
+            return None;
+        }
+        let wf = img_w as f32;
+        let hf = img_h as f32;
+        let x0 = (self.x0 * wf).round().clamp(0.0, wf) as u32;
+        let y0 = (self.y0 * hf).round().clamp(0.0, hf) as u32;
+        let x1 = (self.x1 * wf).round().clamp(0.0, wf) as u32;
+        let y1 = (self.y1 * hf).round().clamp(0.0, hf) as u32;
+        let width = x1.saturating_sub(x0);
+        let height = y1.saturating_sub(y0);
+        if width < MIN_CROP_SIDE_PX || height < MIN_CROP_SIDE_PX {
+            return None;
+        }
+        let rect = BoardRect {
+            x: x0,
+            y: y0,
+            width,
+            height,
+        };
+        rect.validate_in(img_w, img_h).ok().map(|()| rect)
+    }
+
+    fn width(self) -> f32 {
+        (self.x1 - self.x0).max(0.0)
+    }
+
+    fn height(self) -> f32 {
+        (self.y1 - self.y0).max(0.0)
+    }
+
+    fn contains(self, nx: f32, ny: f32) -> bool {
+        nx >= self.x0 && nx <= self.x1 && ny >= self.y0 && ny <= self.y1
+    }
+
+    fn translated_clamped(self, dx: f32, dy: f32) -> Self {
+        let w = self.width();
+        let h = self.height();
+        let x0 = (self.x0 + dx).clamp(0.0, (1.0 - w).max(0.0));
+        let y0 = (self.y0 + dy).clamp(0.0, (1.0 - h).max(0.0));
+        Self {
+            x0,
+            y0,
+            x1: (x0 + w).min(1.0),
+            y1: (y0 + h).min(1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CropDragMode {
+    Draw {
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    Move {
+        start_nx: f32,
+        start_ny: f32,
+        orig: NormalizedRect,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct EditorVisionReview {
+    source: VisionImageSource,
+    source_image: Arc<RgbaImage>,
+    board_rect: Option<BoardRect>,
+    board_not_found: bool,
+    orientation: Option<BoardOrientation>,
+    orientation_ambiguous: bool,
+    overall_confidence: Option<f32>,
+    side_to_move: Option<SideToMoveInference>,
+    square_flags: [SquareReviewFlag; 64],
+}
+
+impl EditorVisionReview {
+    fn from_result(
+        source: VisionImageSource,
+        source_image: Arc<RgbaImage>,
+        result: &RecognitionResult,
+    ) -> Self {
+        let square_flags = std::array::from_fn(|idx| {
+            let sq_rec = &result.squares[idx];
+            SquareReviewFlag {
+                low_confidence: sq_rec.low_confidence,
+                repaired: sq_rec.repaired,
+            }
+        });
+        Self {
+            source,
+            source_image,
+            board_rect: result.board_rect,
+            board_not_found: false,
+            orientation: Some(result.orientation.orientation),
+            orientation_ambiguous: result.orientation.ambiguous,
+            overall_confidence: Some(result.overall_confidence),
+            side_to_move: Some(result.side_to_move),
+            square_flags,
+        }
+    }
+
+    fn from_board_not_found(source: VisionImageSource, source_image: Arc<RgbaImage>) -> Self {
+        Self {
+            source,
+            source_image,
+            board_rect: None,
+            board_not_found: true,
+            orientation: None,
+            orientation_ambiguous: false,
+            overall_confidence: None,
+            side_to_move: None,
+            square_flags: [SquareReviewFlag::default(); 64],
+        }
+    }
+
+    fn rotate_flags_180(&mut self) {
+        let prev = self.square_flags;
+        for sq in Square::ALL {
+            let rotated_sq = sq.flip_horizontal().flip_vertical();
+            self.square_flags[rotated_sq as usize] = prev[sq as usize];
+        }
+    }
+
+    fn clear_square(&mut self, sq: Square) {
+        self.square_flags[sq as usize] = SquareReviewFlag::default();
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let mut low_conf = 0usize;
+        let mut repaired = 0usize;
+        for flag in &self.square_flags {
+            if flag.repaired {
+                repaired += 1;
+            } else if flag.low_confidence {
+                low_conf += 1;
+            }
+        }
+        (low_conf, repaired)
+    }
 }
 
 /// One tile in the White or Black piece palette strip.
@@ -223,6 +475,12 @@ pub struct BoardEditorState {
     fullmove_text: String,
     notice: Option<(String, bool)>,
     random_counter: u64,
+    vision_review: Option<EditorVisionReview>,
+    vision_busy: Option<String>,
+    vision_image_generation: u64,
+    crop_overlay_open: bool,
+    crop_selection: Option<NormalizedRect>,
+    crop_drag: Option<CropDragMode>,
 }
 
 impl Default for BoardEditorState {
@@ -247,6 +505,12 @@ impl BoardEditorState {
             fullmove_text: String::new(),
             notice: None,
             random_counter: 0,
+            vision_review: None,
+            vision_busy: None,
+            vision_image_generation: 0,
+            crop_overlay_open: false,
+            crop_selection: None,
+            crop_drag: None,
         };
         state.sync_fields_from_draft();
         state
@@ -255,6 +519,127 @@ impl BoardEditorState {
     /// Initialize an editor session pre-populated with `position` and `flipped` orientation.
     pub fn from_position(position: &PositionState, flipped: bool) -> Self {
         Self::from_draft(PositionDraft::from_position(position), flipped)
+    }
+
+    /// Initialize an editor session from a completed offline board-vision recognition result.
+    pub fn from_recognition(
+        source: VisionImageSource,
+        source_image: Arc<RgbaImage>,
+        result: &RecognitionResult,
+    ) -> Self {
+        let flipped = result.orientation.orientation == BoardOrientation::BlackBottom;
+        let mut state = Self::from_draft(result.draft.clone(), flipped);
+        state.apply_recognition(source, source_image, result);
+        state
+    }
+
+    /// Initialize an editor session in interactive **Adjust Crop** mode after auto-localization
+    /// could not detect an 8×8 chessboard (`BoardNotFound`).
+    pub fn from_board_not_found(
+        source: VisionImageSource,
+        source_image: Arc<RgbaImage>,
+        error: impl Into<String>,
+    ) -> Self {
+        let mut state = Self::from_draft(PositionDraft::empty(), false);
+        state.apply_board_not_found(source, source_image, error);
+        state
+    }
+
+    /// Load a completed offline board-vision recognition result into the current editor session.
+    pub fn apply_recognition(
+        &mut self,
+        source: VisionImageSource,
+        source_image: Arc<RgbaImage>,
+        result: &RecognitionResult,
+    ) {
+        self.drag = None;
+        self.crop_drag = None;
+        self.crop_overlay_open = false;
+        self.vision_busy = None;
+        self.flipped = result.orientation.orientation == BoardOrientation::BlackBottom;
+        self.draft = result.draft.clone();
+        self.crop_selection = result.board_rect.and_then(|rect| {
+            NormalizedRect::from_board_rect(rect, source_image.width(), source_image.height())
+        });
+        let summary = format_recognition_summary(&source, result);
+        self.vision_review = Some(EditorVisionReview::from_result(
+            source,
+            source_image,
+            result,
+        ));
+        self.vision_image_generation = self.vision_image_generation.wrapping_add(1).max(1);
+        self.sync_fields_from_draft();
+        self.notice = Some((summary, false));
+    }
+
+    /// Load a decoded image whose board could not be auto-localized and open **Adjust Crop** mode.
+    pub fn apply_board_not_found(
+        &mut self,
+        source: VisionImageSource,
+        source_image: Arc<RgbaImage>,
+        error: impl Into<String>,
+    ) {
+        self.drag = None;
+        self.crop_drag = None;
+        self.vision_busy = None;
+        self.flipped = false;
+        self.draft.clear_board();
+        self.vision_review = Some(EditorVisionReview::from_board_not_found(
+            source,
+            source_image,
+        ));
+        self.vision_image_generation = self.vision_image_generation.wrapping_add(1).max(1);
+        self.crop_selection = None;
+        self.crop_overlay_open = true;
+        self.sync_fields_from_draft();
+        self.notice = Some((error.into(), true));
+    }
+
+    /// Update or clear the non-blocking recognition-in-progress indicator inside the editor.
+    pub fn set_vision_busy(&mut self, message: Option<String>) {
+        self.vision_busy = message;
+    }
+
+    /// True if a vision recognition request is currently running for the editor.
+    pub const fn is_vision_busy(&self) -> bool {
+        self.vision_busy.is_some()
+    }
+
+    /// True if an offline image recognition review context is attached to the editor.
+    pub const fn has_vision_review(&self) -> bool {
+        self.vision_review.is_some()
+    }
+
+    /// True if the interactive **Adjust Crop** overlay is currently active.
+    pub const fn is_crop_overlay_open(&self) -> bool {
+        self.crop_overlay_open && self.vision_review.is_some()
+    }
+
+    /// Monotonic generation incremented whenever the attached source image or detected crop changes.
+    pub const fn vision_image_generation(&self) -> u64 {
+        self.vision_image_generation
+    }
+
+    /// Attached source image and detected/active crop rectangle for thumbnail & crop preview rendering.
+    pub fn vision_source_image(&self) -> Option<(&Arc<RgbaImage>, Option<BoardRect>)> {
+        self.vision_review
+            .as_ref()
+            .map(|review| (&review.source_image, review.board_rect))
+    }
+
+    fn clear_vision_review(&mut self) {
+        if self.vision_review.take().is_some() {
+            self.vision_image_generation = self.vision_image_generation.wrapping_add(1).max(1);
+        }
+        self.crop_overlay_open = false;
+        self.crop_selection = None;
+        self.crop_drag = None;
+    }
+
+    fn clear_square_review_flag(&mut self, square: Square) {
+        if let Some(review) = self.vision_review.as_mut() {
+            review.clear_square(square);
+        }
     }
 
     fn sync_fields_from_draft(&mut self) {
@@ -297,6 +682,7 @@ impl BoardEditorState {
     /// Replace the draft with `position` (`Current Board` button), cancelling any drag.
     pub fn load_position(&mut self, position: &PositionState) {
         self.drag = None;
+        self.clear_vision_review();
         self.draft = PositionDraft::from_position(position);
         self.sync_fields_from_draft();
     }
@@ -304,6 +690,7 @@ impl BoardEditorState {
     /// Reset the draft to the standard starting position (`Start Position` button).
     pub fn reset_startpos(&mut self) {
         self.drag = None;
+        self.clear_vision_review();
         self.draft.reset_to_startpos();
         self.sync_fields_from_draft();
     }
@@ -311,6 +698,7 @@ impl BoardEditorState {
     /// Clear all pieces from the editor board (`Clear` button).
     pub fn clear_board(&mut self) {
         self.drag = None;
+        self.clear_vision_review();
         self.draft.clear_board();
         self.sync_fields_from_draft();
     }
@@ -319,6 +707,188 @@ impl BoardEditorState {
     pub fn flip(&mut self) {
         self.drag = None;
         self.flipped = !self.flipped;
+    }
+
+    /// Invert chess coordinates 180 degrees (`a1 <-> h8`, preserving piece colors).
+    ///
+    /// Distinct from visual board flipping (`F`): this mutates the underlying square coordinates
+    /// and FEN. When reviewing a recognized image, square review flags rotate alongside the pieces
+    /// and the visual orientation updates to keep the editor board aligned with the detected-board
+    /// thumbnail and preserve the corrected perspective on load.
+    pub fn rotate_180(&mut self) {
+        self.drag = None;
+        self.draft.rotate_180();
+        let notice_msg = if let Some(review) = self.vision_review.as_mut() {
+            review.rotate_flags_180();
+            let next_orientation = match review.orientation {
+                Some(orientation) => orientation.flipped(),
+                None if self.flipped => BoardOrientation::WhiteBottom,
+                None => BoardOrientation::BlackBottom,
+            };
+            review.orientation = Some(next_orientation);
+            review.orientation_ambiguous = false;
+            self.flipped = next_orientation == BoardOrientation::BlackBottom;
+            match next_orientation {
+                BoardOrientation::WhiteBottom => "Rotated 180° — White at bottom".to_owned(),
+                BoardOrientation::BlackBottom => "Rotated 180° — Black at bottom".to_owned(),
+            }
+        } else {
+            "Rotated position 180°".to_owned()
+        };
+        self.sync_fields_from_draft();
+        self.notice = Some((notice_msg, false));
+    }
+
+    /// Open the interactive **Adjust Crop** overlay for the attached vision image.
+    ///
+    /// Returns `true` if the overlay opened (requires an attached vision image).
+    pub fn open_crop_overlay(&mut self) -> bool {
+        let Some(review) = &self.vision_review else {
+            return false;
+        };
+        self.drag = None;
+        self.crop_drag = None;
+        self.crop_selection = review.board_rect.and_then(|rect| {
+            NormalizedRect::from_board_rect(
+                rect,
+                review.source_image.width(),
+                review.source_image.height(),
+            )
+        });
+        self.crop_overlay_open = true;
+        true
+    }
+
+    /// Close the interactive **Adjust Crop** overlay without submitting a new recognition request.
+    pub fn close_crop_overlay(&mut self) {
+        self.crop_drag = None;
+        self.crop_overlay_open = false;
+    }
+
+    /// Handle left-button press inside the **Adjust Crop** image stage (normalized `0.0..=1.0`).
+    pub fn crop_pointer_down(&mut self, nx: f32, ny: f32) -> bool {
+        if !self.is_crop_overlay_open() {
+            return false;
+        }
+        let nx = nx.clamp(0.0, 1.0);
+        let ny = ny.clamp(0.0, 1.0);
+
+        if let Some(sel) = self.crop_selection {
+            // 1. Check the four corners for resize drag (anchor at the opposite corner).
+            let corners = [
+                (sel.x0, sel.y0, sel.x1, sel.y1),
+                (sel.x1, sel.y0, sel.x0, sel.y1),
+                (sel.x0, sel.y1, sel.x1, sel.y0),
+                (sel.x1, sel.y1, sel.x0, sel.y0),
+            ];
+            let r2 = CROP_CORNER_HIT_RADIUS_NORM * CROP_CORNER_HIT_RADIUS_NORM;
+            for (cx, cy, ax, ay) in corners {
+                let dx = nx - cx;
+                let dy = ny - cy;
+                if dx * dx + dy * dy <= r2 {
+                    self.crop_drag = Some(CropDragMode::Draw {
+                        anchor_x: ax,
+                        anchor_y: ay,
+                    });
+                    self.crop_selection = Some(NormalizedRect::from_points(ax, ay, nx, ny));
+                    return true;
+                }
+            }
+
+            // 2. Press inside existing box moves it without resizing.
+            if sel.contains(nx, ny) {
+                self.crop_drag = Some(CropDragMode::Move {
+                    start_nx: nx,
+                    start_ny: ny,
+                    orig: sel,
+                });
+                return true;
+            }
+        }
+
+        // 3. Otherwise start drawing a brand-new crop box from `(nx, ny)`.
+        self.crop_drag = Some(CropDragMode::Draw {
+            anchor_x: nx,
+            anchor_y: ny,
+        });
+        self.crop_selection = Some(NormalizedRect::from_points(nx, ny, nx, ny));
+        true
+    }
+
+    /// Handle pointer movement during an active **Adjust Crop** drag (normalized `0.0..=1.0`).
+    pub fn crop_pointer_move(&mut self, nx: f32, ny: f32) -> bool {
+        let Some(mode) = self.crop_drag else {
+            return false;
+        };
+        let nx = nx.clamp(0.0, 1.0);
+        let ny = ny.clamp(0.0, 1.0);
+        let next = match mode {
+            CropDragMode::Draw { anchor_x, anchor_y } => {
+                NormalizedRect::from_points(anchor_x, anchor_y, nx, ny)
+            }
+            CropDragMode::Move {
+                start_nx,
+                start_ny,
+                orig,
+            } => orig.translated_clamped(nx - start_nx, ny - start_ny),
+        };
+        if self.crop_selection != Some(next) {
+            self.crop_selection = Some(next);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handle left-button release inside the **Adjust Crop** image stage (normalized `0.0..=1.0`).
+    pub fn crop_pointer_up(&mut self, nx: f32, ny: f32) -> bool {
+        let Some(mode) = self.crop_drag.take() else {
+            return false;
+        };
+        let nx = nx.clamp(0.0, 1.0);
+        let ny = ny.clamp(0.0, 1.0);
+        let final_rect = match mode {
+            CropDragMode::Draw { anchor_x, anchor_y } => {
+                NormalizedRect::from_points(anchor_x, anchor_y, nx, ny)
+            }
+            CropDragMode::Move {
+                start_nx,
+                start_ny,
+                orig,
+            } => orig.translated_clamped(nx - start_nx, ny - start_ny),
+        };
+
+        // Ignore zero-area click drafts so a stray click doesn't leave an invisible hairline box.
+        if final_rect.width() < 0.002 && final_rect.height() < 0.002 {
+            self.crop_selection = None;
+        } else {
+            self.crop_selection = Some(final_rect);
+        }
+        true
+    }
+
+    /// Cancel an active **Adjust Crop** pointer drag.
+    pub fn crop_pointer_cancel(&mut self) -> bool {
+        self.crop_drag.take().is_some()
+    }
+
+    /// Convert the current normalized crop selection into a validated source-image pixel [`BoardRect`].
+    pub fn crop_board_rect(&self) -> Option<BoardRect> {
+        let review = self.vision_review.as_ref()?;
+        let sel = self.crop_selection?;
+        sel.to_board_rect(review.source_image.width(), review.source_image.height())
+    }
+
+    /// Build a [`VisionRequest::RecognizeCrop`] for the current **Adjust Crop** selection.
+    pub fn build_crop_request(&self) -> Option<VisionRequest> {
+        let review = self.vision_review.as_ref()?;
+        let rect = self.crop_board_rect()?;
+        Some(VisionRequest::RecognizeCrop {
+            source: review.source.clone(),
+            image: Arc::clone(&review.source_image),
+            rect,
+            options: PostprocessOptions::default(),
+        })
     }
 
     /// Switch the side to move (`White` / `Black`), updating EP candidates and live FEN.
@@ -358,6 +928,7 @@ impl BoardEditorState {
     pub fn load_chess960_sp(&mut self, sp: u16) -> Result<(), DraftError> {
         let draft = PositionDraft::chess960(sp)?;
         self.drag = None;
+        self.clear_vision_review();
         self.draft = draft;
         self.sync_fields_from_draft();
         Ok(())
@@ -391,6 +962,7 @@ impl BoardEditorState {
             Ok(sp) if sp < CHESS960_POSITION_COUNT => {
                 if let Ok(draft) = PositionDraft::chess960(sp) {
                     self.drag = None;
+                    self.clear_vision_review();
                     self.draft = draft;
                     self.fen_text = self.draft.to_fen();
                     self.fen_parse_error = None;
@@ -512,6 +1084,7 @@ impl BoardEditorState {
         match PositionDraft::from_fen_smart(trimmed, self.draft.castling_mode()) {
             Ok(draft) => {
                 self.drag = None;
+                self.clear_vision_review();
                 self.draft = draft;
                 self.fen_parse_error = None;
                 self.sp_text = self
@@ -553,6 +1126,7 @@ impl BoardEditorState {
         match PositionDraft::from_fen_smart(candidate, self.draft.castling_mode()) {
             Ok(draft) => {
                 self.drag = None;
+                self.clear_vision_review();
                 self.draft = draft;
                 self.sync_fields_from_draft();
                 self.notice = Some(("Pasted FEN from clipboard".to_owned(), false));
@@ -619,6 +1193,7 @@ impl BoardEditorState {
                 self.drag = None;
                 let removed = self.draft.remove_piece(square).is_some();
                 if removed {
+                    self.clear_square_review_flag(square);
                     self.sync_fields_from_draft();
                 }
                 removed
@@ -666,10 +1241,14 @@ impl BoardEditorState {
     /// Always deletes the piece on the clicked square regardless of active tool.
     pub fn board_right_down(&mut self, nx: f32, ny: f32) -> EditorPointerUpdate {
         let had_active_drag = self.drag.take().is_some_and(|d| d.dragged);
-        let removed = normalized_to_square(nx, ny, self.flipped)
+        let target_sq = normalized_to_square(nx, ny, self.flipped);
+        let removed = target_sq
             .and_then(|sq| self.draft.remove_piece(sq))
             .is_some();
-        if removed {
+        if let Some(sq) = target_sq
+            && removed
+        {
+            self.clear_square_review_flag(sq);
             self.sync_fields_from_draft();
         }
         EditorPointerUpdate {
@@ -735,6 +1314,7 @@ impl BoardEditorState {
                 let mut mutated = false;
                 if let Some(to) = target {
                     self.draft.place_piece(to, piece);
+                    self.clear_square_review_flag(to);
                     self.sync_fields_from_draft();
                     mutated = true;
                 }
@@ -754,11 +1334,22 @@ impl BoardEditorState {
                 true,
             ) => {
                 let mutated = match target {
-                    Some(to) if to != from => self.draft.move_piece(from, to),
+                    Some(to) if to != from => {
+                        let moved = self.draft.move_piece(from, to);
+                        if moved {
+                            self.clear_square_review_flag(from);
+                            self.clear_square_review_flag(to);
+                        }
+                        moved
+                    }
                     Some(_) => false,
                     None => {
                         // Dragged off the board -> delete the piece.
-                        self.draft.remove_piece(from).is_some()
+                        let removed = self.draft.remove_piece(from).is_some();
+                        if removed {
+                            self.clear_square_review_flag(from);
+                        }
+                        removed
                     }
                 };
                 if mutated {
@@ -781,6 +1372,7 @@ impl BoardEditorState {
                 let mut mutated = false;
                 if let Some(to) = target {
                     self.draft.place_piece(to, stamp);
+                    self.clear_square_review_flag(to);
                     self.sync_fields_from_draft();
                     mutated = true;
                 }
@@ -803,6 +1395,7 @@ impl BoardEditorState {
                 } else {
                     self.draft.place_piece(square, stamp);
                 }
+                self.clear_square_review_flag(square);
                 self.sync_fields_from_draft();
                 EditorPointerUpdate {
                     board_changed: true,
@@ -871,12 +1464,20 @@ impl BoardEditorState {
                     None
                 };
 
+                let flag = self
+                    .vision_review
+                    .as_ref()
+                    .map(|r| r.square_flags[square as usize])
+                    .unwrap_or_default();
+
                 out.push(EditorSquareView {
                     square,
                     col,
                     row,
                     is_light,
                     is_drag_target,
+                    is_low_confidence: flag.low_confidence && !flag.repaired,
+                    is_repaired: flag.repaired,
                     piece,
                     hide_piece,
                     rank_label,
@@ -935,6 +1536,148 @@ impl BoardEditorState {
                 };
                 format!("Place {color} {role} (click to stamp)")
             }
+        }
+    }
+
+    /// Project the offline image-recognition review card shown in the Board Editor sidebar.
+    pub fn project_vision_review(&self) -> EditorVisionReviewView {
+        let busy = self.vision_busy.is_some();
+        let busy_message = self.vision_busy.clone().unwrap_or_default();
+
+        let Some(review) = &self.vision_review else {
+            return EditorVisionReviewView {
+                busy,
+                busy_message,
+                ..EditorVisionReviewView::default()
+            };
+        };
+
+        let source_label = review.source.display_label();
+        let orientation_label = match review.orientation {
+            Some(BoardOrientation::WhiteBottom) => "White at bottom".to_owned(),
+            Some(BoardOrientation::BlackBottom) => "Black at bottom".to_owned(),
+            None => "Board not detected".to_owned(),
+        };
+
+        let (low_confidence_count, repaired_count) = review.counts();
+        let summary_line = if review.board_not_found {
+            "Auto-detection missed — drag a crop box".to_owned()
+        } else if let Some(conf) = review.overall_confidence {
+            let pct = (conf * 100.0).round().clamp(0.0, 100.0) as u32;
+            if review.orientation_ambiguous {
+                format!("{pct}% confidence · verify orientation")
+            } else {
+                format!("{pct}% confidence")
+            }
+        } else {
+            "Recognized position".to_owned()
+        };
+
+        let mut detail_parts = Vec::new();
+        if low_confidence_count > 0 {
+            detail_parts.push(format!("{low_confidence_count} low-conf"));
+        }
+        if repaired_count > 0 {
+            detail_parts.push(format!("{repaired_count} repaired"));
+        }
+        if let Some(SideToMoveInference::DeducedFromCheck(color)) = review.side_to_move {
+            let side = match color {
+                Color::White => "White",
+                Color::Black => "Black",
+            };
+            detail_parts.push(format!("{side} in check"));
+        } else if matches!(
+            review.side_to_move,
+            Some(SideToMoveInference::BothKingsInCheck)
+        ) {
+            detail_parts.push("Both kings in check".to_owned());
+        }
+        let detail_line = if detail_parts.is_empty() && !review.board_not_found {
+            "All squares high confidence".to_owned()
+        } else {
+            detail_parts.join(" · ")
+        };
+
+        EditorVisionReviewView {
+            active: true,
+            source_label,
+            board_not_found: review.board_not_found,
+            orientation_label,
+            orientation_ambiguous: review.orientation_ambiguous,
+            summary_line,
+            detail_line,
+            low_confidence_count,
+            repaired_count,
+            can_rotate: !review.board_not_found && !busy,
+            can_adjust_crop: !busy,
+            busy,
+            busy_message,
+        }
+    }
+
+    /// Project the interactive **Adjust Crop** overlay state.
+    pub fn project_crop_overlay(&self) -> EditorCropOverlayView {
+        let Some(review) = &self.vision_review else {
+            return EditorCropOverlayView::default();
+        };
+        let img_w = review.source_image.width();
+        let img_h = review.source_image.height();
+        let (has_selection, x, y, width, height) = match self.crop_selection {
+            Some(sel) => (true, sel.x0, sel.y0, sel.width(), sel.height()),
+            None => (false, 0.0, 0.0, 0.0, 0.0),
+        };
+
+        let pixel_rect = self.crop_board_rect();
+        let (can_recognize, status_text, is_warning) = if let Some(rect) = pixel_rect {
+            let ratio = rect.aspect_ratio();
+            if !(0.75..=1.35).contains(&ratio) {
+                (
+                    !self.is_vision_busy(),
+                    format!(
+                        "Selection: {} × {} px (aspect {:.2} — chessboards are nearly square)",
+                        rect.width, rect.height, ratio
+                    ),
+                    true,
+                )
+            } else {
+                (
+                    !self.is_vision_busy(),
+                    format!(
+                        "Selection: {} × {} px — align the 8×8 grid with the board squares",
+                        rect.width, rect.height
+                    ),
+                    false,
+                )
+            }
+        } else if has_selection {
+            (
+                false,
+                format!(
+                    "Selection too small — drag at least {MIN_CROP_SIDE_PX}×{MIN_CROP_SIDE_PX} px around the board"
+                ),
+                true,
+            )
+        } else {
+            (
+                false,
+                "Drag a rectangle around the 8×8 chessboard (exclude outer borders)".to_owned(),
+                false,
+            )
+        };
+
+        EditorCropOverlayView {
+            active: self.crop_overlay_open,
+            source_label: review.source.display_label(),
+            image_width: img_w,
+            image_height: img_h,
+            has_selection,
+            x,
+            y,
+            width,
+            height,
+            can_recognize,
+            status_text,
+            is_warning,
         }
     }
 
@@ -1411,5 +2154,236 @@ mod tests {
         assert!(meta.validation.is_error);
         assert!(meta.validation.message.contains("not a valid FEN"));
         assert!(editor.validate_for_load().is_ok());
+    }
+
+    fn make_sample_recognition(
+        fen: &str,
+        orientation: BoardOrientation,
+        ambiguous: bool,
+        low_conf_squares: &[Square],
+        repaired_squares: &[Square],
+        side_to_move: SideToMoveInference,
+        board_rect: Option<BoardRect>,
+    ) -> RecognitionResult {
+        use luft_vision::{OrientationEstimate, PieceClass, RepairReason, SquareRecognition};
+
+        let draft = PositionDraft::from_fen(fen, CastlingMode::Standard).expect("sample fen");
+        let squares = Box::new(std::array::from_fn(|i| {
+            let sq = Square::ALL[i];
+            let cls = PieceClass::from_piece(draft.piece_at(sq));
+            let is_repaired = repaired_squares.contains(&sq);
+            let is_low = low_conf_squares.contains(&sq);
+            SquareRecognition {
+                square: sq,
+                raw_class: cls,
+                raw_confidence: if is_low { 0.62 } else { 0.98 },
+                final_class: cls,
+                confidence: if is_low { 0.62 } else { 0.98 },
+                margin: if is_low { 0.2 } else { 0.95 },
+                repaired: is_repaired,
+                repair_reason: is_repaired.then_some(RepairReason::MissingKingAdded),
+                low_confidence: is_low,
+            }
+        }));
+        RecognitionResult {
+            draft,
+            orientation: OrientationEstimate {
+                orientation,
+                white_bottom_score: 2.0,
+                black_bottom_score: 1.5,
+                confidence: 0.72,
+                ambiguous,
+            },
+            side_to_move,
+            squares,
+            overall_confidence: 0.91,
+            localization: None,
+            board_rect,
+        }
+    }
+
+    #[test]
+    fn vision_review_highlights_rotate_180_and_clears_flags_on_manual_edit() {
+        let image = Arc::new(
+            RgbaImage::from_rgba(320, 320, vec![180u8; 320 * 320 * 4]).expect("320x320 image"),
+        );
+        let fen = "4k3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
+        let result = make_sample_recognition(
+            fen,
+            BoardOrientation::WhiteBottom,
+            true,
+            &[Square::D4],
+            &[Square::E8],
+            SideToMoveInference::DeducedFromCheck(Color::Black),
+            Some(BoardRect {
+                x: 20,
+                y: 20,
+                width: 280,
+                height: 280,
+            }),
+        );
+
+        let mut editor =
+            BoardEditorState::from_recognition(VisionImageSource::Clipboard, image, &result);
+        assert!(editor.has_vision_review());
+        assert!(!editor.flipped());
+        assert!(!editor.is_crop_overlay_open());
+
+        let review = editor.project_vision_review();
+        assert!(review.active);
+        assert_eq!(review.source_label, "clipboard image");
+        assert_eq!(review.orientation_label, "White at bottom");
+        assert!(review.orientation_ambiguous);
+        assert_eq!(review.low_confidence_count, 1);
+        assert_eq!(review.repaired_count, 1);
+        assert!(review.detail_line.contains("Black in check"));
+        assert!(review.can_rotate);
+        assert!(review.can_adjust_crop);
+
+        let squares = editor.project_squares(BoardCoordinates::Inside);
+        let d4 = squares.iter().find(|s| s.square == Square::D4).expect("d4");
+        let e8 = squares.iter().find(|s| s.square == Square::E8).expect("e8");
+        assert!(d4.is_low_confidence && !d4.is_repaired);
+        assert!(e8.is_repaired);
+
+        // Visual flip (`F`) does NOT mutate FEN or square review coordinates.
+        editor.flip();
+        assert!(editor.flipped());
+        assert_eq!(editor.draft().to_fen(), fen);
+        editor.flip();
+        assert!(!editor.flipped());
+
+        // Rotate 180° mutates coordinates (`d4 -> e5`, `e8 -> d1`, `e1 -> d8`), rotates flags,
+        // clears ambiguity, and aligns `flipped` to `BlackBottom`.
+        editor.rotate_180();
+        assert!(editor.flipped());
+        assert_eq!(editor.draft().to_fen(), "3K4/8/8/4Q3/8/8/8/3k4 b - - 0 1");
+        let review_after = editor.project_vision_review();
+        assert_eq!(review_after.orientation_label, "Black at bottom");
+        assert!(!review_after.orientation_ambiguous);
+        assert_eq!(review_after.low_confidence_count, 1);
+        assert_eq!(review_after.repaired_count, 1);
+
+        let squares_after = editor.project_squares(BoardCoordinates::Inside);
+        assert!(
+            squares_after
+                .iter()
+                .find(|s| s.square == Square::E5)
+                .expect("e5")
+                .is_low_confidence
+        );
+        assert!(
+            squares_after
+                .iter()
+                .find(|s| s.square == Square::D1)
+                .expect("d1")
+                .is_repaired
+        );
+
+        // Manually editing `e5` clears its low-confidence flag while keeping `d1`'s repaired flag.
+        let (e5x, e5y) = square_center(Square::E5, editor.flipped());
+        let right = editor.board_right_down(e5x, e5y);
+        assert!(right.board_changed);
+        let review_edited = editor.project_vision_review();
+        assert_eq!(review_edited.low_confidence_count, 0);
+        assert_eq!(review_edited.repaired_count, 1);
+
+        // Standalone Rotate 180° (without vision review) keeps `flipped` unchanged.
+        let mut manual = BoardEditorState::from_draft(
+            PositionDraft::from_fen(fen, CastlingMode::Standard).expect("fen"),
+            false,
+        );
+        manual.rotate_180();
+        assert!(!manual.flipped());
+        assert_eq!(manual.draft().to_fen(), "3K4/8/8/4Q3/8/8/8/3k4 b - - 0 1");
+    }
+
+    #[test]
+    fn board_not_found_and_adjust_crop_pointer_interactions() {
+        let image = Arc::new(
+            RgbaImage::from_rgba(400, 300, vec![120u8; 400 * 300 * 4]).expect("400x300 image"),
+        );
+        let mut editor = BoardEditorState::from_board_not_found(
+            VisionImageSource::File(std::path::PathBuf::from("/tmp/screen.png")),
+            Arc::clone(&image),
+            "No chessboard detected in screen.png",
+        );
+
+        assert!(editor.is_crop_overlay_open());
+        let review = editor.project_vision_review();
+        assert!(review.active);
+        assert!(review.board_not_found);
+        assert!(!review.can_rotate);
+        assert!(review.can_adjust_crop);
+
+        let initial_crop = editor.project_crop_overlay();
+        assert!(initial_crop.active);
+        assert!(!initial_crop.has_selection);
+        assert!(!initial_crop.can_recognize);
+
+        // Tiny accidental drag (< 16px) is rejected with a warning.
+        assert!(editor.crop_pointer_down(0.10, 0.10));
+        assert!(editor.crop_pointer_move(0.11, 0.11));
+        assert!(editor.crop_pointer_up(0.11, 0.11));
+        let tiny = editor.project_crop_overlay();
+        assert!(tiny.has_selection);
+        assert!(!tiny.can_recognize);
+        assert!(tiny.is_warning);
+
+        // Drag a valid crop box `(0.2, 0.1) -> (0.7, 0.8)` -> pixel rect (80, 30, 200, 210).
+        assert!(editor.crop_pointer_down(0.20, 0.10));
+        assert!(editor.crop_pointer_move(0.70, 0.80));
+        assert!(editor.crop_pointer_up(0.70, 0.80));
+        let rect = editor.crop_board_rect().expect("valid crop rect");
+        assert_eq!(
+            rect,
+            BoardRect {
+                x: 80,
+                y: 30,
+                width: 200,
+                height: 210,
+            }
+        );
+        let valid_crop = editor.project_crop_overlay();
+        assert!(valid_crop.can_recognize);
+        assert!(!valid_crop.is_warning);
+
+        // Dragging inside the selection translates the box while keeping size.
+        assert!(editor.crop_pointer_down(0.45, 0.45));
+        assert!(editor.crop_pointer_move(0.55, 0.50));
+        assert!(editor.crop_pointer_up(0.55, 0.50));
+        let moved = editor.crop_board_rect().expect("moved crop rect");
+        assert_eq!(moved.width, 200);
+        assert_eq!(moved.height, 210);
+        assert_eq!(moved.x, 120);
+        assert_eq!(moved.y, 45);
+
+        // Dragging the bottom-right corner resizes while keeping top-left anchored.
+        let br_x = (moved.right() as f32) / 400.0;
+        let br_y = (moved.bottom() as f32) / 300.0;
+        assert!(editor.crop_pointer_down(br_x, br_y));
+        assert!(editor.crop_pointer_move(0.90, 0.90));
+        assert!(editor.crop_pointer_up(0.90, 0.90));
+        let resized = editor.crop_board_rect().expect("resized crop rect");
+        assert_eq!(resized.x, 120);
+        assert_eq!(resized.y, 45);
+        assert_eq!(resized.right(), 360);
+        assert_eq!(resized.bottom(), 270);
+
+        // `build_crop_request` produces a `VisionRequest::RecognizeCrop` with the exact rect.
+        assert_eq!(
+            editor.build_crop_request(),
+            Some(VisionRequest::RecognizeCrop {
+                source: VisionImageSource::File(std::path::PathBuf::from("/tmp/screen.png")),
+                image,
+                rect: resized,
+                options: PostprocessOptions::default(),
+            })
+        );
+
+        editor.close_crop_overlay();
+        assert!(!editor.is_crop_overlay_open());
+        assert!(editor.open_crop_overlay());
+        assert!(editor.is_crop_overlay_open());
     }
 }

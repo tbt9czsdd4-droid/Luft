@@ -58,9 +58,10 @@ pub use board::{
     project_promotion_choices, project_squares, promotion_role_from_index, square_to_grid,
 };
 pub use board_editor::{
-    BoardEditorState, EditorCastlingOptionView, EditorDragGhostView, EditorMetadataView,
-    EditorPointerUpdate, EditorSquareView, EditorTool, EditorValidationView, PALETTE_ROLES,
-    PaletteItemView, piece_from_asset_code,
+    BoardEditorState, EditorCastlingOptionView, EditorCropOverlayView, EditorDragGhostView,
+    EditorMetadataView, EditorPointerUpdate, EditorSquareView, EditorTool, EditorValidationView,
+    EditorVisionReviewView, MIN_CROP_SIDE_PX, PALETTE_ROLES, PaletteItemView,
+    piece_from_asset_code,
 };
 pub use config::{
     AnalysisConfig, AppConfig, BoardConfig, BoardCoordinates, CONFIG_PATH_ENV,

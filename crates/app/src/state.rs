@@ -12,7 +12,7 @@ use luft_core::{
     PositionState, Role, Square, has_auto_annotations, strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
-use luft_vision::{RecognitionResult, RgbaImage};
+use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
@@ -76,6 +76,12 @@ pub enum Effect {
     RecognizeImageFile(PathBuf),
     /// Run offline board recognition on a clipboard RGBA bitmap off the UI thread.
     RecognizeClipboardImage(Arc<RgbaImage>),
+    /// Re-run Stages 2–3 offline board recognition on an explicit manual crop rectangle.
+    RecognizeImageCrop {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        rect: BoardRect,
+    },
     /// Cancel/ignore any in-flight background board recognition and clear progress feedback.
     CancelImageRecognition,
     /// Open the Board Editor pre-populated with a recognized position for user review.
@@ -83,6 +89,12 @@ pub enum Effect {
         source: VisionImageSource,
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
+    },
+    /// Open the Board Editor directly in interactive **Adjust Crop** mode after `BoardNotFound`.
+    OpenBoardEditorForCrop {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        error: String,
     },
     /// Open an OS Save As dialog off the UI thread and write `contents` for `revision`.
     SavePgnDialog {
@@ -584,6 +596,15 @@ impl AppState {
             }],
             Action::RecognizeImageFile(path) => vec![Effect::RecognizeImageFile(path)],
             Action::RecognizeClipboardImage(image) => vec![Effect::RecognizeClipboardImage(image)],
+            Action::RecognizeImageCrop {
+                source,
+                image,
+                rect,
+            } => vec![Effect::RecognizeImageCrop {
+                source,
+                image,
+                rect,
+            }],
             Action::CancelImageRecognition => vec![Effect::CancelImageRecognition],
             Action::ImageRecognitionCompleted {
                 source,
@@ -596,6 +617,24 @@ impl AppState {
                         source,
                         image,
                         result,
+                    },
+                    Effect::ShowStatus(status),
+                ]
+            }
+            Action::ImageBoardNotFound {
+                source,
+                image,
+                error,
+            } => {
+                let status = format!(
+                    "No chessboard auto-detected in {} — drag a crop box in Board Editor",
+                    source.display_label()
+                );
+                vec![
+                    Effect::OpenBoardEditorForCrop {
+                        source,
+                        image,
+                        error,
                     },
                     Effect::ShowStatus(status),
                 ]
@@ -2917,6 +2956,48 @@ mod tests {
                 "No chessboard detected".to_owned()
             )),
             vec![Effect::ShowError("No chessboard detected".to_owned())]
+        );
+
+        let img2 = Arc::new(
+            RgbaImage::from_rgba(64, 64, vec![90u8; 64 * 64 * 4]).expect("valid 64x64 RGBA"),
+        );
+        let source = VisionImageSource::Clipboard;
+        assert_eq!(
+            state.apply(Action::ImageBoardNotFound {
+                source: source.clone(),
+                image: Arc::clone(&img2),
+                error: "No chessboard detected in clipboard image".to_owned(),
+            }),
+            vec![
+                Effect::OpenBoardEditorForCrop {
+                    source: source.clone(),
+                    image: Arc::clone(&img2),
+                    error: "No chessboard detected in clipboard image".to_owned(),
+                },
+                Effect::ShowStatus(
+                    "No chessboard auto-detected in clipboard image — drag a crop box in Board Editor"
+                        .to_owned()
+                ),
+            ]
+        );
+
+        let rect = BoardRect {
+            x: 8,
+            y: 8,
+            width: 48,
+            height: 48,
+        };
+        assert_eq!(
+            state.apply(Action::RecognizeImageCrop {
+                source: source.clone(),
+                image: Arc::clone(&img2),
+                rect,
+            }),
+            vec![Effect::RecognizeImageCrop {
+                source,
+                image: img2,
+                rect,
+            }]
         );
     }
 }
