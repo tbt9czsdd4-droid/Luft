@@ -1,8 +1,8 @@
-# Handoff: 2026-12-18, after M11.3 (M11 milestone gate)
+# Handoff: 2026-12-19, after v0.1.4 release (M11 complete)
 
 ## State
-- Release: **v0.1.3** tagged and published.
-- Milestone: **M11: Position setup / Board editor** complete (`M11.1`, `M11.2`, and `M11.3` all checked off) — **stopped at the M11 milestone gate awaiting user visual verification and review**.
+- Release: **v0.1.4** tagged and pushed (triggers GitHub Release workflow with M11 Board Editor).
+- Milestone: **M11: Position setup / Board editor** complete (`M11.1`, `M11.2`, and `M11.3` all checked off, visually verified and approved by user).
 - Build and tests: green (`./scripts/check.sh` passes — `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`).
 
 ## What M11 landed
@@ -15,7 +15,7 @@
   - Added unit and headless Slint integration tests covering metadata, FEN sync, Chess960, clipboard shortcuts, and dual load flows (including `UCI_Chess960` engine synchronization).
 
 ## Next
-- Wait for user visual review of the M11 Board Editor (`cargo run`) and decide next milestone / post-M11 priorities (e.g., `v0.1.4` release or CI fixes below).
+- Decide next post-M11 / post-v0.1.4 priorities with the user (e.g., fix the macOS/Windows CI issues below or plan M12).
 
 ## Open issues and gotchas
 - Earlier CI run showed `menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state` failing on `macos-latest` (`Ctrl+C` vs `Cmd+C`) and a `windows-latest` clippy issue.
