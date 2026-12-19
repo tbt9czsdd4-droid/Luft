@@ -983,6 +983,8 @@ export component PreferencesWindow inherits Window {
     in property <bool> highlight-last-move: true;
     in property <bool> highlight-check: true;
     in property <bool> show-legal-moves: true;
+    // 0 = Off, 1 = Fast (70 ms), 2 = Normal (100 ms), 3 = Smooth (150 ms).
+    in property <int> move-animation-index: 2;
     in property <color> preview-light-color: #f0d9b5;
     in property <color> preview-dark-color: #b58863;
     in property <bool> preview-textured: false;
@@ -1085,6 +1087,7 @@ export component PreferencesWindow inherits Window {
     callback highlight-last-move-toggled(bool);
     callback highlight-check-toggled(bool);
     callback show-legal-moves-toggled(bool);
+    callback move-animation-selected(int);
     callback engine-add-requested();
     callback engine-selected(string);
     callback engine-set-active-requested(string);
@@ -1679,6 +1682,73 @@ export component PreferencesWindow inherits Window {
                                                 title: "Legal move dots";
                                                 checked: root.show-legal-moves;
                                                 toggled(v) => { root.show-legal-moves-toggled(v); }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #333944;
+                                    }
+
+                                    // Piece move animation speed selector.
+                                    VerticalLayout {
+                                        spacing: 6px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+
+                                            Text {
+                                                text: "Move animation";
+                                                color: #f1f5f9;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                            }
+
+                                            Text {
+                                                text: root.move-animation-index == 0 ? "Instant snap"
+                                                    : root.move-animation-index == 1 ? "70 ms glide"
+                                                    : root.move-animation-index == 2 ? "100 ms glide"
+                                                    : "150 ms glide";
+                                                color: #8b949e;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Off";
+                                                active: root.move-animation-index == 0;
+                                                clicked => { root.move-animation-selected(0); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Fast";
+                                                active: root.move-animation-index == 1;
+                                                clicked => { root.move-animation-selected(1); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Normal";
+                                                active: root.move-animation-index == 2;
+                                                clicked => { root.move-animation-selected(2); }
+                                            }
+
+                                            PrefButton {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                label: "Smooth";
+                                                active: root.move-animation-index == 3;
+                                                clicked => { root.move-animation-selected(3); }
                                             }
                                         }
                                     }

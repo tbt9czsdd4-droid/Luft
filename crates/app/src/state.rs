@@ -17,7 +17,7 @@ use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
-use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, ScorePov};
+use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, ScorePov};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
@@ -159,6 +159,7 @@ pub struct AppState {
     highlight_last_move: bool,
     highlight_check: bool,
     show_legal_moves: bool,
+    move_animation: MoveAnimation,
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
     show_engine_arrows: bool,
@@ -206,6 +207,7 @@ impl AppState {
             highlight_last_move: true,
             highlight_check: true,
             show_legal_moves: true,
+            move_animation: MoveAnimation::default(),
             selected_square: None,
             pending_promotion: None,
             show_engine_arrows: true,
@@ -241,6 +243,7 @@ impl AppState {
         self.highlight_last_move = config.board.highlight_last_move;
         self.highlight_check = config.board.highlight_check;
         self.show_legal_moves = config.board.show_legal_moves;
+        self.move_animation = config.board.move_animation;
         self.show_engine_arrows = config.analysis.show_arrows;
         self.arrow_style = config.analysis.arrow_style;
         self.knight_arrow_style = config.analysis.knight_arrows;
@@ -419,6 +422,10 @@ impl AppState {
     /// Whether legal destination dots/rings are shown when a piece is selected.
     pub const fn show_legal_moves(&self) -> bool {
         self.show_legal_moves
+    }
+
+    pub const fn move_animation(&self) -> MoveAnimation {
+        self.move_animation
     }
 
     /// Currently selected origin square for click-click move input, if any.
@@ -999,6 +1006,10 @@ impl AppState {
             }
             PreferenceUpdate::ShowLegalMoves(show) => {
                 self.show_legal_moves = show;
+                effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::MoveAnimation(anim) => {
+                self.move_animation = anim;
                 effects.push(Effect::SyncBoard);
             }
             PreferenceUpdate::ShowArrows(show) => {

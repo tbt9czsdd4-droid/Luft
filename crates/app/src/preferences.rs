@@ -9,7 +9,9 @@ use luft_core::detect_engine_kind;
 use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_options};
 
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
-use crate::config::{BoardCoordinates, EngineProfile, EvalBarPlacement, ScorePov, UciOptionValue};
+use crate::config::{
+    BoardCoordinates, EngineProfile, EvalBarPlacement, MoveAnimation, ScorePov, UciOptionValue,
+};
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
 /// One preference edit triggered from the Preferences window.
@@ -28,6 +30,7 @@ pub enum PreferenceUpdate {
     HighlightLastMove(bool),
     HighlightCheck(bool),
     ShowLegalMoves(bool),
+    MoveAnimation(MoveAnimation),
     ShowArrows(bool),
     ArrowStyle(ArrowStyle),
     KnightArrows(KnightArrowStyle),

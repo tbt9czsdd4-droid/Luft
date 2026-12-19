@@ -18,13 +18,13 @@ use luft::{
     AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots, AssetSource,
     BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
     BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore,
-    DEFAULT_MOVE_ANIMATION_DURATION, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool,
-    Effect, EngineIoLog, EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey,
-    EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView,
-    FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
+    DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
+    EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
+    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
+    FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
     KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_ANIMATED_PIECES,
     MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveAnimation,
     MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES, PathPickTarget,
     PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory, ShortcutScope,
     StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest, VisionWorker,
@@ -2888,6 +2888,13 @@ impl UiController {
         pref.set_highlight_last_move(self.config.config().board.highlight_last_move);
         pref.set_highlight_check(self.config.config().board.highlight_check);
         pref.set_show_legal_moves(self.config.config().board.show_legal_moves);
+        let anim = self.config.config().board.move_animation;
+        let anim_idx = MoveAnimation::ALL
+            .iter()
+            .position(|&a| a == anim)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(2);
+        pref.set_move_animation_index(anim_idx);
 
         pref.set_current_pieces_name(SharedString::from(piece_set_display_name(
             &active_pieces_id,
@@ -3544,6 +3551,7 @@ impl UiController {
             }
             PreferenceUpdate::HighlightCheck(show) => Some(self.config.set_highlight_check(*show)),
             PreferenceUpdate::ShowLegalMoves(show) => Some(self.config.set_show_legal_moves(*show)),
+            PreferenceUpdate::MoveAnimation(anim) => Some(self.config.set_move_animation(*anim)),
             PreferenceUpdate::ShowArrows(show) => Some(self.config.set_show_arrows(*show)),
             PreferenceUpdate::ArrowStyle(style) => Some(self.config.set_arrow_style(*style)),
             PreferenceUpdate::KnightArrows(knight) => Some(self.config.set_knight_arrows(*knight)),
@@ -5158,12 +5166,13 @@ impl UiController {
             AnimationPolicy::AnimateSinglePly
         };
 
+        let duration = self.state.move_animation().duration();
         let change = self.board_anim.sync_transition(
             self.state.tree(),
             prev_node,
             next_node,
             effective_policy,
-            DEFAULT_MOVE_ANIMATION_DURATION,
+            duration,
             now,
         );
         match change {
@@ -7066,6 +7075,23 @@ fn wire_preferences_callbacks(
                 &main_weak,
                 &controller,
             );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_move_animation_selected(move |idx| {
+            if let Some(&anim) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| MoveAnimation::ALL.get(i))
+            {
+                dispatch_pref(
+                    PreferenceUpdate::MoveAnimation(anim),
+                    &main_weak,
+                    &controller,
+                );
+            }
         });
     }
 
@@ -10890,6 +10916,51 @@ mod tests {
                 .all(|sq| { !sq.is_last_move && !sq.is_check && !sq.is_legal_target })
         );
 
+        // Move animation preset defaults to Normal (index 2), applies live, and persists.
+        assert_eq!(pref.get_move_animation_index(), 2);
+        assert_eq!(
+            controller.borrow().state.move_animation(),
+            MoveAnimation::Normal
+        );
+        // Off (0): 1-ply moves snap immediately with zero animation/timer activity.
+        pref.invoke_move_animation_selected(0);
+        assert_eq!(pref.get_move_animation_index(), 0);
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // Fast (1 = 70 ms): 1-ply step finishes by +85 ms.
+        pref.invoke_move_animation_selected(1);
+        assert_eq!(pref.get_move_animation_index(), 1);
+        window.invoke_nav_prev();
+        assert!(window.get_anim_0_active());
+        assert_eq!(
+            controller
+                .borrow_mut()
+                .tick_board_animation(&window, Instant::now() + Duration::from_millis(85)),
+            AnimationTick::Finished
+        );
+
+        // Smooth (3 = 150 ms): 1-ply step is still in flight at +110 ms and finishes by +180 ms.
+        pref.invoke_move_animation_selected(3);
+        assert_eq!(pref.get_move_animation_index(), 3);
+        window.invoke_nav_next();
+        assert!(window.get_anim_0_active());
+        assert_eq!(
+            controller
+                .borrow_mut()
+                .tick_board_animation(&window, Instant::now() + Duration::from_millis(110)),
+            AnimationTick::InFlight
+        );
+        assert_eq!(
+            controller
+                .borrow_mut()
+                .tick_board_animation(&window, Instant::now() + Duration::from_millis(180)),
+            AnimationTick::Finished
+        );
+
         // Unknown piece set reports an error without overwriting the valid config.
         pref.invoke_piece_set_selected(SharedString::from("does-not-exist"));
         assert!(pref.get_save_error().as_str().contains("does-not-exist"));
@@ -10903,6 +10974,7 @@ mod tests {
         assert!(on_disk.contains("highlight_last_move = false"), "{on_disk}");
         assert!(on_disk.contains("highlight_check = false"), "{on_disk}");
         assert!(on_disk.contains("show_legal_moves = false"), "{on_disk}");
+        assert!(on_disk.contains("move_animation = \"smooth\""), "{on_disk}");
 
         let _ = std::fs::remove_file(&config_path);
     }

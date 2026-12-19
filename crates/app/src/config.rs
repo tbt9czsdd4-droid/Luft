@@ -20,12 +20,14 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use luft_core::{Color, EngineKind, Move};
 use serde::{Deserialize, Serialize};
 
+use crate::animation::DEFAULT_MOVE_ANIMATION_DURATION;
 use crate::arrows::{ArrowLabel, ArrowOptions, ArrowStyle, KnightArrowStyle};
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
@@ -421,8 +423,62 @@ impl BoardCoordinates {
     }
 }
 
+/// Piece move glide animation speed (`[board].move_animation`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveAnimation {
+    /// Disable piece glide animations (instant snap on every move).
+    Off,
+    /// Fast snappy glide (70 ms).
+    Fast,
+    /// Balanced crisp glide (100 ms, default).
+    #[default]
+    Normal,
+    /// Slightly softer glide (150 ms).
+    Smooth,
+}
+
+impl MoveAnimation {
+    /// Every animation speed preset in Preferences order.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Fast, Self::Normal, Self::Smooth];
+
+    /// Human-readable Preferences label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fast => "Fast",
+            Self::Normal => "Normal",
+            Self::Smooth => "Smooth",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fast => "fast",
+            Self::Normal => "normal",
+            Self::Smooth => "smooth",
+        }
+    }
+
+    /// Glide duration for single-ply board transitions (`Duration::ZERO` disables animations).
+    #[must_use]
+    pub const fn duration(self) -> Duration {
+        match self {
+            Self::Off => Duration::ZERO,
+            Self::Fast => Duration::from_millis(70),
+            Self::Normal => DEFAULT_MOVE_ANIMATION_DURATION,
+            Self::Smooth => Duration::from_millis(150),
+        }
+    }
+}
+
 /// `[board]` section: piece set (`pieces/<id>/`), board theme (`boards/<id>.toml`),
-/// coordinate placement, and square highlight toggles. Unknown asset ids fall back at startup.
+/// coordinate placement, square highlight toggles, and piece move animation speed.
+/// Unknown asset ids fall back at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
@@ -432,6 +488,7 @@ pub struct BoardConfig {
     pub highlight_last_move: bool,
     pub highlight_check: bool,
     pub show_legal_moves: bool,
+    pub move_animation: MoveAnimation,
 }
 
 impl Default for BoardConfig {
@@ -443,6 +500,7 @@ impl Default for BoardConfig {
             highlight_last_move: true,
             highlight_check: true,
             show_legal_moves: true,
+            move_animation: MoveAnimation::default(),
         }
     }
 }
@@ -911,6 +969,14 @@ impl ConfigStore {
         self.config.board.show_legal_moves = show;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "board", "show_legal_moves", show);
+        })
+    }
+
+    /// Set `[board].move_animation` and persist it in place.
+    pub fn set_move_animation(&mut self, anim: MoveAnimation) -> Result<Option<PathBuf>> {
+        self.config.board.move_animation = anim;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "board", "move_animation", anim.as_toml_str());
         })
     }
 
@@ -1661,6 +1727,7 @@ mod tests {
                 highlight_last_move: false,
                 highlight_check: true,
                 show_legal_moves: false,
+                move_animation: MoveAnimation::Fast,
             },
             analysis: AnalysisConfig {
                 show_arrows: false,
@@ -2119,6 +2186,13 @@ some_setting = true
         fs::write(&path, original).expect("write config");
 
         let mut store = ConfigStore::load_from_path(path.clone());
+        // Existing configs without `move_animation` default seamlessly to `Normal` (100 ms).
+        assert_eq!(store.config().board.move_animation, MoveAnimation::Normal);
+        assert_eq!(MoveAnimation::Off.duration(), Duration::ZERO);
+        assert_eq!(MoveAnimation::Fast.duration(), Duration::from_millis(70));
+        assert_eq!(MoveAnimation::Normal.duration(), Duration::from_millis(100));
+        assert_eq!(MoveAnimation::Smooth.duration(), Duration::from_millis(150));
+
         store.set_board_pieces("merida").expect("set pieces");
         store.set_board_theme("wood4").expect("set theme");
         store
@@ -2133,6 +2207,9 @@ some_setting = true
         store
             .set_show_legal_moves(false)
             .expect("set show_legal_moves");
+        store
+            .set_move_animation(MoveAnimation::Smooth)
+            .expect("set move_animation");
 
         let on_disk = fs::read_to_string(&path).expect("read config");
         assert!(on_disk.contains("# keep me"), "{on_disk}");
@@ -2145,6 +2222,7 @@ some_setting = true
         assert!(on_disk.contains("highlight_last_move = false"), "{on_disk}");
         assert!(on_disk.contains("highlight_check = false"), "{on_disk}");
         assert!(on_disk.contains("show_legal_moves = false"), "{on_disk}");
+        assert!(on_disk.contains("move_animation = \"smooth\""), "{on_disk}");
 
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
@@ -2153,6 +2231,7 @@ some_setting = true
         assert!(!reloaded.config.board.highlight_last_move);
         assert!(!reloaded.config.board.highlight_check);
         assert!(!reloaded.config.board.show_legal_moves);
+        assert_eq!(reloaded.config.board.move_animation, MoveAnimation::Smooth);
 
         let _ = fs::remove_dir_all(&dir);
     }

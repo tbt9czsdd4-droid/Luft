@@ -73,8 +73,8 @@ pub use config::{
     AnalysisConfig, AppConfig, BoardConfig, BoardCoordinates, CONFIG_PATH_ENV,
     CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore, DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH, EngineKindOverride, EngineProfile, EvalBarPlacement, GeneralConfig,
-    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ScorePov,
-    UciOptionValue, WindowConfig, backup_path_for, load_config, load_config_from_path,
+    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MoveAnimation,
+    ScorePov, UciOptionValue, WindowConfig, backup_path_for, load_config, load_config_from_path,
     resolve_config_path, save_config_to_path,
 };
 pub use drawings::{
