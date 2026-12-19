@@ -3305,6 +3305,7 @@ impl UiController {
             .unwrap_or(0);
         pref.set_eval_bar_index(eval_bar_idx);
         pref.set_scroll_wheel_navigation(cfg.general.scroll_wheel_navigation);
+        pref.set_fast_image_paste(cfg.general.fast_image_paste);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
@@ -3426,6 +3427,9 @@ impl UiController {
                 self.wheel_scroll_accum = 0.0;
                 window.set_scroll_wheel_navigation(*enabled);
                 Some(self.config.set_scroll_wheel_navigation(*enabled))
+            }
+            PreferenceUpdate::FastImagePaste(enabled) => {
+                Some(self.config.set_fast_image_paste(*enabled))
             }
             PreferenceUpdate::BoardPieces(id) => {
                 let dir = self
@@ -4751,10 +4755,11 @@ impl UiController {
                     image,
                     result,
                 } => {
-                    if self
+                    if let Some(from_editor) = self
                         .active_vision
                         .as_ref()
-                        .is_some_and(|active| active.request_id == request_id)
+                        .filter(|active| active.request_id == request_id)
+                        .map(|active| active.from_editor)
                     {
                         self.active_vision = None;
                         self.board_editor_state.set_vision_busy(None);
@@ -4764,6 +4769,7 @@ impl UiController {
                                 source,
                                 image,
                                 result,
+                                allow_fast_paste: !from_editor,
                             },
                         );
                     }
@@ -6685,6 +6691,18 @@ fn wire_preferences_callbacks(
         pref_window.on_scroll_wheel_navigation_toggled(move |enabled| {
             dispatch_pref(
                 PreferenceUpdate::ScrollWheelNavigation(enabled),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_fast_image_paste_toggled(move |enabled| {
+            dispatch_pref(
+                PreferenceUpdate::FastImagePaste(enabled),
                 &main_weak,
                 &controller,
             );
@@ -15290,6 +15308,200 @@ mod tests {
             expected_book_fen
         );
         assert!(!controller.borrow().state.analysis_enabled());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_when_uncertain() {
+        use luft_vision::{
+            BoardOrientation, OrientationEstimate, PieceClass, SideToMoveInference,
+            SquareRecognition,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct FastPastePlatform;
+        impl slint::platform::Platform for FastPastePlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(FastPastePlatform));
+
+        let dir = std::env::temp_dir().join(format!(
+            "luft_fast_image_paste_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp config dir");
+        let cfg_path = dir.join("config.toml");
+        let store = ConfigStore::load_from_path(cfg_path.clone());
+        assert!(
+            !store.config().general.fast_image_paste,
+            "fast_image_paste must default to false"
+        );
+
+        let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+        let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+        let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+        let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+        let vision_cancels = Rc::new(RefCell::new(0usize));
+
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&pieces_dir).expect("load pieces"),
+                store,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::default(),
+                    read_count: Rc::default(),
+                    next_image: Rc::clone(&clip_image),
+                    image_read_count: Rc::default(),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_vision(Box::new(RecordingVision::new(
+                Rc::clone(&vision_requests),
+                Rc::clone(&vision_events),
+                Rc::clone(&vision_cancels),
+            ))),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow");
+        controller.borrow_mut().preferences = Some(pref.as_weak());
+        controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+        wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        controller
+            .borrow_mut()
+            .sync_preferences(&pref, false, false);
+
+        assert!(!pref.get_fast_image_paste());
+
+        // Toggle Fast image paste ON in Preferences -> persists to config.toml live.
+        pref.invoke_fast_image_paste_toggled(true);
+        assert!(pref.get_fast_image_paste());
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert!(reloaded.config.general.fast_image_paste);
+
+        let sample_img =
+            Arc::new(RgbaImage::from_rgba(64, 64, vec![140u8; 64 * 64 * 4]).expect("rgba"));
+        *clip_image.borrow_mut() = Some((*sample_img).clone());
+
+        let make_result =
+            |fen: &str, orientation: BoardOrientation, ambiguous: bool, low_sq: Option<Square>| {
+                let draft = luft_core::PositionDraft::from_fen(fen, CastlingMode::Standard)
+                    .expect("valid fen");
+                let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+                    let sq = Square::ALL[i];
+                    let cls = PieceClass::from_piece(draft.piece_at(sq));
+                    let is_low = low_sq == Some(sq);
+                    let conf = if is_low { 0.62 } else { 0.99 };
+                    SquareRecognition {
+                        square: sq,
+                        raw_class: cls,
+                        raw_confidence: conf,
+                        final_class: cls,
+                        confidence: conf,
+                        margin: 0.95,
+                        repaired: false,
+                        repair_reason: None,
+                        low_confidence: is_low,
+                    }
+                }));
+                RecognitionResult {
+                    draft,
+                    orientation: OrientationEstimate {
+                        orientation,
+                        white_bottom_score: 9.0,
+                        black_bottom_score: 0.5,
+                        confidence: if ambiguous { 0.55 } else { 0.99 },
+                        ambiguous,
+                    },
+                    side_to_move: SideToMoveInference::DefaultWhite,
+                    squares,
+                    overall_confidence: if low_sq.is_some() { 0.84 } else { 0.99 },
+                    localization: None,
+                    board_rect: None,
+                }
+            };
+
+        // 1. High-confidence paste loads straight onto MainWindow (preserving Black-bottom flip)
+        //    WITHOUT opening Board Editor.
+        let fast_fen = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1";
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        vision_events.borrow_mut().push(VisionEvent::Recognized {
+            request_id: 1,
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&sample_img),
+            result: Box::new(make_result(
+                fast_fen,
+                BoardOrientation::BlackBottom,
+                false,
+                None,
+            )),
+        });
+        controller.borrow_mut().poll_vision(&window);
+
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            fast_fen
+        );
+        assert!(controller.borrow().state.board_flipped());
+        assert!(window.get_menu_board_flipped());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Loaded position from clipboard image")
+        );
+
+        // 2. Uncertain (low-confidence square) paste falls back to opening Board Editor without
+        //    overwriting the main board.
+        let uncertain_fen = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        vision_events.borrow_mut().push(VisionEvent::Recognized {
+            request_id: 2,
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&sample_img),
+            result: Box::new(make_result(
+                uncertain_fen,
+                BoardOrientation::WhiteBottom,
+                false,
+                Some(Square::D4),
+            )),
+        });
+        controller.borrow_mut().poll_vision(&window);
+
+        assert!(controller.borrow().board_editor_visible);
+        assert_eq!(editor_win.get_fen_text().as_str(), uncertain_fen);
+        assert_eq!(editor_win.get_vision_low_confidence_count(), 1);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            fast_fen,
+            "uncertain fallback must leave main board intact until reviewed"
+        );
+
+        // Toggle Fast image paste back OFF -> persists false.
+        pref.invoke_fast_image_paste_toggled(false);
+        assert!(!pref.get_fast_image_paste());
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert!(!reloaded.config.general.fast_image_paste);
 
         let _ = std::fs::remove_dir_all(dir);
     }

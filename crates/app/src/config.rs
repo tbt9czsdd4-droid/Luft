@@ -303,7 +303,7 @@ impl EvalBarPlacement {
 }
 
 /// `[general]` section: score display perspective, default eval-bar placement,
-/// and mouse scroll-wheel move navigation.
+/// mouse scroll-wheel move navigation, and fast image paste mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -311,6 +311,9 @@ pub struct GeneralConfig {
     pub eval_bar: EvalBarPlacement,
     /// Scroll down/up over the board to step to next/previous played move (default: `true`).
     pub scroll_wheel_navigation: bool,
+    /// Load high-confidence recognized chessboard images straight onto the main board,
+    /// falling back to the Board Editor when uncertain (default: `false`).
+    pub fast_image_paste: bool,
 }
 
 impl Default for GeneralConfig {
@@ -319,6 +322,7 @@ impl Default for GeneralConfig {
             score_pov: ScorePov::default(),
             eval_bar: EvalBarPlacement::default(),
             scroll_wheel_navigation: true,
+            fast_image_paste: false,
         }
     }
 }
@@ -851,6 +855,14 @@ impl ConfigStore {
         self.config.general.scroll_wheel_navigation = enabled;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "scroll_wheel_navigation", enabled);
+        })
+    }
+
+    /// Set `[general].fast_image_paste` and persist it in place.
+    pub fn set_fast_image_paste(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
+        self.config.general.fast_image_paste = enabled;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "fast_image_paste", enabled);
         })
     }
 
@@ -1640,6 +1652,7 @@ mod tests {
                 score_pov: ScorePov::SideToMove,
                 eval_bar: EvalBarPlacement::Right,
                 scroll_wheel_navigation: false,
+                fast_image_paste: true,
             },
             board: BoardConfig {
                 pieces: "merida".to_string(),
@@ -1953,6 +1966,10 @@ some_setting = true
         store
             .set_eval_bar(EvalBarPlacement::Hidden)
             .expect("set eval_bar");
+        assert!(!store.config().general.fast_image_paste);
+        store
+            .set_fast_image_paste(true)
+            .expect("set fast_image_paste");
         store.set_show_arrows(false).expect("set show_arrows");
         store
             .set_arrow_style(ArrowStyle::Nibbler)
@@ -1995,6 +2012,7 @@ some_setting = true
             "{on_disk}"
         );
         assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
+        assert!(on_disk.contains("fast_image_paste = true"), "{on_disk}");
         assert!(
             on_disk.contains("default_node_limit = 5000000"),
             "{on_disk}"
@@ -2002,6 +2020,7 @@ some_setting = true
 
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
+        assert!(reloaded.config.general.fast_image_paste);
         assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
         assert_eq!(
             reloaded.config.analysis.knight_arrows,

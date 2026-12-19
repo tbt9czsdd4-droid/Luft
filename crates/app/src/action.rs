@@ -76,11 +76,16 @@ pub enum Action {
     },
     /// Cancel/ignore any in-flight background board recognition.
     CancelImageRecognition,
-    /// Apply a completed off-thread board recognition result (opens Board Editor for review).
+    /// Apply a completed off-thread board recognition result.
+    ///
+    /// When `allow_fast_paste` is true, `[general].fast_image_paste` is enabled, and the result
+    /// passes [`RecognitionResult::is_high_confidence`], the position is loaded directly onto the
+    /// main board; otherwise it opens in the Board Editor for manual review.
     ImageRecognitionCompleted {
         source: VisionImageSource,
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
+        allow_fast_paste: bool,
     },
     /// Stage 1 auto-localization failed on a decoded image; open Board Editor in Adjust Crop mode.
     ImageBoardNotFound {

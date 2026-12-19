@@ -12,7 +12,7 @@ use luft_core::{
     PositionState, Role, Square, has_auto_annotations, strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
-use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
+use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
@@ -25,7 +25,9 @@ use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 use crate::preferences::PreferenceUpdate;
-use crate::vision_worker::{VisionImageSource, format_recognition_summary};
+use crate::vision_worker::{
+    VisionImageSource, format_fast_paste_summary, format_recognition_summary,
+};
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,7 @@ pub struct AppState {
     show_eval_bar: bool,
     eval_bar_side: EvalBarSide,
     score_pov: ScorePov,
+    fast_image_paste: bool,
     analysis_enabled: bool,
     engine_io_logging: bool,
     show_engine_stats: bool,
@@ -213,6 +216,7 @@ impl AppState {
             show_eval_bar: true,
             eval_bar_side: EvalBarSide::default(),
             score_pov: ScorePov::default(),
+            fast_image_paste: false,
             analysis_enabled: false,
             engine_io_logging: false,
             show_engine_stats: false,
@@ -232,6 +236,7 @@ impl AppState {
         let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
         self.show_eval_bar = show_eval_bar;
         self.eval_bar_side = eval_bar_side;
+        self.fast_image_paste = config.general.fast_image_paste;
         self.board_coordinates = config.board.coordinates;
         self.highlight_last_move = config.board.highlight_last_move;
         self.highlight_check = config.board.highlight_check;
@@ -610,16 +615,33 @@ impl AppState {
                 source,
                 image,
                 result,
+                allow_fast_paste,
             } => {
-                let status = format_recognition_summary(&source, &result);
-                vec![
-                    Effect::OpenRecognizedPosition {
-                        source,
-                        image,
-                        result,
-                    },
-                    Effect::ShowStatus(status),
-                ]
+                if allow_fast_paste
+                    && self.fast_image_paste
+                    && result.is_high_confidence()
+                    && let Ok(position) = result.draft.validate()
+                {
+                    let flipped = result.orientation.orientation == BoardOrientation::BlackBottom;
+                    self.board_flipped = flipped;
+                    let mut effects = self.replace_game(GameTree::from_position_state(position));
+                    effects.push(Effect::SyncGamePicker);
+                    effects.push(Effect::SyncWindowTitle);
+                    effects.push(Effect::ShowStatus(format_fast_paste_summary(
+                        &source, &result,
+                    )));
+                    effects
+                } else {
+                    let status = format_recognition_summary(&source, &result);
+                    vec![
+                        Effect::OpenRecognizedPosition {
+                            source,
+                            image,
+                            result,
+                        },
+                        Effect::ShowStatus(status),
+                    ]
+                }
             }
             Action::ImageBoardNotFound {
                 source,
@@ -957,6 +979,9 @@ impl AppState {
                 effects.push(Effect::SyncBoard);
             }
             PreferenceUpdate::ScrollWheelNavigation(_) => {}
+            PreferenceUpdate::FastImagePaste(enabled) => {
+                self.fast_image_paste = enabled;
+            }
             PreferenceUpdate::BoardPieces(_) | PreferenceUpdate::BoardTheme(_) => {
                 effects.push(Effect::SyncBoard);
             }
@@ -2998,6 +3023,162 @@ mod tests {
                 image: img2,
                 rect,
             }]
+        );
+    }
+
+    #[test]
+    fn fast_image_paste_loads_high_confidence_directly_and_falls_back_to_editor_otherwise() {
+        use luft_core::PositionDraft;
+        use luft_vision::{
+            OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+        };
+
+        let make_result = |fen: &str,
+                           orientation: BoardOrientation,
+                           ambiguous: bool,
+                           sq_conf: f32,
+                           low_sq: Option<Square>| {
+            let draft = PositionDraft::from_fen(fen, CastlingMode::Standard).expect("valid fen");
+            let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+                let sq = Square::ALL[i];
+                let cls = PieceClass::from_piece(draft.piece_at(sq));
+                let is_low = low_sq == Some(sq);
+                let conf = if is_low { 0.65 } else { sq_conf };
+                SquareRecognition {
+                    square: sq,
+                    raw_class: cls,
+                    raw_confidence: conf,
+                    final_class: cls,
+                    confidence: conf,
+                    margin: 0.9,
+                    repaired: false,
+                    repair_reason: None,
+                    low_confidence: is_low,
+                }
+            }));
+            let overall = if low_sq.is_some() { 0.84 } else { sq_conf };
+            Box::new(RecognitionResult {
+                draft,
+                orientation: OrientationEstimate {
+                    orientation,
+                    white_bottom_score: if orientation == BoardOrientation::WhiteBottom {
+                        9.0
+                    } else {
+                        0.5
+                    },
+                    black_bottom_score: if orientation == BoardOrientation::BlackBottom {
+                        9.0
+                    } else {
+                        0.5
+                    },
+                    confidence: if ambiguous { 0.55 } else { 0.99 },
+                    ambiguous,
+                },
+                side_to_move: SideToMoveInference::DefaultWhite,
+                squares,
+                overall_confidence: overall,
+                localization: None,
+                board_rect: None,
+            })
+        };
+
+        let img = Arc::new(RgbaImage::from_rgba(2, 2, vec![128u8; 16]).expect("rgba"));
+        let target_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1";
+
+        // 1. Default (`fast_image_paste == false`): even a 99% result opens Board Editor.
+        let mut state = AppState::new();
+        let start_fen = state.current_position().to_fen();
+        let high_res = make_result(target_fen, BoardOrientation::BlackBottom, false, 0.99, None);
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&img),
+            result: high_res.clone(),
+            allow_fast_paste: true,
+        });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
+            "default fast_image_paste=false must open Board Editor"
+        );
+        assert_eq!(state.current_position().to_fen(), start_fen);
+
+        // 2. Enable fast_image_paste via PreferenceUpdate: high-confidence paste loads directly
+        //    onto the main board and preserves Black-bottom orientation without opening editor.
+        state.apply(Action::UpdatePreference(PreferenceUpdate::FastImagePaste(
+            true,
+        )));
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&img),
+            result: high_res.clone(),
+            allow_fast_paste: true,
+        });
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
+            "fast_image_paste=true with high confidence must skip Board Editor"
+        );
+        assert!(effects.iter().any(|e| matches!(e, Effect::GameReplaced)));
+        assert_eq!(state.current_position().to_fen(), target_fen);
+        assert!(state.board_flipped());
+
+        // 3. Low-confidence square falls back to Board Editor even with fast_image_paste=true.
+        let low_res = make_result(
+            "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1",
+            BoardOrientation::WhiteBottom,
+            false,
+            0.99,
+            Some(Square::D4),
+        );
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&img),
+            result: low_res,
+            allow_fast_paste: true,
+        });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
+            "low-confidence square must fall back to Board Editor"
+        );
+        assert_eq!(state.current_position().to_fen(), target_fen);
+
+        // 4. Ambiguous orientation falls back to Board Editor even with 99% square confidence.
+        let ambig_res = make_result(
+            "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1",
+            BoardOrientation::WhiteBottom,
+            true,
+            0.99,
+            None,
+        );
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&img),
+            result: ambig_res,
+            allow_fast_paste: true,
+        });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
+            "ambiguous orientation must fall back to Board Editor"
+        );
+
+        // 5. Pasting from inside Board Editor (`allow_fast_paste = false`) always stays in editor.
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image: Arc::clone(&img),
+            result: high_res,
+            allow_fast_paste: false,
+        });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
+            "editor-originated paste must stay in Board Editor"
         );
     }
 }

@@ -21,6 +21,7 @@ pub enum PreferenceUpdate {
     ScorePov(ScorePov),
     EvalBar(EvalBarPlacement),
     ScrollWheelNavigation(bool),
+    FastImagePaste(bool),
     BoardPieces(String),
     BoardTheme(String),
     BoardCoordinates(BoardCoordinates),

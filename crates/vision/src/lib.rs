@@ -23,9 +23,9 @@ pub use error::VisionError;
 pub use image_buf::{BoardRect, MIN_IMAGE_SIDE, RgbaImage};
 pub use localize::{BoardCandidate, CheckerboardPolarity, LocalizationResult, localize_board};
 pub use postprocess::{
-    BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, OrientationEstimate, PostprocessOptions,
-    RecognitionResult, RepairReason, SideToMoveInference, SquareRecognition,
-    postprocess_classification, postprocess_classification_with_options, recognize_crop,
-    recognize_image, recognize_image_with_options,
+    BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, FAST_PASTE_MIN_OVERALL_CONFIDENCE,
+    OrientationEstimate, PostprocessOptions, RecognitionResult, RepairReason, SideToMoveInference,
+    SquareRecognition, postprocess_classification, postprocess_classification_with_options,
+    recognize_crop, recognize_image, recognize_image_with_options,
 };
 pub use tiles::{RgbTile, extract_64_tiles};

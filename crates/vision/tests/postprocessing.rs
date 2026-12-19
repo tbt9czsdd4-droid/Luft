@@ -752,6 +752,63 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
 }
 
 #[test]
+fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall_score() {
+    // 1. Clean high-confidence opening position passes fast-paste gate.
+    let clean = classification_from_fen(
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
+        BoardOrientation::WhiteBottom,
+        0.97,
+    );
+    let clean_res = postprocess_classification(&clean);
+    assert!(clean_res.is_high_confidence());
+
+    // 2. Single low-confidence square (< 0.80) fails fast-paste gate.
+    let mut one_low = clean.clone();
+    set_white_bottom_sq(
+        &mut one_low,
+        Square::E4,
+        make_pred(&[
+            (PieceClass::WhitePawn, 0.72),
+            (PieceClass::WhiteBishop, 0.28),
+        ]),
+    );
+    let one_low_res = postprocess_classification(&one_low);
+    assert!(!one_low_res.low_confidence_squares().is_empty());
+    assert!(!one_low_res.is_high_confidence());
+
+    // 3. Legality-repaired square (e.g. back-rank pawn) fails fast-paste gate.
+    let mut repaired = clean.clone();
+    set_white_bottom_sq(
+        &mut repaired,
+        Square::A8,
+        make_pred(&[(PieceClass::BlackPawn, 0.90), (PieceClass::BlackRook, 0.10)]),
+    );
+    let repaired_res = postprocess_classification(&repaired);
+    assert!(!repaired_res.repaired_squares().is_empty());
+    assert!(!repaired_res.is_high_confidence());
+
+    // 4. Ambiguous orientation (symmetric pawnless endgame) fails fast-paste gate even at 0.99 conf.
+    let ambiguous =
+        classification_from_fen("8/8/3k4/8/8/4K3/8/8", BoardOrientation::WhiteBottom, 0.99);
+    let ambiguous_res = postprocess_classification(&ambiguous);
+    assert!(ambiguous_res.orientation.ambiguous);
+    assert!(ambiguous_res.flagged_squares().is_empty());
+    assert!(!ambiguous_res.is_high_confidence());
+
+    // 5. No flagged squares individually (>= 0.80), but overall confidence below 0.90 fails gate.
+    let borderline = classification_from_fen(
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
+        BoardOrientation::WhiteBottom,
+        0.85,
+    );
+    let borderline_res = postprocess_classification(&borderline);
+    assert!(borderline_res.flagged_squares().is_empty());
+    assert!(!borderline_res.orientation.ambiguous);
+    assert!(borderline_res.overall_confidence < 0.90);
+    assert!(!borderline_res.is_high_confidence());
+}
+
+#[test]
 #[ignore = "benchmark test; run with `cargo test -p luft-vision --release -- --ignored --nocapture`"]
 fn benchmark_full_three_stage_recognition_latency() {
     use std::time::Instant;

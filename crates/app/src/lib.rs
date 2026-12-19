@@ -137,6 +137,6 @@ pub use themes::{
     resolve_board_theme, resolve_piece_set,
 };
 pub use vision_worker::{
-    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_recognition_summary,
-    format_vision_error,
+    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_fast_paste_summary,
+    format_recognition_summary, format_vision_error,
 };

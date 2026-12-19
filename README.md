@@ -25,6 +25,7 @@ Copy any 2D chessboard screenshot (Lichess, Chess.com, YouTube, PDFs, book diagr
 - Low-confidence (`?`) and auto-repaired (`!`) square highlights that clear as you edit them
 - One-click **Rotate 180°** to invert board coordinates when orientation is ambiguous (distinct from visual flip `F`)
 - Interactive **Adjust Crop** fallback (drag a rectangle over the pasted image, press `Enter` to re-run, `Esc` to close) when auto-detection misses a heavily cluttered frame
+- Optional **Fast image paste** toggle in **Preferences → General** (off by default) to load high-confidence screenshots straight onto the main board while still falling back to the Board Editor whenever confidence or orientation is uncertain
 
 *(Offline 2D digital screenshots and printed/PDF diagrams only; 3D physical-board photos and scoresheet text OCR are out of scope.)*
 
