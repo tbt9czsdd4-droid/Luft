@@ -60,6 +60,11 @@ try {
     Copy-Item -Path (Join-Path $RootDir "assets\boards") -Destination (Join-Path $StageDir "assets\boards") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\models") -Destination (Join-Path $StageDir "assets\models") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\licenses") -Destination (Join-Path $StageDir "assets\licenses") -Recurse
+
+    if (-not (Test-Path (Join-Path $StageDir "assets\models\chess_piece_cnn_v1.lvis") -PathType Leaf) -or
+        -not (Test-Path (Join-Path $StageDir "assets\models\LICENSE") -PathType Leaf)) {
+        throw "Bundled vision model or LICENSE missing from staged assets\models"
+    }
     Copy-Item -Path (Join-Path $RootDir "LICENSE") -Destination (Join-Path $StageDir "LICENSE")
     Copy-Item -Path (Join-Path $RootDir "README.md") -Destination (Join-Path $StageDir "README.md")
 

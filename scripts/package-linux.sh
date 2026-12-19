@@ -60,6 +60,11 @@ cp -R "$ROOT_DIR/assets/boards" "$STAGE_DIR/assets/boards"
 cp -R "$ROOT_DIR/assets/models" "$STAGE_DIR/assets/models"
 cp -R "$ROOT_DIR/assets/licenses" "$STAGE_DIR/assets/licenses"
 
+if [[ ! -f "$STAGE_DIR/assets/models/chess_piece_cnn_v1.lvis" || ! -f "$STAGE_DIR/assets/models/LICENSE" ]]; then
+    echo "error: bundled vision model or LICENSE missing from staged assets/models" >&2
+    exit 1
+fi
+
 install -Dm644 "$ROOT_DIR/assets/desktop/luft.desktop" \
     "$STAGE_DIR/share/applications/luft.desktop"
 

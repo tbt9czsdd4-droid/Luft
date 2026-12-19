@@ -74,6 +74,11 @@ cp -R "$ROOT_DIR/assets/boards" "$APP_DIR/Contents/Resources/assets/boards"
 cp -R "$ROOT_DIR/assets/models" "$APP_DIR/Contents/Resources/assets/models"
 cp -R "$ROOT_DIR/assets/licenses" "$APP_DIR/Contents/Resources/assets/licenses"
 
+if [[ ! -f "$APP_DIR/Contents/Resources/assets/models/chess_piece_cnn_v1.lvis" || ! -f "$APP_DIR/Contents/Resources/assets/models/LICENSE" ]]; then
+    echo "error: bundled vision model or LICENSE missing from staged Luft.app assets/models" >&2
+    exit 1
+fi
+
 if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$APP_DIR"
 fi

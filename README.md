@@ -9,7 +9,7 @@ It runs any UCI chess engine continuously on the displayed position — supporti
 ## Features
 
 - **Continuous UCI analysis (alpha-beta & MCTS):** Runs any UCI engine on a background thread with search coalescing, full move history, per-node caching, quick engine switching, `MultiPV` stepper (`+`/`-`), automatic `UCI_Chess960` sync, and first-class Lc0/MCTS support (`VerboseMoveStats`, visit ranking, `--show-hidden`, optional `P`/`Q`/`D`/`M`/`U`/`S`/`V` stats).
-- **Offline Image-to-FEN Smart Paste (`Ctrl+V`):** Paste a 2D chessboard screenshot, local image, or stream frame — or use **File → Import Position from Image…** — to detect the board and classify all 64 squares locally (~55 ms in pure Rust, no cloud or external runtime) straight into the Board Editor.
+- **Offline Image-to-FEN Smart Paste (`Ctrl+V`):** Paste a 2D chessboard screenshot, local image, or stream frame — or use **File → Import Position from Image…** — to detect the board and classify all 64 squares locally (~100 ms end-to-end in pure Rust, no cloud or external runtime) straight into the Board Editor with confidence highlights, **Rotate 180°**, and **Adjust Crop** fallback.
 - **Configurable arrows, eval bar & PV preview:** Unified expected-score (`E`) evaluation bar and loss-coloured arrows (**Minimal**, **Nibbler**, or **Classic** styles; **Straight** or **90° Elbow** knights) with optional arrowhead labels, click-to-play arrowheads, `F1`–`F4` top lines, and hover-to-preview variations.
 - **Standalone Board Editor & Chess960 (`Ctrl+E`):** Edit Standard or Chess960 positions without interrupting the main board or search — drag/stamp palettes, `Random 960` & `SP 0–959`, dynamic castling rights, live legality checks, bidirectional FEN bar, and dual **Load Position** (engine paused) / **Load & Analyze** buttons.
 - **Whole-game analysis & eval graph (`Ctrl+Shift+A`):** Batch-analyse by time, depth, or nodes with live board following, `?!`/`?`/`??` move classification, `[%eval]` tags, best-line variations, and a clickable evaluation graph.
@@ -20,9 +20,15 @@ It runs any UCI chess engine continuously on the displayed position — supporti
 
 ### Offline Image-to-FEN Smart Paste (`Ctrl+V`)
 
-Copy any 2D chessboard screenshot (Lichess, Chess.com, YouTube, PDFs, diagrams) and press `Ctrl+V` — Luft locates the board, classifies every square offline, preserves orientation, and opens it in the Board Editor ready to load or analyse:
+Copy any 2D chessboard screenshot (Lichess, Chess.com, YouTube, PDFs, book diagrams) or local PNG/JPEG/WebP image path and press `Ctrl+V` — or choose **File → Import Position from Image…** (works in both the main window and inside the Board Editor). Luft locates the board, classifies all 64 squares offline, preserves orientation, and opens the result in the Board Editor with:
 
-![Offline Image-to-FEN pipeline: a fullscreen chessboard screenshot pasted with Ctrl+V is detected and recognized offline in ~55 ms directly into Luft's Board Editor](docs/screenshots/image-import.png)
+- Low-confidence (`?`) and auto-repaired (`!`) square highlights that clear as you edit them
+- One-click **Rotate 180°** to invert board coordinates when orientation is ambiguous (distinct from visual flip `F`)
+- Interactive **Adjust Crop** fallback (drag a rectangle over the pasted image, press `Enter` to re-run, `Esc` to close) when auto-detection misses a heavily cluttered frame
+
+*(Offline 2D digital screenshots and printed/PDF diagrams only; 3D physical-board photos and scoresheet text OCR are out of scope.)*
+
+![Offline Image-to-FEN pipeline: a fullscreen chessboard screenshot pasted with Ctrl+V is detected and recognized offline directly into Luft's Board Editor](docs/screenshots/image-import.png)
 
 ### Standalone Board Editor (Standard & Chess960)
 
@@ -115,7 +121,7 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | New game / Open PGN / Save PGN | `Ctrl+N`, `Ctrl+O`, `Ctrl+S` |
 | Preferences / Shortcut cheat sheet / Cancel (fixed) | `Ctrl+,`, `?`, `Esc` |
 
-- **Board Editor:** `F` flips the board, `Ctrl+C`/`Ctrl+V` copies/pastes FEN, `Esc` blurs or closes.
+- **Board Editor:** `F` flips the board, `Ctrl+C` copies FEN, `Ctrl+V` pastes FEN or chessboard screenshots/image paths, `Enter` recognizes an adjusted crop, `Esc` exits crop mode / blurs / closes.
 - **Board drawings:** Right-click (circle) or right-drag (arrow) — plain = green, `Shift`/`Ctrl` = red, `Alt` = blue, both = yellow.
 
 ## Architecture

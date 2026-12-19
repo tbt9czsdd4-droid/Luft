@@ -9819,16 +9819,22 @@ mod tests {
         let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
         controller.borrow_mut().sync_all(&window);
         wire_ui_callbacks(&window, Rc::clone(&controller));
+        let primary_key = if cfg!(target_os = "macos") {
+            SlintKey::Meta
+        } else {
+            SlintKey::Control
+        };
 
-        // Pressing Ctrl+C at root must copy the starting FEN EXACTLY ONCE (no double-fire with MenuBar shortcut).
+        // Pressing Ctrl+C (Cmd+C on macOS) at root must copy the starting FEN EXACTLY ONCE
+        // (no double-fire with MenuBar shortcut).
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("c"),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         assert_eq!(
             copied.borrow().as_slice(),
@@ -9912,13 +9918,13 @@ mod tests {
         assert!(!window.get_menu_can_next_variation());
 
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from(SlintKey::UpArrow),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         // If Ctrl+Up double-fired, 1... e6 would have jumped two slots all the way to the main line!
         assert!(
@@ -9952,7 +9958,7 @@ mod tests {
         let expected_pgn = controller.borrow().state.tree().to_pgn();
         assert_eq!(expected_pgn, "1. e4 e6 (1... e5) (1... c5 2. Nf3) *");
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from(SlintKey::Shift),
@@ -9964,7 +9970,7 @@ mod tests {
             text: SharedString::from(SlintKey::Shift),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         assert_eq!(
             copied.borrow().len(),
@@ -9993,15 +9999,16 @@ mod tests {
         assert!(!window.get_menu_has_multiple_games());
         assert_eq!(window.get_window_title().as_str(), "Luft");
 
-        // Pressing Ctrl+O must request OpenPgnDialog EXACTLY ONCE (no double-fire with MenuBar).
+        // Pressing Ctrl+O (Cmd+O on macOS) must request OpenPgnDialog EXACTLY ONCE
+        // (no double-fire with MenuBar).
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("o"),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         assert_eq!(
             file_requests.borrow().as_slice(),
@@ -10070,13 +10077,13 @@ mod tests {
 
         file_requests.borrow_mut().clear();
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("s"),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         let saved_rev = match file_requests.borrow().as_slice() {
             [
@@ -10132,13 +10139,13 @@ mod tests {
         *clipboard_content.borrow_mut() = Some(fen_to_paste.to_string());
         *clipboard_reads.borrow_mut() = 0;
         sw_window.dispatch_event(WindowEvent::KeyPressed {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         sw_window.dispatch_event(WindowEvent::KeyPressed {
             text: SharedString::from("v"),
         });
         sw_window.dispatch_event(WindowEvent::KeyReleased {
-            text: SharedString::from(SlintKey::Control),
+            text: SharedString::from(primary_key),
         });
         assert_eq!(
             *clipboard_reads.borrow(),
@@ -15046,6 +15053,243 @@ mod tests {
             rotated_fen
         );
         assert!(controller.borrow().state.board_flipped());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_load_analyze() {
+        use std::sync::mpsc::{self, Sender};
+
+        use luft_engine::{EngineEvent, EngineIdentity};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct VisionE2ePlatform;
+        impl slint::platform::Platform for VisionE2ePlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(VisionE2ePlatform));
+
+        let dir = std::env::temp_dir().join(format!(
+            "luft_m127_e2e_vision_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp config dir");
+        let mut store = ConfigStore::load_from_path(dir.join("config.toml"));
+        store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/usr/bin/stockfish"),
+                ..EngineProfile::default()
+            })
+            .expect("add stockfish profile");
+
+        let link = RecordingLink::default();
+        type Launched = Vec<(String, Sender<EngineEvent>)>;
+        let launched: Rc<RefCell<Launched>> = Rc::default();
+        let factory: EngineFactory = {
+            let link = link.clone();
+            let launched = Rc::clone(&launched);
+            Box::new(move |profile: &EngineProfile| {
+                let (tx, rx) = mpsc::channel();
+                launched.borrow_mut().push((profile.id.clone(), tx));
+                Ok(EngineSession::with_link(
+                    profile,
+                    Box::new(link.clone()),
+                    rx,
+                ))
+            })
+        };
+
+        let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+        let clip_text = Rc::new(RefCell::new(None::<String>));
+        let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+        let clip_image_reads = Rc::new(RefCell::new(0usize));
+
+        // Note: intentionally uses the REAL `VisionWorker` wired by `UiController::with_sinks`
+        // (lazy-loading the bundled `assets/models/chess_piece_cnn_v1.lvis` on first paste).
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&pieces_dir).expect("load pieces"),
+                store,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::clone(&clip_text),
+                    read_count: Rc::default(),
+                    next_image: Rc::clone(&clip_image),
+                    image_read_count: Rc::clone(&clip_image_reads),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::default(),
+                    events: Rc::default(),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow must instantiate");
+        let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+        controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let poll_until_vision_idle = |ctrl: &Rc<RefCell<UiController>>, win: &MainWindow| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while ctrl.borrow().active_vision.is_some() {
+                ctrl.borrow_mut().poll_vision(win);
+                if ctrl.borrow().active_vision.is_none() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for real VisionWorker to finish"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        let fixtures_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/vision");
+
+        // 1. Mock clipboard RGBA bitmap (full-screen cluttered green board) -> Smart Paste ->
+        //    real off-thread `VisionWorker` -> opens `BoardEditorWindow` with recognized FEN.
+        let cluttered_img =
+            RgbaImage::from_file(fixtures_dir.join("cluttered_fullscreen_green.png"))
+                .expect("decode cluttered fixture");
+        let start_fen = controller.borrow().state.current_position().to_fen();
+        *clip_image.borrow_mut() = Some(cluttered_img);
+
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(controller.borrow().active_vision.is_some());
+        assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            start_fen
+        );
+
+        poll_until_vision_idle(&controller, &window);
+
+        let expected_cluttered_fen =
+            "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1";
+        assert!(controller.borrow().board_editor_visible);
+        assert!(editor_win.get_vision_review_active());
+        assert!(!editor_win.get_vision_busy());
+        assert!(!editor_win.get_vision_board_not_found());
+        assert!(!editor_win.get_vision_orientation_ambiguous());
+        assert!(editor_win.get_position_valid());
+        assert_eq!(editor_win.get_fen_text().as_str(), expected_cluttered_fen);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            start_fen,
+            "main board must remain unchanged until user commits in Board Editor"
+        );
+
+        // 2. Click `Load & Analyze`: loads recognized position into MainWindow and starts engine.
+        editor_win.invoke_load_and_analyze_requested();
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            expected_cluttered_fen
+        );
+        assert!(!controller.borrow().state.board_flipped());
+        assert!(controller.borrow().state.analysis_enabled());
+        assert_eq!(launched.borrow().len(), 1);
+
+        let engine_tx = launched.borrow()[0].1.clone();
+        engine_tx
+            .send(EngineEvent::Ready {
+                identity: EngineIdentity {
+                    pid: 127,
+                    name: Some("Stockfish 17".to_owned()),
+                    author: None,
+                    kind: EngineKind::AlphaBeta,
+                    options: Vec::new(),
+                    show_hidden: false,
+                    skipped_options: Vec::new(),
+                },
+                restarts: 0,
+            })
+            .expect("send Ready");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        assert!(
+            sent.iter()
+                .any(|line| line == &format!("position fen {expected_cluttered_fen}")),
+            "expected engine to search recognized FEN, got: {sent:?}"
+        );
+        assert!(
+            sent.iter().any(|line| line.starts_with("go ")),
+            "expected engine `go` after Load & Analyze, got: {sent:?}"
+        );
+
+        // 3. Pasting a non-board bitmap triggers real Stage 1 `BoardNotFound` -> opens
+        //    Board Editor directly in Adjust Crop overlay without disrupting the main board.
+        let mut non_board_rgba = Vec::with_capacity(320 * 240 * 4);
+        for y in 0..240_u32 {
+            for x in 0..320_u32 {
+                non_board_rgba.extend_from_slice(&[
+                    ((x * 255) / 320) as u8,
+                    ((y * 255) / 240) as u8,
+                    120,
+                    255,
+                ]);
+            }
+        }
+        *clip_image.borrow_mut() =
+            Some(RgbaImage::from_rgba(320, 240, non_board_rgba).expect("valid gradient"));
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        poll_until_vision_idle(&controller, &window);
+
+        assert!(controller.borrow().board_editor_visible);
+        assert!(editor_win.get_vision_board_not_found());
+        assert!(editor_win.get_crop_overlay_open());
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            expected_cluttered_fen
+        );
+        assert!(controller.borrow().state.analysis_enabled());
+
+        // 4. Pasting a hatched book diagram directly inside Board Editor (`Ctrl+V` / `Cmd+V`)
+        //    recognizes it cleanly, exits crop mode, and `Load Position` pauses analysis.
+        let book_img = RgbaImage::from_file(fixtures_dir.join("book_diagram_hatched.png"))
+            .expect("decode book diagram fixture");
+        *clip_image.borrow_mut() = Some(book_img);
+        let is_macos = cfg!(target_os = "macos");
+        assert!(editor_win.invoke_editor_key_pressed(
+            SharedString::from("v"),
+            !is_macos,
+            is_macos,
+            false,
+            false,
+            false,
+        ));
+        poll_until_vision_idle(&controller, &window);
+
+        let expected_book_fen = "8/5pk1/6p1/3P3p/2Q4P/6P1/5PK1/4q3 w - - 0 1";
+        assert!(!editor_win.get_crop_overlay_open());
+        assert!(!editor_win.get_vision_board_not_found());
+        assert_eq!(editor_win.get_fen_text().as_str(), expected_book_fen);
+
+        editor_win.invoke_load_position_requested();
+        assert!(!controller.borrow().board_editor_visible);
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            expected_book_fen
+        );
+        assert!(!controller.borrow().state.analysis_enabled());
 
         let _ = std::fs::remove_dir_all(dir);
     }

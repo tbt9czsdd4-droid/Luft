@@ -193,26 +193,29 @@ fn locate_bundled_assets_from(
         .map(Path::to_path_buf)
 }
 
+#[cfg(unix)]
 fn platform_asset_data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    #[cfg(unix)]
-    {
-        if let Some(xdg_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(xdg_home).join("luft/assets"));
-        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(home).join(".local/share/luft/assets"));
-        }
+    if let Some(xdg_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg_home).join("luft/assets"));
+    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(home).join(".local/share/luft/assets"));
+    }
 
-        let xdg_dirs = std::env::var_os("XDG_DATA_DIRS")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| std::ffi::OsString::from("/usr/local/share:/usr/share"));
-        for base in std::env::split_paths(&xdg_dirs) {
-            if !base.as_os_str().is_empty() {
-                dirs.push(base.join("luft/assets"));
-            }
+    let xdg_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("/usr/local/share:/usr/share"));
+    for base in std::env::split_paths(&xdg_dirs) {
+        if !base.as_os_str().is_empty() {
+            dirs.push(base.join("luft/assets"));
         }
     }
     dirs
+}
+
+#[cfg(not(unix))]
+fn platform_asset_data_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// A folder holding all 12 piece SVGs.
@@ -713,6 +716,20 @@ mod tests {
         assert_eq!(&ids[..FEATURED_BOARD_THEMES.len()], FEATURED_BOARD_THEMES);
         assert!(themes.iter().any(|t| t.texture.is_some()));
         assert!(bundled.join("boards/textures/LICENSE").is_file());
+
+        // Bundled board-vision weights and licence file must both be present and non-empty.
+        let model_path = roots
+            .vision_model_path(DEFAULT_VISION_MODEL_FILENAME)
+            .expect("bundled vision model must be discoverable via AssetRoots");
+        assert!(
+            model_path.is_file() && fs::metadata(&model_path).unwrap().len() > 0,
+            "bundled vision model must be non-empty"
+        );
+        let model_license = bundled.join("models/LICENSE");
+        assert!(
+            model_license.is_file() && fs::metadata(&model_license).unwrap().len() > 0,
+            "assets/models/LICENSE must be bundled alongside model weights"
+        );
     }
 
     #[test]
@@ -803,5 +820,90 @@ mod tests {
             roots.vision_model_path(DEFAULT_VISION_MODEL_FILENAME),
             Some(override_path)
         );
+    }
+
+    #[test]
+    fn vision_model_and_license_resolve_across_linux_macos_and_windows_package_layouts() {
+        let root = temp_root("vision-package-layouts");
+        let layouts = [
+            // Linux / Windows portable archive: <pkg>/luft(.exe) + <pkg>/assets/models/...
+            (
+                root.join("portable/luft"),
+                root.join("portable/assets"),
+                Vec::new(),
+                None,
+            ),
+            // macOS bundle: Luft.app/Contents/MacOS/luft -> ../Resources/assets/models/...
+            (
+                root.join("Luft.app/Contents/MacOS/luft"),
+                root.join("Luft.app/Contents/Resources/assets"),
+                Vec::new(),
+                None,
+            ),
+            // Linux prefix install: <prefix>/bin/luft -> ../share/luft/assets/models/...
+            (
+                root.join("prefix/bin/luft"),
+                root.join("prefix/share/luft/assets"),
+                Vec::new(),
+                None,
+            ),
+            // XDG data directory fallback
+            (
+                root.join("elsewhere/bin/luft"),
+                root.join("xdg/luft/assets"),
+                vec![root.join("xdg/luft/assets")],
+                None,
+            ),
+            // Explicit LUFT_ASSETS_DIR override
+            (
+                root.join("custom/bin/luft"),
+                root.join("custom-assets"),
+                Vec::new(),
+                Some(root.join("custom-assets")),
+            ),
+        ];
+
+        for (exe_path, assets_dir, data_dirs, env_override) in layouts {
+            if let Some(parent) = exe_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::create_dir_all(assets_dir.join("pieces")).unwrap();
+            fs::create_dir_all(assets_dir.join("models")).unwrap();
+            fs::write(
+                assets_dir
+                    .join("models")
+                    .join(DEFAULT_VISION_MODEL_FILENAME),
+                b"LVIS",
+            )
+            .unwrap();
+            fs::write(assets_dir.join("models/LICENSE"), b"GPL-3.0-or-later").unwrap();
+
+            let found = locate_bundled_assets_from(
+                env_override.as_deref(),
+                None,
+                Some(&exe_path),
+                &data_dirs,
+                None,
+            )
+            .expect("assets dir should resolve for layout");
+
+            let roots = AssetRoots {
+                bundled: Some(found.clone()),
+                user: None,
+            };
+            let resolved_model = roots
+                .vision_model_path(DEFAULT_VISION_MODEL_FILENAME)
+                .expect("vision model should resolve for layout");
+            assert_eq!(
+                fs::canonicalize(&resolved_model).unwrap(),
+                fs::canonicalize(
+                    assets_dir
+                        .join("models")
+                        .join(DEFAULT_VISION_MODEL_FILENAME)
+                )
+                .unwrap()
+            );
+            assert!(found.join("models/LICENSE").is_file());
+        }
     }
 }

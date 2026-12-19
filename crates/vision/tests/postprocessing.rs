@@ -750,3 +750,70 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
     assert_eq!(BoardOrientation::WhiteBottom.square_for_grid(8, 0), None);
     assert_eq!(BoardOrientation::BlackBottom.square_for_grid(0, 8), None);
 }
+
+#[test]
+#[ignore = "benchmark test; run with `cargo test -p luft-vision --release -- --ignored --nocapture`"]
+fn benchmark_full_three_stage_recognition_latency() {
+    use std::time::Instant;
+
+    let t_load = Instant::now();
+    let classifier = PieceClassifier::from_file(bundled_model_path()).expect("load classifier");
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+    let fixtures = [
+        "cropped_brown_startpos.png",
+        "cluttered_fullscreen_green.png",
+        "textured_wood_embedded.jpg",
+        "book_diagram_hatched.png",
+        "small_board_corner.png",
+    ];
+
+    println!("Bundled LVIS model load: {load_ms:.2} ms");
+    let mut total_sum_ms = 0.0_f64;
+    let iters = 10_u32;
+
+    for name in fixtures {
+        let img = RgbaImage::from_file(fixture_path(name)).expect("load fixture");
+        // Warmup
+        let warm = recognize_image(&img, &classifier).expect("warmup recognize_image");
+        assert!(warm.is_legal());
+
+        let mut s1_ms = 0.0_f64;
+        let mut s2_ms = 0.0_f64;
+        let mut s3_ms = 0.0_f64;
+        for _ in 0..iters {
+            let t0 = Instant::now();
+            let loc = localize_board(&img).expect("stage 1");
+            let t1 = Instant::now();
+            let cls = classifier.classify_board(&img, loc.rect).expect("stage 2");
+            let t2 = Instant::now();
+            let res = postprocess_classification(&cls);
+            let t3 = Instant::now();
+            assert!(res.is_legal());
+
+            s1_ms += (t1 - t0).as_secs_f64() * 1000.0;
+            s2_ms += (t2 - t1).as_secs_f64() * 1000.0;
+            s3_ms += (t3 - t2).as_secs_f64() * 1000.0;
+        }
+        let n = f64::from(iters);
+        let avg_s1 = s1_ms / n;
+        let avg_s2 = s2_ms / n;
+        let avg_s3 = s3_ms / n;
+        let avg_total = avg_s1 + avg_s2 + avg_s3;
+        total_sum_ms += avg_total;
+        println!(
+            "  {name:<32} ({}x{}): Stage1={avg_s1:5.2}ms  Stage2={avg_s2:6.2}ms  Stage3={avg_s3:4.2}ms  Total={avg_total:6.2}ms",
+            img.width(),
+            img.height(),
+        );
+    }
+
+    let mean_ms = total_sum_ms / fixtures.len() as f64;
+    println!("Mean full 3-stage recognition latency: {mean_ms:.2} ms (target < 250 ms)");
+    if !cfg!(debug_assertions) {
+        assert!(
+            mean_ms < 250.0,
+            "expected mean 3-stage release recognition latency < 250 ms, got {mean_ms:.2} ms"
+        );
+    }
+}

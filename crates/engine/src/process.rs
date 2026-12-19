@@ -987,6 +987,7 @@ fn terminate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::parse::Info;
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -1328,6 +1329,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn io_logging_captures_raw_traffic_only_when_enabled() {
         let script = r#"

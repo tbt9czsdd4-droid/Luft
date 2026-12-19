@@ -111,6 +111,10 @@ cp -R "$ASSETS_SRC/boards" "$APP_ASSETS_DIR/boards"
 if [[ -d "$ASSETS_SRC/models" ]]; then
     cp -R "$ASSETS_SRC/models" "$APP_ASSETS_DIR/models"
 fi
+if [[ ! -f "$APP_ASSETS_DIR/models/chess_piece_cnn_v1.lvis" || ! -f "$APP_ASSETS_DIR/models/LICENSE" ]]; then
+    echo "error: bundled vision model or LICENSE missing from $APP_ASSETS_DIR/models" >&2
+    exit 1
+fi
 cp -R "$ASSETS_SRC/licenses" "$APP_ASSETS_DIR/licenses"
 
 mkdir -p "$DESKTOP_DIR"
