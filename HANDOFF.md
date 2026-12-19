@@ -1,8 +1,8 @@
 # Handoff: 2026-12-19, after M13.4 (M13 complete)
 
 ## State
-- Milestone: **M13: Fast Piece Move Animations** — **complete** (`M13.1`–`M13.4`).
-- Release baseline: **v0.1.7** (local commit for `M13.4` sits on top of `v0.1.7`; not yet released/installed).
+- Milestone: **M13: Fast Piece Move Animations** — **complete** (`M13.1`–`M13.4` shipped in **v0.1.8**).
+- Release baseline: **v0.1.8** (pushed & tagged `v0.1.8`).
 - Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
 ## What landed in M13
@@ -12,7 +12,7 @@
 - **M13.4:** Enabled the same single-ply glide animations while live-following Whole-Game Analysis in [crates/app/src/main.rs](file:///home/patrick/projects/Luft/crates/app/src/main.rs) (`process_batch_events` reconciles once per drain batch after event folding, and `on_batch_follow_toggled` uses `AnimateSinglePly`), animating single-ply forward/backward batch steps (including castling and live preemption) while snapping cleanly on multi-ply jumps, batched multi-step drains, active hover previews, pruned-variation fallbacks, or `MoveAnimation::Off`. Covered by `headless_batch_analysis_follow_animates_single_ply_and_snaps_jumps`.
 
 ## Next
-- Wait for user visual verification of M13.4 (live board following during Whole-Game Analysis in both backwards and forwards directions) and milestone/release decision (optional local reinstall / `v0.1.8` release or next milestone).
+- Decide the next milestone or post-v1 feature with the user (optional local reinstall of `v0.1.8`).
 
 ## Open issues and gotchas
 - Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D physical-board homography, scoresheet text OCR.
