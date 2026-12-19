@@ -1,0 +1,26 @@
+Luft Board-Vision Piece Classifier Weights (`chess_piece_cnn_v1.lvis`)
+======================================================================
+
+Author: Luft contributors
+Generator: tools/train_vision/ (PyTorch synthetic 2D chessboard pipeline)
+Format: LVIS v1 (little-endian folded float32 CNN weights + JSON metadata + CRC-32)
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+These model weights were trained exclusively on synthetic chessboard square
+renders generated from open-licensed SVG piece sets and board textures bundled
+in this repository:
+  - Piece sets: assets/pieces/*/ (see each set's LICENSE file: GPL-2.0-or-later,
+    GPL-3.0-or-later, AGPL-3.0-or-later, MIT, Apache-2.0, CC0-1.0, CC-BY-4.0,
+    and CC-BY-SA-4.0)
+  - Board themes & textures: assets/boards/ (see assets/boards/textures/LICENSE)
+
+No proprietary screenshots, closed datasets, or third-party pretrained weights
+were used.
+
+This model is free software/data: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+The full text of GPL-3.0 is included in the root LICENSE file of this
+repository.

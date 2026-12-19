@@ -5,3 +5,9 @@
 *.swo
 .DS_Store
 Thumbs.db
+tools/train_vision/.venv
+tools/train_vision/runs
+tools/train_vision/checkpoints
+tools/train_vision/__pycache__
+tools/train_vision/**/__pycache__
+*.pyc
