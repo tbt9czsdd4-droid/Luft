@@ -48,7 +48,7 @@ fn loads_bundled_lvis_model_and_validates_metadata() {
     assert_eq!(model.tile_size(), 48);
     assert_eq!(model.in_channels(), 3);
     assert_eq!(model.num_classes(), NUM_PIECE_CLASSES);
-    assert_eq!(model.layer_count(), 16);
+    assert_eq!(model.layer_count(), 24);
     assert!(model.metadata_json().contains("luft-chess-piece-cnn-v1"));
     assert!(model.metadata_json().contains(".PNBRQKpnbrqk"));
 }
@@ -69,8 +69,19 @@ fn pure_rust_forward_pass_matches_python_reference_logits() {
 
     // Reference logits computed by `tools/train_vision/format_lvis.py::run_lvis_numpy`.
     let expected = [
-        6.4522_f32, 0.45835, 0.18738, 0.09947, 0.31868, 0.27896, -0.05272, 0.35348, 0.06086,
-        0.0472, 0.1812, 0.23441, 0.04348,
+        5.22688_f32,
+        -0.80297,
+        -1.06394,
+        -1.00168,
+        -0.99139,
+        -0.90043,
+        -0.93485,
+        -0.96603,
+        -0.88686,
+        -1.00667,
+        -1.04566,
+        -0.95787,
+        -0.91008,
     ];
     for (i, (&got, &exp)) in logits.iter().zip(expected.iter()).enumerate() {
         assert!(
@@ -103,6 +114,15 @@ fn piece_class_conversions_and_softmax_stability() {
     assert!((probs[6] - 1.0).abs() < 1e-6);
     let sum: f32 = probs.iter().sum();
     assert!((sum - 1.0).abs() < 1e-6);
+
+    // Horizontal tile flip mirrors columns cleanly and is an involution.
+    let tiny = RgbTile::from_rgb(2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).expect("2x2 tile");
+    let mirrored = tiny.flipped_horizontal();
+    assert_eq!(mirrored.pixel_clamped(0, 0), [4, 5, 6]);
+    assert_eq!(mirrored.pixel_clamped(1, 0), [1, 2, 3]);
+    assert_eq!(mirrored.pixel_clamped(0, 1), [10, 11, 12]);
+    assert_eq!(mirrored.pixel_clamped(1, 1), [7, 8, 9]);
+    assert_eq!(mirrored.flipped_horizontal(), tiny);
 }
 
 #[test]
@@ -151,7 +171,7 @@ fn end_to_end_stage1_localization_and_stage2_cnn_recognize_all_five_vision_fixtu
             assert_ne!(second_cls, sq.top_class());
             assert!(sq.top_prob() >= second_p);
             assert!(
-                sq.top_prob() >= 0.65,
+                sq.top_prob() >= 0.90,
                 "{name} square {idx}: low confidence {:.3} for {:?}",
                 sq.top_prob(),
                 sq.top_class()

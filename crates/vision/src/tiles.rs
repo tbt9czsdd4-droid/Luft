@@ -64,6 +64,27 @@ impl RgbTile {
         }
         (sum / pixels as f64) as f32
     }
+
+    /// Return a horizontally mirrored copy of this RGB8 tile (left <-> right).
+    #[must_use]
+    pub fn flipped_horizontal(&self) -> Self {
+        let side = self.size as usize;
+        let row_bytes = side * 3;
+        let mut flipped = vec![0_u8; self.rgb.len()];
+        for y in 0..side {
+            let src_row = &self.rgb[y * row_bytes..(y + 1) * row_bytes];
+            let dst_row = &mut flipped[y * row_bytes..(y + 1) * row_bytes];
+            for x in 0..side {
+                let src_off = (side - 1 - x) * 3;
+                let dst_off = x * 3;
+                dst_row[dst_off..dst_off + 3].copy_from_slice(&src_row[src_off..src_off + 3]);
+            }
+        }
+        Self {
+            size: self.size,
+            rgb: flipped,
+        }
+    }
 }
 
 /// Slice `rect` inside `image` into 64 row-major square tiles (`row 0` = top rank, `col 0` = left file),

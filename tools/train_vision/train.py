@@ -8,6 +8,7 @@ Example usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import math
 import random
@@ -40,7 +41,7 @@ class OnTheFlyTileDataset(Dataset[tuple[torch.Tensor, int]]):
         length: int,
         base_seed: int,
         tile_size: int = 48,
-        hard_prob: float = 0.25,
+        hard_prob: float = 0.32,
     ) -> None:
         self.bank = bank
         self.length = length
@@ -86,6 +87,36 @@ def build_fixed_validation_tensors(
 
 
 @torch.no_grad()
+def update_ema(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
+    """Update EMA parameters and buffers from `model` in place."""
+    for ema_p, p in zip(ema_model.parameters(), model.parameters()):
+        ema_p.mul_(decay).add_(p.detach(), alpha=1.0 - decay)
+    for ema_b, b in zip(ema_model.buffers(), model.buffers()):
+        ema_b.copy_(b)
+
+
+@torch.no_grad()
+def refresh_bn_stats(
+    model: nn.Module,
+    loader: DataLoader[tuple[torch.Tensor, int]],
+    device: torch.device,
+    max_batches: int = 64,
+) -> None:
+    """Recalibrate BatchNorm running mean/var for the final EMA weights before BN folding."""
+    for m in model.modules():
+        if isinstance(m, nn.BatchNorm2d):
+            m.reset_running_stats()
+            m.momentum = None  # Exact cumulative moving average across calibration batches.
+    model.train()
+    for step, (xb, _) in enumerate(loader):
+        if step >= max_batches:
+            break
+        xb = xb.to(device, non_blocking=True)
+        _ = model(xb)
+    model.eval()
+
+
+@torch.no_grad()
 def eval_tensor_accuracy(
     model: nn.Module,
     xs: torch.Tensor,
@@ -128,14 +159,15 @@ def verify_lvis_parity(model: LuftPieceCnn, lvis_path: Path) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Luft's 48x48 chess piece CNN and export .lvis weights.")
-    parser.add_argument("--epochs", type=int, default=28)
-    parser.add_argument("--steps-per-epoch", type=int, default=500)
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--workers", type=int, default=10)
-    parser.add_argument("--lr", type=float, default=2.5e-3)
-    parser.add_argument("--weight-decay", type=float, default=1.5e-4)
+    parser.add_argument("--epochs", type=int, default=48)
+    parser.add_argument("--steps-per-epoch", type=int, default=750)
+    parser.add_argument("--batch-size", type=int, default=192)
+    parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument("--lr", type=float, default=2.8e-3)
+    parser.add_argument("--weight-decay", type=float, default=2.0e-4)
     parser.add_argument("--label-smoothing", type=float, default=0.03)
-    parser.add_argument("--seed", type=int, default=20261219)
+    parser.add_argument("--ema-decay", type=float, default=0.999)
+    parser.add_argument("--seed", type=int, default=20261220)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT_MODEL)
     parser.add_argument("--exclude-sets", type=str, default="", help="Comma-separated piece sets to exclude (for leave-set-out ablation).")
     args = parser.parse_args()
@@ -179,6 +211,9 @@ def main() -> None:
     )
 
     model = LuftPieceCnn(dropout=0.20).to(device)
+    ema_model = copy.deepcopy(model).to(device)
+    for p in ema_model.parameters():
+        p.requires_grad_(False)
     total_params = sum(p.numel() for p in model.parameters())
     print(f"Model LuftPieceCnn: {total_params:,} raw params (~{total_params*4/1024:.0f} KiB f32 before BN fold)")
 
@@ -227,9 +262,13 @@ def main() -> None:
                 scaler.update()
             else:
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
                 optimizer.step()
             scheduler.step()
             global_step += 1
+
+            ema_decay_now = min(args.ema_decay, (1.0 + global_step) / (10.0 + global_step))
+            update_ema(ema_model, model, ema_decay_now)
 
             bsz = xb.shape[0]
             running_loss += float(loss.item()) * bsz
@@ -239,34 +278,64 @@ def main() -> None:
         val_acc, val_loss = eval_tensor_accuracy(model, val_x, val_y, device)
         hard_acc, _ = eval_tensor_accuracy(model, val_hard_x, val_hard_y, device)
         ood_acc, _ = eval_tensor_accuracy(model, ood_x, ood_y, device)
-        # Composite selection score prioritizes in-distribution + hard clutter + unseen-style transfer.
-        composite = 0.50 * val_acc + 0.30 * hard_acc + 0.20 * ood_acc
+        composite = 0.45 * val_acc + 0.30 * hard_acc + 0.25 * ood_acc
+
+        ema_val_acc, _ = eval_tensor_accuracy(ema_model, val_x, val_y, device)
+        ema_hard_acc, _ = eval_tensor_accuracy(ema_model, val_hard_x, val_hard_y, device)
+        ema_ood_acc, _ = eval_tensor_accuracy(ema_model, ood_x, ood_y, device)
+        ema_composite = 0.45 * ema_val_acc + 0.30 * ema_hard_acc + 0.25 * ema_ood_acc
+
         lr_now = scheduler.get_last_lr()[0]
         dt_ep = time.time() - ep_t0
 
+        cand_model, cand_tag, cand_val, cand_hard, cand_ood, cand_comp = (
+            (ema_model, "ema", ema_val_acc, ema_hard_acc, ema_ood_acc, ema_composite)
+            if ema_composite >= composite
+            else (model, "raw", val_acc, hard_acc, ood_acc, composite)
+        )
+
         marker = ""
-        if composite > best_score:
-            best_score = composite
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if cand_comp > best_score:
+            best_score = cand_comp
+            best_state = {k: v.detach().cpu().clone() for k, v in cand_model.state_dict().items()}
             best_metrics = {
                 "epoch": epoch,
-                "val_acc": round(val_acc, 5),
-                "hard_acc": round(hard_acc, 5),
-                "ood_acc": round(ood_acc, 5),
-                "composite": round(composite, 5),
+                "source": cand_tag,
+                "val_acc": round(cand_val, 5),
+                "hard_acc": round(cand_hard, 5),
+                "ood_acc": round(cand_ood, 5),
+                "composite": round(cand_comp, 5),
             }
-            marker = " *"
+            marker = f" *({cand_tag})"
 
         print(
             f"Epoch {epoch:02d}/{args.epochs} ({dt_ep:4.1f}s) | lr={lr_now:.5f} | "
             f"train={running_correct/seen*100:5.2f}% (loss={running_loss/seen:.4f}) | "
-            f"val={val_acc*100:5.2f}% hard={hard_acc*100:5.2f}% ood={ood_acc*100:5.2f}%{marker}",
+            f"val={val_acc*100:5.2f}%/{ema_val_acc*100:5.2f}% "
+            f"hard={hard_acc*100:5.2f}%/{ema_hard_acc*100:5.2f}% "
+            f"ood={ood_acc*100:5.2f}%/{ema_ood_acc*100:5.2f}%{marker}",
             flush=True,
         )
 
     assert best_state is not None
     model.load_state_dict(best_state)
     model.to(device)
+    if best_metrics.get("source") == "ema":
+        print("Recalibrating BatchNorm statistics for final EMA weights...")
+        train_ds.set_epoch(args.epochs + 1)
+        refresh_bn_stats(model, train_loader, device, max_batches=64)
+        ref_val, _ = eval_tensor_accuracy(model, val_x, val_y, device)
+        ref_hard, _ = eval_tensor_accuracy(model, val_hard_x, val_hard_y, device)
+        ref_ood, _ = eval_tensor_accuracy(model, ood_x, ood_y, device)
+        print(
+            f"Post-BN-refresh EMA: val={ref_val*100:5.2f}% hard={ref_hard*100:5.2f}% ood={ref_ood*100:5.2f}%"
+        )
+        if 0.45 * ref_val + 0.30 * ref_hard + 0.25 * ref_ood >= best_score - 0.002:
+            best_metrics["val_acc"] = round(ref_val, 5)
+            best_metrics["hard_acc"] = round(ref_hard, 5)
+            best_metrics["ood_acc"] = round(ref_ood, 5)
+        else:
+            model.load_state_dict(best_state)
     model.eval()
 
     # Export to LVIS v1 binary format (preliminary write to evaluate fixtures & parity).

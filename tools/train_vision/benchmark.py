@@ -212,6 +212,94 @@ def build_unseen_style_bank() -> AssetBank:
     return bank
 
 
+def _strict_heldout_svg(piece: str, fill: str, stroke: str, detail: str) -> str:
+    """Second strictly held-out piece style NEVER used in training OR epoch selection."""
+    shapes = {
+        "P": (
+            f'<circle cx="50" cy="27" r="10.5" fill="{fill}" stroke="{stroke}" stroke-width="2.4"/>'
+            f'<ellipse cx="50" cy="40" rx="12" ry="4" fill="{fill}" stroke="{stroke}" stroke-width="2.2"/>'
+            f'<path d="M40 43 C40 57 35 67 27 78 L25 85 L75 85 L73 78 C65 67 60 57 60 43 Z"'
+            f' fill="{fill}" stroke="{stroke}" stroke-width="2.4"/>'
+        ),
+        "R": (
+            f'<path d="M24 20 L35 20 L35 28 L44 28 L44 20 L56 20 L56 28 L65 28 L65 20 L76 20'
+            f' L74 36 L66 43 L68 70 L76 78 L76 85 L24 85 L24 78 L32 70 L34 43 L26 36 Z"'
+            f' fill="{fill}" stroke="{stroke}" stroke-width="2.4" stroke-linejoin="round"/>'
+            f'<line x1="34" y1="43" x2="66" y2="43" stroke="{detail}" stroke-width="2.0"/>'
+        ),
+        "N": (
+            f'<path d="M27 85 L29 75 C35 64 41 56 44 48 C35 50 26 53 21 48 C18 42 23 34 30 27'
+            f' L36 16 L45 21 C58 19 72 28 76 47 C78 60 75 73 75 85 Z"'
+            f' fill="{fill}" stroke="{stroke}" stroke-width="2.4" stroke-linejoin="round"/>'
+            f'<circle cx="38" cy="31" r="2.5" fill="{detail}"/>'
+        ),
+        "B": (
+            f'<circle cx="50" cy="16" r="4.8" fill="{fill}" stroke="{stroke}" stroke-width="2.2"/>'
+            f'<path d="M50 21 C63 29 69 47 62 63 L69 75 L75 85 L25 85 L31 75 L38 63'
+            f' C31 47 37 29 50 21 Z" fill="{fill}" stroke="{stroke}" stroke-width="2.4"/>'
+            f'<line x1="48" y1="46" x2="61" y2="33" stroke="{detail}" stroke-width="3.0" stroke-linecap="round"/>'
+            f'<line x1="38" y1="63" x2="62" y2="63" stroke="{detail}" stroke-width="2.0"/>'
+        ),
+        "Q": (
+            f'<circle cx="19" cy="29" r="4.0" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<circle cx="39" cy="20" r="4.2" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<circle cx="61" cy="20" r="4.2" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<circle cx="81" cy="29" r="4.0" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<path d="M21 34 L31 64 L26 78 L26 85 L74 85 L74 78 L69 64 L79 34'
+            f' L65 49 L60 25 L50 47 L40 25 L35 49 Z"'
+            f' fill="{fill}" stroke="{stroke}" stroke-width="2.4" stroke-linejoin="round"/>'
+        ),
+        "K": (
+            f'<rect x="46.5" y="10" width="7" height="22" rx="1.5" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<rect x="38" y="16.5" width="24" height="6.5" rx="1.5" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+            f'<path d="M50 34 C35 28 21 39 23 55 C24 63 30 69 34 73 L28 85 L72 85 L66 73'
+            f' C70 69 76 63 77 55 C79 39 65 28 50 34 Z"'
+            f' fill="{fill}" stroke="{stroke}" stroke-width="2.4" stroke-linejoin="round"/>'
+            f'<line x1="34" y1="73" x2="66" y2="73" stroke="{detail}" stroke-width="2.1"/>'
+        ),
+    }
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{shapes[piece]}</svg>'
+
+
+def build_strict_heldout_bank() -> AssetBank:
+    """Strictly held-out unseen style bank (dark-mode + flat + book) untouched by training."""
+    bank = AssetBank.__new__(AssetBank)
+    bank.sprite_size = 96
+    bank.sprites = {}
+    bank.set_names = []
+    bank.weights = []
+    bank.flat_palettes = [
+        ((235, 236, 208), (119, 149, 86)),  # Chess.com green
+        ((126, 135, 146), (68, 76, 86)),    # Deep Dark Mode
+        ((247, 236, 202), (184, 135, 98)),  # ChessBase tan
+        ((245, 240, 225), (198, 184, 156)), # Sepia book
+    ]
+    bank.textured_boards = []
+    bank.font_paths = []
+    bank._font_cache = {}
+
+    styles = {
+        "strict_dark_modern": ("#edf0f2", "#525860", "#525860", "#1e2228", "#cfd4dc", "#9aa3b0"),
+        "strict_wood_classic": ("#f7ebd2", "#3a2718", "#3a2718", "#42291a", "#21120a", "#d9c3a3"),
+        "strict_flat_clean": ("#ffffff", "#9c9c96", "#888880", "#2f2f2e", "#1e1e1d", "#2f2f2e"),
+    }
+    for sname, (wf, ws, wd, bf, bs, bd) in styles.items():
+        smap: dict[str, Image.Image] = {}
+        for p in "PNBRQK":
+            w_svg = _strict_heldout_svg(p, wf, ws, wd)
+            b_svg = _strict_heldout_svg(p, bf, bs, bd)
+            smap[f"w{p}"] = Image.open(
+                io.BytesIO(resvg_py.svg_to_bytes(svg_string=w_svg, width=96, height=96, dpi=96.0))
+            ).convert("RGBA")
+            smap[f"b{p}"] = Image.open(
+                io.BytesIO(resvg_py.svg_to_bytes(svg_string=b_svg, width=96, height=96, dpi=96.0))
+            ).convert("RGBA")
+        bank.sprites[sname] = smap
+        bank.set_names.append(sname)
+        bank.weights.append(1.0)
+    return bank
+
+
 def evaluate_fixtures(model: LvisModelData) -> dict[str, object]:
     total_correct = 0
     total_squares = 0
@@ -264,6 +352,7 @@ def evaluate_synthetic_suite(
     num_samples: int,
     seed: int,
     hard_mode: bool = False,
+    flip_tta_threshold: float = 0.0,
 ) -> dict[str, object]:
     rng = random.Random(seed)
     tiles = np.empty((num_samples, model.tile_size, model.tile_size, 3), dtype=np.uint8)
@@ -277,9 +366,18 @@ def evaluate_synthetic_suite(
     # Batch inference to keep peak RAM small.
     preds_all = np.empty(num_samples, dtype=np.int64)
     batch_size = 256
+    tta_count = 0
     for start in range(0, num_samples, batch_size):
         end = min(num_samples, start + batch_size)
         logits = run_lvis_numpy(model, tiles[start:end])
+        if flip_tta_threshold > 0.0:
+            probs = softmax_np(logits)
+            low_idx = np.where(probs.max(axis=1) < flip_tta_threshold)[0]
+            if low_idx.size > 0:
+                tta_count += int(low_idx.size)
+                flipped = tiles[start:end][low_idx, :, ::-1, :]
+                flip_logits = run_lvis_numpy(model, flipped)
+                logits[low_idx] = 0.5 * (logits[low_idx] + flip_logits)
         preds_all[start:end] = logits.argmax(axis=1)
 
     acc = float((preds_all == labels).mean())
@@ -292,6 +390,7 @@ def evaluate_synthetic_suite(
         "samples": num_samples,
         "accuracy": round(acc, 5),
         "per_class": per_class,
+        "tta_fraction": round(tta_count / max(1, num_samples), 4),
     }
 
 
@@ -336,6 +435,18 @@ def main() -> None:
     ood_res = evaluate_synthetic_suite(model, ood_bank, num_samples=args.ood_samples, seed=args.seed + 2, hard_mode=False)
     print(f"\n=== Unseen Procedural Flat/Neo Style ({args.ood_samples} tiles): {ood_res['accuracy']*100:.2f}% ===")
     print("  per-class:", ood_res["per_class"])
+
+    strict_bank = build_strict_heldout_bank()
+    strict_res = evaluate_synthetic_suite(model, strict_bank, num_samples=args.ood_samples, seed=args.seed + 3, hard_mode=False)
+    strict_tta = evaluate_synthetic_suite(
+        model, strict_bank, num_samples=args.ood_samples, seed=args.seed + 3, hard_mode=False, flip_tta_threshold=0.92
+    )
+    print(
+        f"\n=== Strictly Held-Out Unseen Styles ({args.ood_samples} tiles): "
+        f"{strict_res['accuracy']*100:.2f}% | flip-TTA(<0.92): {strict_tta['accuracy']*100:.2f}% "
+        f"(TTA triggered on {strict_tta['tta_fraction']*100:.1f}% of tiles) ==="
+    )
+    print("  per-class:", strict_res["per_class"])
 
 
 if __name__ == "__main__":

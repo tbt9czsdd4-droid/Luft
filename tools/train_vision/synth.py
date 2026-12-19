@@ -23,6 +23,7 @@ import resvg_py
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from format_lvis import CLASS_NAMES
+from procedural_pieces import build_procedural_piece_sets
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_PIECES_DIR = REPO_ROOT / "assets" / "pieces"
@@ -53,9 +54,9 @@ SET_WEIGHTS: dict[str, float] = {
     "fantasy": 0.75,
     "celtic": 0.75,
     "pirouetti": 0.65,
-    "pixel": 0.45,
-    "letter": 0.18,
-    "shapes": 0.18,
+    "pixel": 0.40,
+    "letter": 0.06,
+    "shapes": 0.06,
 }
 
 # Well-known digital chess board palettes (Lichess, Chess.com, ChessBase, dark mode, print).
@@ -74,10 +75,15 @@ BUILTIN_FLAT_PALETTES: list[tuple[tuple[int, int, int], tuple[int, int, int]]] =
     ((245, 240, 225), (198, 184, 156)),  # Aged Paper / Sepia
     ((180, 188, 196), (92, 104, 118)),   # Dark Mode Slate
     ((126, 135, 146), (68, 76, 86)),     # Deep Dark Mode
+    ((96, 104, 114), (52, 58, 66)),      # Midnight Dark Slate
+    ((152, 128, 106), (86, 62, 46)),     # Dark Walnut
+    ((118, 144, 116), (64, 88, 66)),     # Dark Tournament Green
     ((242, 225, 200), (195, 130, 100)),  # Coral / Warm Wood
     ((232, 235, 239), (125, 135, 150)),  # Steel Blue
     ((247, 236, 202), (184, 135, 98)),   # ChessBase Tan
     ((255, 255, 255), (176, 196, 222)),  # Light Steel
+    ((216, 217, 216), (168, 169, 168)),  # Low-contrast Modern Grey
+    ((230, 205, 175), (165, 110, 75)),   # Warm Oak
 ]
 
 COORDINATE_GLYPHS = list("abcdefgh12345678")
@@ -186,6 +192,8 @@ class AssetBank:
         sprite_size: int = 96,
         exclude_sets: set[str] | None = None,
         only_sets: set[str] | None = None,
+        include_procedural: bool = True,
+        num_procedural_sets: int = 30,
     ) -> None:
         self.sprite_size = sprite_size
         self.sprites: dict[str, dict[str, Image.Image]] = {}
@@ -228,6 +236,15 @@ class AssetBank:
                 }
                 self.set_names.append(print_name)
                 self.weights.append(SET_WEIGHTS.get(name, 0.8) * 0.25)
+
+        if include_procedural and only_sets is None:
+            for pname, pmap, pweight in build_procedural_piece_sets(
+                num_sets=num_procedural_sets,
+                sprite_size=sprite_size,
+            ):
+                self.sprites[pname] = pmap
+                self.set_names.append(pname)
+                self.weights.append(pweight)
 
         if not self.set_names:
             raise RuntimeError(f"No piece sets found in {pieces_dir}")
@@ -451,15 +468,29 @@ def _tint_piece_rgba(sprite: Image.Image, is_white: bool, rng: random.Random) ->
 
     # Slight warm/cool colour tint on pieces (wood, ivory, cream, slate, navy, dark brown).
     if is_white:
-        r_mul = rng.uniform(0.90, 1.03)
-        g_mul = rng.uniform(0.88, 1.02)
-        b_mul = rng.uniform(0.80, 1.02)
+        r_mul = rng.uniform(0.88, 1.04)
+        g_mul = rng.uniform(0.86, 1.03)
+        b_mul = rng.uniform(0.76, 1.03)
+        # Occasionally soften dark interior/exterior strokes (modern flat/Neo-like look).
+        if rng.random() < 0.28:
+            luma = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
+            dark_stroke = mask & (luma < 115.0)
+            lift = rng.uniform(45.0, 145.0)
+            for c in range(3):
+                arr[..., c] = np.where(dark_stroke, np.clip(arr[..., c] + lift, 0.0, 235.0), arr[..., c])
     else:
-        # Occasionally lift black pieces toward charcoal/brown/blue-grey.
-        lift_r = rng.uniform(0.0, 34.0) if rng.random() < 0.45 else 0.0
-        lift_g = rng.uniform(0.0, 26.0) if lift_r > 0 else 0.0
-        lift_b = rng.uniform(0.0, 26.0) if lift_r > 0 else 0.0
-        r_mul, g_mul, b_mul = rng.uniform(0.88, 1.12), rng.uniform(0.88, 1.12), rng.uniform(0.88, 1.12)
+        # Occasionally suppress white interior detail lines so classic sets resemble solid Neo/Alpha silhouettes.
+        if rng.random() < 0.30:
+            luma = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
+            bright_det = mask & (luma > 125.0)
+            damp = rng.uniform(0.18, 0.55)
+            for c in range(3):
+                arr[..., c] = np.where(bright_det, arr[..., c] * damp, arr[..., c])
+        # Occasionally lift black pieces toward charcoal/brown/blue-grey/burgundy.
+        lift_r = rng.uniform(0.0, 42.0) if rng.random() < 0.50 else 0.0
+        lift_g = rng.uniform(0.0, 32.0) if lift_r > 0 else 0.0
+        lift_b = rng.uniform(0.0, 32.0) if lift_r > 0 else 0.0
+        r_mul, g_mul, b_mul = rng.uniform(0.86, 1.14), rng.uniform(0.86, 1.14), rng.uniform(0.86, 1.14)
         arr[mask, 0] = np.clip(arr[mask, 0] * r_mul + lift_r, 0.0, 255.0)
         arr[mask, 1] = np.clip(arr[mask, 1] * g_mul + lift_g, 0.0, 255.0)
         arr[mask, 2] = np.clip(arr[mask, 2] * b_mul + lift_b, 0.0, 255.0)
@@ -472,7 +503,7 @@ def _tint_piece_rgba(sprite: Image.Image, is_white: bool, rng: random.Random) ->
 
     # Occasional slightly translucent "glass" style pieces.
     if rng.random() < 0.08:
-        arr[..., 3] = alpha * rng.uniform(0.74, 0.92)
+        arr[..., 3] = alpha * rng.uniform(0.72, 0.92)
 
     return Image.fromarray(arr.astype(np.uint8), mode="RGBA")
 
@@ -693,30 +724,55 @@ def _apply_degradations(tile: Image.Image, rng: random.Random) -> Image.Image:
 
     arr = np.array(tile, dtype=np.float32)
 
-    # Slight gamma & colour temperature / night-light shift.
+    # Slight gamma, illumination gradient, & colour temperature / night-light shift.
     if rng.random() < 0.35:
-        gamma = rng.uniform(0.82, 1.22)
+        gamma = rng.uniform(0.78, 1.26)
         arr = 255.0 * np.power(np.clip(arr / 255.0, 0.0, 1.0), gamma)
     if rng.random() < 0.25:
-        arr[..., 0] *= rng.uniform(0.92, 1.08)
-        arr[..., 1] *= rng.uniform(0.94, 1.04)
-        arr[..., 2] *= rng.uniform(0.84, 1.08)
+        arr[..., 0] *= rng.uniform(0.90, 1.09)
+        arr[..., 1] *= rng.uniform(0.93, 1.05)
+        arr[..., 2] *= rng.uniform(0.82, 1.09)
+    if rng.random() < 0.18:
+        # Subtle linear lighting gradient (PDF scan / screen glare / uneven lighting).
+        h, w = arr.shape[:2]
+        ang = rng.uniform(0.0, 2.0 * math.pi)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        g = ((xx / max(1, w - 1)) - 0.5) * math.cos(ang) + ((yy / max(1, h - 1)) - 0.5) * math.sin(ang)
+        strength = rng.uniform(0.08, 0.22)
+        arr *= (1.0 + strength * g)[..., None]
 
     # Mild sensor/scan/quantization noise.
-    if rng.random() < 0.28:
-        sigma = rng.uniform(1.0, 6.5)
-        # Fast vectorized noise using numpy Generator seeded from rng.
+    if rng.random() < 0.30:
+        sigma = rng.uniform(1.0, 7.5)
         np_rng = np.random.default_rng(rng.randrange(0, 2**32))
         arr += np_rng.normal(0.0, sigma, size=arr.shape).astype(np.float32)
 
+    # Occasional small edge occlusion patch (cursor tip, UI chip, badge, or partial crop artifact).
+    if rng.random() < 0.10:
+        h, w = arr.shape[:2]
+        ow = rng.randint(4, max(5, w // 4))
+        oh = rng.randint(4, max(5, h // 4))
+        ox = rng.choice([0, rng.randint(0, w - ow), w - ow])
+        oy = rng.choice([0, rng.randint(0, h - oh), h - oh])
+        patch_col = np.array([rng.randint(15, 245) for _ in range(3)], dtype=np.float32)
+        blend = rng.uniform(0.45, 0.90)
+        arr[oy : oy + oh, ox : ox + ow] = (
+            arr[oy : oy + oh, ox : ox + ow] * (1.0 - blend) + patch_col * blend
+        )
+
     tile = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
-    # JPEG compression artifacts (~40%).
-    if rng.random() < 0.40:
+    # JPEG / video-stream compression artifacts (~45%, including occasional double-JPEG).
+    if rng.random() < 0.45:
         buf = io.BytesIO()
-        tile.save(buf, format="JPEG", quality=rng.randint(34, 94), subsampling=rng.choice([0, 2]))
+        tile.save(buf, format="JPEG", quality=rng.randint(26, 94), subsampling=rng.choice([0, 2]))
         buf.seek(0)
         tile = Image.open(buf).convert("RGB")
+        if rng.random() < 0.20:
+            buf2 = io.BytesIO()
+            tile.save(buf2, format="JPEG", quality=rng.randint(35, 85), subsampling=2)
+            buf2.seek(0)
+            tile = Image.open(buf2).convert("RGB")
 
     return tile
 
@@ -736,18 +792,18 @@ def generate_tile(
         else:
             class_idx = rng.randint(1, 12)
 
-    # Sample native square pixel resolution covering tiny boards (20px) to HiDPI (140px).
+    # Sample native square pixel resolution covering tiny boards (16px) to HiDPI (144px).
     r_res = rng.random()
-    if r_res < 0.22:
-        sq_px = rng.randint(20, 35)
+    if r_res < 0.26:
+        sq_px = rng.randint(16, 35)
     elif r_res < 0.78:
         sq_px = rng.randint(36, 84)
     else:
-        sq_px = rng.randint(85, 136)
+        sq_px = rng.randint(85, 144)
 
     is_light = rng.random() < 0.5
     set_name = rng.choices(bank.set_names, weights=bank.weights, k=1)[0]
-    is_print_set = set_name.endswith("__print")
+    is_print_set = set_name.endswith("__print") or set_name.startswith("proc_book_")
 
     patch, _center_rgb, opp_rgb = _render_3x3_background(
         bank,
@@ -783,24 +839,31 @@ def generate_tile(
             sprite = _tint_piece_rgba(sprite, is_white=is_white, rng=rng)
 
         # Piece scale & slight aspect/position/rotation variation inside the square.
-        scale = rng.uniform(0.76, 1.03)
-        aspect = rng.uniform(0.92, 1.08)
-        pw = max(12, int(round(sq_px * scale * math.sqrt(aspect))))
-        ph = max(12, int(round(sq_px * scale / math.sqrt(aspect))))
+        scale = rng.uniform(0.74, 1.04)
+        aspect = rng.uniform(0.89, 1.11)
+        pw = max(10, int(round(sq_px * scale * math.sqrt(aspect))))
+        ph = max(10, int(round(sq_px * scale / math.sqrt(aspect))))
         sprite_resized = sprite.resize((pw, ph), Image.Resampling.BILINEAR)
 
-        if rng.random() < 0.25:
+        if rng.random() < 0.28:
             sprite_resized = sprite_resized.rotate(
-                rng.uniform(-3.0, 3.0), resample=Image.Resampling.BICUBIC, expand=False
+                rng.uniform(-4.0, 4.0), resample=Image.Resampling.BICUBIC, expand=False
             )
 
-        ox = int(round(sq_px + (sq_px - pw) * 0.5 + rng.uniform(-0.06, 0.06) * sq_px))
-        oy = int(round(sq_px + (sq_px - ph) * 0.5 + rng.uniform(-0.06, 0.06) * sq_px))
+        ox = int(round(sq_px + (sq_px - pw) * 0.5 + rng.uniform(-0.07, 0.07) * sq_px))
+        oy = int(round(sq_px + (sq_px - ph) * 0.5 + rng.uniform(-0.07, 0.07) * sq_px))
 
         rgba_patch = patch.convert("RGBA")
 
+        # Optional light outer halo around dark pieces (dark-mode boards & printed books).
+        if not is_white and rng.random() < 0.14:
+            halo_a = sprite_resized.getchannel("A").filter(ImageFilter.MaxFilter(3))
+            halo_img = Image.new("RGBA", sprite_resized.size, (238, 240, 244, 0))
+            halo_img.putalpha(halo_a.point(lambda a: int(a * rng.uniform(0.40, 0.80))))
+            rgba_patch.alpha_composite(halo_img, (ox, oy))
+
         # Optional soft drop shadow (common in Chess.com Neo, ChessBase, Lichess 3D-lite).
-        if not is_print_set and rng.random() < 0.22:
+        if not is_print_set and rng.random() < 0.24:
             sh_alpha = sprite_resized.getchannel("A")
             sh_img = Image.new("RGBA", sprite_resized.size, (0, 0, 0, 0))
             sh_img.putalpha(sh_alpha.point(lambda a: int(a * rng.uniform(0.18, 0.38))))
@@ -832,12 +895,21 @@ def generate_tile(
     )
     cropped = patch.crop(box)
 
-    # Match `crates/vision/src/tiles.rs`: BOX/area average for downscaling, BILINEAR for upscaling.
-    resample = (
-        Image.Resampling.BOX
-        if (crop_w > tile_size or crop_h > tile_size)
-        else Image.Resampling.BILINEAR
-    )
+    # Match `crates/vision/src/tiles.rs` primarily (BOX downscale, BILINEAR upscale) while
+    # occasionally mixing BICUBIC/LANCZOS/NEAREST to cover browser/OS scaling kernels.
+    if rng.random() < 0.72:
+        resample = (
+            Image.Resampling.BOX
+            if (crop_w > tile_size or crop_h > tile_size)
+            else Image.Resampling.BILINEAR
+        )
+    else:
+        resample = rng.choice([
+            Image.Resampling.BICUBIC,
+            Image.Resampling.LANCZOS,
+            Image.Resampling.BILINEAR,
+            Image.Resampling.NEAREST,
+        ])
     tile = cropped.resize((tile_size, tile_size), resample=resample)
     tile = _apply_degradations(tile, rng)
 

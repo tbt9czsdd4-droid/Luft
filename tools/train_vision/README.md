@@ -18,7 +18,7 @@ uv sync --project tools/train_vision
 
 ```bash
 uv run --project tools/train_vision python tools/train_vision/train.py \
-    --epochs 28 --steps-per-epoch 500 --batch-size 128 --workers 10 \
+    --epochs 48 --steps-per-epoch 750 --batch-size 192 --workers 12 \
     --out assets/models/chess_piece_cnn_v1.lvis
 ```
 

@@ -100,7 +100,7 @@ class DwSepBlock(nn.Module):
 
 
 class LuftPieceCnn(nn.Module):
-    """Compact ~186k-parameter (~750 KB f32) CNN for 48x48 RGB chess square tiles."""
+    """Compact ~339k-parameter (~1.3 MiB f32) residual DwSep CNN for 48x48 RGB chess tiles."""
 
     TILE_SIZE = 48
     IN_CHANNELS = 3
@@ -115,15 +115,19 @@ class LuftPieceCnn(nn.Module):
         self.blocks = nn.ModuleList(
             [
                 DwSepBlock(32, 64, stride=1, residual=False),    # 24x24
-                DwSepBlock(64, 112, stride=2, residual=False),   # 12x12
-                DwSepBlock(112, 112, stride=1, residual=True),   # 12x12 (residual)
-                DwSepBlock(112, 176, stride=2, residual=False),  # 6x6
-                DwSepBlock(176, 176, stride=1, residual=True),   # 6x6 (residual)
-                DwSepBlock(176, 240, stride=2, residual=False),  # 3x3
+                DwSepBlock(64, 64, stride=1, residual=True),     # 24x24 (fine top-of-piece detail)
+                DwSepBlock(64, 128, stride=2, residual=False),   # 12x12
+                DwSepBlock(128, 128, stride=1, residual=True),   # 12x12
+                DwSepBlock(128, 128, stride=1, residual=True),   # 12x12
+                DwSepBlock(128, 192, stride=2, residual=False),  # 6x6
+                DwSepBlock(192, 192, stride=1, residual=True),   # 6x6
+                DwSepBlock(192, 192, stride=1, residual=True),   # 6x6
+                DwSepBlock(192, 256, stride=2, residual=False),  # 3x3
+                DwSepBlock(256, 256, stride=1, residual=True),   # 3x3 (full-tile context)
             ]
         )
 
-        self.fc1 = nn.Linear(240 * 2, 128)
+        self.fc1 = nn.Linear(256 * 2, 128)
         self.drop = nn.Dropout(p=dropout)
         self.fc2 = nn.Linear(128, self.NUM_CLASSES)
 
@@ -184,8 +188,8 @@ class LuftPieceCnn(nn.Module):
                 op_code=OP_GLOBAL_AVG_MAX_POOL,
                 flags=0,
                 stride=0,
-                in_dim=240,
-                out_dim=480,
+                in_dim=256,
+                out_dim=512,
                 weights=np.zeros(0, dtype=np.float32),
                 biases=np.zeros(0, dtype=np.float32),
             )
@@ -196,7 +200,7 @@ class LuftPieceCnn(nn.Module):
                 op_code=OP_LINEAR,
                 flags=FLAG_RELU,
                 stride=0,
-                in_dim=480,
+                in_dim=512,
                 out_dim=128,
                 weights=self.fc1.weight.detach().cpu().numpy().astype(np.float32),
                 biases=self.fc1.bias.detach().cpu().numpy().astype(np.float32),
@@ -217,7 +221,8 @@ class LuftPieceCnn(nn.Module):
         param_count = sum(l.weights.size + l.biases.size for l in layers)
         metadata: dict[str, Any] = {
             "name": "luft-chess-piece-cnn-v1",
-            "architecture": "LuftPieceCnn-DwSep-48",
+            "architecture": "LuftPieceCnn-DwSep-48-v2",
+            "model_revision": 2,
             "classes": CLASS_CHARS,
             "class_names": CLASS_NAMES,
             "fused_params": int(param_count),
