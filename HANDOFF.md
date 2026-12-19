@@ -1,7 +1,7 @@
 # Handoff: 2026-12-19, after M12.6
 
 ## State
-- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** in progress — **M12.1**–**M12.6** complete; **M12.7** is the final task of M12.
+- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** in progress — **M12.1**–**M12.6** complete (M12.6 visually verified by user, including cluttered YouTube Shorts screenshots with overlaid text); **M12.7** is the final task of M12.
 - Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
 ## What landed in M12.6
