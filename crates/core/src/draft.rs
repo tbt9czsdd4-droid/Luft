@@ -591,6 +591,23 @@ impl PositionDraft {
         *self = Self::startpos();
     }
 
+    /// Rotate the board 180 degrees (`a1 <-> h8`, `e1 <-> d8`, preserving piece colors).
+    ///
+    /// Unlike visual board flipping, this changes the underlying chess coordinates of every piece
+    /// (for example, correcting a board recognized from the wrong perspective). Invalid castling
+    /// rights and en passant state are automatically pruned after rotation.
+    pub fn rotate_180(&mut self) {
+        let mut rotated = Board::empty();
+        for sq in Square::ALL {
+            if let Some(piece) = self.board.piece_at(sq) {
+                rotated.set_piece_at(sq.flip_horizontal().flip_vertical(), piece);
+            }
+        }
+        self.board = rotated;
+        self.prune_castling_rights();
+        self.prune_ep_square();
+    }
+
     pub const fn turn(&self) -> Color {
         self.turn
     }
@@ -1822,5 +1839,54 @@ mod tests {
         .validate()
         .expect_err("too many queens");
         assert!(err.to_string().contains("too much material"));
+    }
+
+    #[test]
+    fn rotate_180_maps_all_squares_preserves_colors_and_prunes_stale_state() {
+        // Start from a position after 1. e4 with castling rights, EP square, and counters.
+        let mut draft = PositionDraft::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 3 7",
+            CastlingMode::Standard,
+        )
+        .expect("parse");
+        let original_board = draft.board().clone();
+
+        draft.rotate_180();
+
+        // White's e1 king moves to d8, Black's e8 king moves to d1; e4 pawn moves to d5; colors stay.
+        assert_eq!(
+            draft.piece_at(Square::D8),
+            Some(piece(Color::White, Role::King))
+        );
+        assert_eq!(
+            draft.piece_at(Square::D1),
+            Some(piece(Color::Black, Role::King))
+        );
+        assert_eq!(
+            draft.piece_at(Square::D5),
+            Some(piece(Color::White, Role::Pawn))
+        );
+        assert_eq!(
+            draft.piece_at(Square::H8),
+            Some(piece(Color::White, Role::Rook))
+        );
+        assert_eq!(
+            draft.piece_at(Square::A1),
+            Some(piece(Color::Black, Role::Rook))
+        );
+
+        // Turn and clocks are preserved; invalid castling rights and EP are pruned.
+        assert_eq!(draft.turn(), Color::Black);
+        assert_eq!(draft.castling_mode(), CastlingMode::Standard);
+        assert_eq!(draft.halfmoves(), 3);
+        assert_eq!(draft.fullmoves(), 7);
+        assert_eq!(draft.castling_rights(), Bitboard::EMPTY);
+        assert_eq!(draft.ep_square(), None);
+
+        // Rotating a second time is an involution on piece placement.
+        draft.rotate_180();
+        assert_eq!(draft.board(), &original_board);
+        assert_eq!(draft.castling_rights(), Bitboard::EMPTY);
+        assert!(draft.castling_options().iter().all(|opt| opt.available));
     }
 }

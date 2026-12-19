@@ -2789,6 +2789,7 @@ name = "luft-vision"
 version = "0.1.4"
 dependencies = [
  "image",
+ "luft-core",
  "thiserror 2.0.21",
 ]
 

@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use luft_core::{Color, Piece, Role};
+
 use crate::cnn::{LvisModel, NUM_PIECE_CLASSES, softmax_13};
 use crate::{BoardRect, RgbTile, RgbaImage, VisionError, extract_64_tiles};
 
@@ -137,6 +139,118 @@ impl PieceClass {
                 | Self::BlackQueen
                 | Self::BlackKing
         )
+    }
+
+    /// Convert to a `luft_core::Piece` (`None` for [`Self::Empty`]).
+    #[must_use]
+    pub const fn to_piece(self) -> Option<Piece> {
+        match self {
+            Self::Empty => None,
+            Self::WhitePawn => Some(Piece {
+                color: Color::White,
+                role: Role::Pawn,
+            }),
+            Self::WhiteKnight => Some(Piece {
+                color: Color::White,
+                role: Role::Knight,
+            }),
+            Self::WhiteBishop => Some(Piece {
+                color: Color::White,
+                role: Role::Bishop,
+            }),
+            Self::WhiteRook => Some(Piece {
+                color: Color::White,
+                role: Role::Rook,
+            }),
+            Self::WhiteQueen => Some(Piece {
+                color: Color::White,
+                role: Role::Queen,
+            }),
+            Self::WhiteKing => Some(Piece {
+                color: Color::White,
+                role: Role::King,
+            }),
+            Self::BlackPawn => Some(Piece {
+                color: Color::Black,
+                role: Role::Pawn,
+            }),
+            Self::BlackKnight => Some(Piece {
+                color: Color::Black,
+                role: Role::Knight,
+            }),
+            Self::BlackBishop => Some(Piece {
+                color: Color::Black,
+                role: Role::Bishop,
+            }),
+            Self::BlackRook => Some(Piece {
+                color: Color::Black,
+                role: Role::Rook,
+            }),
+            Self::BlackQueen => Some(Piece {
+                color: Color::Black,
+                role: Role::Queen,
+            }),
+            Self::BlackKing => Some(Piece {
+                color: Color::Black,
+                role: Role::King,
+            }),
+        }
+    }
+
+    /// Convert an optional `luft_core::Piece` into its canonical [`PieceClass`].
+    #[must_use]
+    pub const fn from_piece(piece: Option<Piece>) -> Self {
+        match piece {
+            None => Self::Empty,
+            Some(Piece {
+                color: Color::White,
+                role: Role::Pawn,
+            }) => Self::WhitePawn,
+            Some(Piece {
+                color: Color::White,
+                role: Role::Knight,
+            }) => Self::WhiteKnight,
+            Some(Piece {
+                color: Color::White,
+                role: Role::Bishop,
+            }) => Self::WhiteBishop,
+            Some(Piece {
+                color: Color::White,
+                role: Role::Rook,
+            }) => Self::WhiteRook,
+            Some(Piece {
+                color: Color::White,
+                role: Role::Queen,
+            }) => Self::WhiteQueen,
+            Some(Piece {
+                color: Color::White,
+                role: Role::King,
+            }) => Self::WhiteKing,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::Pawn,
+            }) => Self::BlackPawn,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::Knight,
+            }) => Self::BlackKnight,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::Bishop,
+            }) => Self::BlackBishop,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::Rook,
+            }) => Self::BlackRook,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::Queen,
+            }) => Self::BlackQueen,
+            Some(Piece {
+                color: Color::Black,
+                role: Role::King,
+            }) => Self::BlackKing,
+        }
     }
 }
 
@@ -377,5 +491,25 @@ impl LazyPieceClassifier {
         rect: BoardRect,
     ) -> Result<BoardClassification, VisionError> {
         self.ensure_loaded()?.classify_board(image, rect)
+    }
+
+    /// Lazily load weights if needed and run the full Stages 1–3 recognition pipeline.
+    pub fn recognize_image(
+        &mut self,
+        image: &RgbaImage,
+    ) -> Result<crate::RecognitionResult, VisionError> {
+        let classifier = self.ensure_loaded()?;
+        crate::recognize_image(image, classifier)
+    }
+
+    /// Lazily load weights if needed and run Stages 2–3 recognition on an explicit crop rectangle.
+    pub fn recognize_crop(
+        &mut self,
+        image: &RgbaImage,
+        rect: BoardRect,
+        options: crate::PostprocessOptions,
+    ) -> Result<crate::RecognitionResult, VisionError> {
+        let classifier = self.ensure_loaded()?;
+        crate::recognize_crop(image, rect, classifier, options)
     }
 }
