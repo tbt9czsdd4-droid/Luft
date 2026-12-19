@@ -1,8 +1,8 @@
 # Handoff: 2026-12-19, after M13.3 (M13 complete)
 
 ## State
-- Milestone: **M13: Fast Piece Move Animations** — **complete** (`M13.1`–`M13.3` all checked off; awaiting milestone-gate review).
-- Release baseline: **v0.1.6** (M12 complete, installed locally to `~/.local`).
+- Milestone: **M13: Fast Piece Move Animations** — **complete** (`M13.1`–`M13.3` shipped in **v0.1.7**).
+- Release baseline: **v0.1.7** (M13 complete, installed locally to `~/.local`, pushed & tagged `v0.1.7`).
 - Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
 ## What landed in M13
