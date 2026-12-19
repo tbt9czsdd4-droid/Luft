@@ -40,6 +40,8 @@ pub const DEFAULT_BOARD_THEME: &str = "brown";
 pub const BOARD_THEME_SCHEMA_VERSION: u32 = 1;
 /// Curated themes listed first in the theme picker, in this order.
 pub const FEATURED_BOARD_THEMES: [&str; 5] = ["brown", "blue", "green", "wood4", "maple"];
+/// Bundled board-vision CNN weights filename inside `assets/models/`.
+pub const DEFAULT_VISION_MODEL_FILENAME: &str = "chess_piece_cnn_v1.lvis";
 /// File stems of the 12 SVGs every piece set must contain.
 pub const PIECE_CODES: [&str; 12] = [
     "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
@@ -79,6 +81,28 @@ impl AssetRoots {
         let user = self.user.as_deref().map(|p| (p, AssetSource::User));
         bundled.into_iter().chain(user)
     }
+
+    /// Resolve a vision model file under `models/<filename>`, preferring user overrides
+    /// over bundled `assets/models/` without reading the file eagerly.
+    pub fn vision_model_path(&self, filename: &str) -> Option<PathBuf> {
+        let mut resolved = None;
+        for (root, _source) in self.in_scan_order() {
+            let candidate = root.join("models").join(filename);
+            if candidate.is_file() {
+                resolved = Some(candidate);
+            }
+        }
+        resolved
+    }
+}
+
+/// Locate the default bundled board-vision model (`assets/models/chess_piece_cnn_v1.lvis`)
+/// without loading it into memory.
+pub fn locate_vision_model() -> Option<PathBuf> {
+    let candidate = locate_bundled_assets()?
+        .join("models")
+        .join(DEFAULT_VISION_MODEL_FILENAME);
+    candidate.is_file().then_some(candidate)
 }
 
 /// Find the bundled `assets/` folder across portable, installed, macOS `.app`, and source
@@ -757,6 +781,27 @@ mod tests {
                 None
             ),
             Some(override_assets)
+        );
+    }
+
+    #[test]
+    fn vision_model_path_locates_bundled_weights_and_supports_user_override() {
+        let bundled = locate_vision_model().expect("bundled vision model should exist");
+        assert!(bundled.ends_with(Path::new("models").join(DEFAULT_VISION_MODEL_FILENAME)));
+
+        let dir = temp_root("vision-model-override");
+        let user_models = dir.join("models");
+        fs::create_dir_all(&user_models).unwrap();
+        let override_path = user_models.join(DEFAULT_VISION_MODEL_FILENAME);
+        fs::write(&override_path, b"override").unwrap();
+
+        let roots = AssetRoots {
+            bundled: locate_bundled_assets(),
+            user: Some(dir),
+        };
+        assert_eq!(
+            roots.vision_model_path(DEFAULT_VISION_MODEL_FILENAME),
+            Some(override_path)
         );
     }
 }

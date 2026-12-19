@@ -127,6 +127,7 @@ pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, prev
 pub use state::{AppState, Effect, PendingPromotion};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
-    DEFAULT_PIECE_SET, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet, Rgb, find_board_themes,
-    find_piece_sets, locate_bundled_assets, resolve_board_theme, resolve_piece_set,
+    DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,
+    Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_vision_model,
+    resolve_board_theme, resolve_piece_set,
 };
