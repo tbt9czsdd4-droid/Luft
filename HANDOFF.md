@@ -1,25 +1,29 @@
-# Handoff: 2026-12-19, after v0.1.4 release (M11 complete)
+# Handoff: 2026-12-19, after M12.1
 
 ## State
-- Release: **v0.1.4** tagged and pushed (triggers GitHub Release workflow with M11 Board Editor).
-- Milestone: **M11: Position setup / Board editor** complete (`M11.1`, `M11.2`, and `M11.3` all checked off, visually verified and approved by user).
-- Build and tests: green (`./scripts/check.sh` passes — `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`).
+- Release: **v0.1.4** tagged and pushed (M11 Board Editor complete).
+- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** in progress — **M12.1** complete.
+- Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
-## What M11 landed
-- **M11.1 (`crates/core/src/draft.rs`):** Pure `PositionDraft`, `CastlingOption`, `DraftError`, `PositionIssue`, `DraftValidationError`, Scharnagl Chess960 SP `0–959` generator + reverse lookup, auto-pruned Standard/Chess960 castling and EP candidates, live FEN serialization/parsing (`from_fen` / `from_fen_smart`), live legality validation, and `GameTree::from_position_state`.
-- **M11.2 (`crates/app/src/{action,state,menu,keymap,board_editor,main}.rs`, `crates/app/ui/board_editor.slint`):** Standalone `BoardEditorWindow` opened via `File -> Setup Position...` or remappable `Ctrl+E`, pre-populated from the current board without affecting the main window or engine; active-theme board + swapped palettes on flip (`F`), Pointer/Trash/Piece-stamp tools, drag-from-palette, drag-to-move, drag-off-board-to-delete, right-click delete, drag ghost, and `Start Position` / `Clear` / `Current Board` presets.
-- **M11.3 (`crates/app/src/{action,state,board_editor,main}.rs`, `crates/app/ui/board_editor.slint`):**
-  - Added `Action::LoadSetupPosition { position, analyze }` replacing the main game while explicitly stopping (`analyze: false`) or starting (`analyze: true`) continuous engine analysis (with automatic `UCI_Chess960` sync).
-  - Added full metadata sidebar (`White | Black` side to move, `Standard | Chess960` toggle with `Random 960` and live `SP 0–959` input, dynamic Standard `O-O`/`O-O-O` and Chess960 Shredder rook checkboxes, smart En Passant dropdown, Halfmove/Fullmove steppers + direct numeric editing).
-  - Added full-width bottom live bidirectional FEN bar + `Copy FEN`, sticky live validation/notice status banner, editor keyboard shortcuts (`Esc`, `F`, `Ctrl+C` copy FEN, `Ctrl+V` paste FEN, suppressed inside focused text inputs), and dual **Load Position** / **Load & Analyze** commit buttons disabled whenever FEN or legality is invalid.
-  - Added unit and headless Slint integration tests covering metadata, FEN sync, Chess960, clipboard shortcuts, and dual load flows (including `UCI_Chess960` engine synchronization).
+## What M12.1 landed
+- Added zero-UI, zero-thread workspace crate **`crates/vision`** (`luft-vision`) using `image` 0.25 (`png`/`jpeg`/`webp`, already in `Cargo.lock`) and `thiserror` 2:
+  - `crates/vision/src/error.rs`: `VisionError` covering malformed buffers, tiny images, bad crops/tile sizes, decode/IO errors, and `BoardNotFound`.
+  - `crates/vision/src/image_buf.rs`: `RgbaImage` (`from_rgba`, `from_encoded_bytes`, `from_file`) and `BoardRect` (`square_size`, `aspect_ratio`, `iou`, bounds validation).
+  - `crates/vision/src/localize.rs`: Stage 1 2D board localization (`localize_board`) with aspect-preserving downscaling (`<= 1024 px`), O(1) integral image, Sobel `|gx|`/`|gy|` and 2D X-junction saddle maps, multi-band periodic 7-line grid proposals, single-axis square reconstruction, piece-resistant 4-corner-median checkerboard scoring (112 signed adjacent transitions + trimmed light/dark parity + 7×7 grid sharpness), 1-tile parity repair, sub-grid extent arbitration, and pixel-level boundary refinement.
+  - `crates/vision/src/tiles.rs`: `extract_64_tiles` producing 64 row-major `RgbTile` squares using box/area averaging for downscaling and bilinear interpolation for upscaling.
+- Added 7 compact offline PNG/JPEG fixtures in `tests/fixtures/vision/` (cropped brown board, cluttered fullscreen green board with arrow, textured wood JPEG, monochrome hatched book diagram, small corner board, and 2 negative non-board images) plus 12 deterministic offline tests in `crates/vision/tests/localization.rs`.
+
+## Confirmed M12 Architecture
+- Pure-Rust minimal CNN forward pass in `crates/vision` (zero heavy ML/FFI crates, lazy-loaded on first image paste).
+- Self-trained GPL/CC0 compact weights (`tools/train_vision/`, `assets/models/`).
+- Always open `BoardEditorWindow` for review (low-confidence highlights, `Rotate 180°`, crop preview + `Adjust Crop` fallback, `Load Position` / `Load & Analyze`).
 
 ## Next
-- Decide next post-M11 / post-v0.1.4 priorities with the user (e.g., fix the macOS/Windows CI issues below or plan M12).
+- Start **M12.2**: build the reproducible offline Python/PyTorch synthetic+real training pipeline in `tools/train_vision/` (rendering bundled open-licensed SVG piece sets + board themes/textures with highlights, arrows, coordinates, blur, JPEG, crop jitter, and colour/gamma augmentations), benchmark accuracy, and export compact (~0.5–1.5 MB) GPL/CC0 weights + binary header/metadata & licence file into `assets/models/`.
 
 ## Open issues and gotchas
 - Earlier CI run showed `menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state` failing on `macos-latest` (`Ctrl+C` vs `Cmd+C`) and a `windows-latest` clippy issue.
-- Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision.
+- Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D photo homography, scoresheet text OCR.
 
 ## How to run
 - `./scripts/check.sh`

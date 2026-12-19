@@ -1,0 +1,13 @@
+[package]
+name = "luft-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+thiserror = "2"
+
+[lints]
+workspace = true

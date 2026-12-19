@@ -150,6 +150,22 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ---
 
+## M12: Image-to-FEN Smart Paste (Board Vision)
+
+*(Scope: offline 2D digital screenshots and printed/PDF book diagrams — both tightly cropped boards and full-screen/cluttered screenshots — recognized locally into a `PositionDraft`/FEN with zero network calls. Perspective-warped 3D physical board photos and printed scoresheet PGN text OCR are explicitly out of scope for v1.)*
+
+- [x] **M12.1** Vision crate scaffold & 2D board localization (`crates/vision`): add zero-UI/zero-thread `crates/vision` workspace crate and implement Stage 1 classical 2D board localization (grayscale + downscale, Sobel X/Y gradient profiles, 9-line periodic grid search with single-axis square reconstruction, signed checkerboard alternating-luminance scoring & 1-tile parity repair, `BoardRect` + localization confidence, and `extract_64_tiles()`), with offline unit tests on cropped, cluttered, and negative image fixtures in `tests/fixtures/vision/`.
+- [ ] **M12.2** Offline CNN training pipeline & bundled compact model weights (`tools/train_vision/`, `assets/models/`): build a reproducible offline Python/PyTorch synthetic dataset generator & trainer using open-licensed SVG/diagram piece sets across diverse board themes (with last-move/check highlights, arrows, embedded coordinates, scaling, blur, JPEG compression, crop jitter, and colour/gamma augmentations), benchmark against real screenshots (Lichess, Chess.com, PDF/book diagrams), and export compact (~0.5–1.5 MB) GPL/CC0 weights + binary header/metadata & licence file into `assets/models/` for our minimal pure-Rust CNN architecture.
+- [ ] **M12.3** Minimal pure-Rust CPU CNN inference & 64-square tile classifier (`crates/vision`): implement a lightweight, zero-ML-dependency pure-Rust CNN forward pass loading the bundled weights lazily on first image paste via Luft's asset locator (`assets/models/`) so app startup stays ~1 s, running a single batched 64-tile pass into `64 × 13` softmax probabilities (`Empty` + 12 piece classes) in ~10–40 ms on CPU, with deterministic offline fixture tests and graceful error handling for missing/corrupt model files.
+- [ ] **M12.4** Chess priors, orientation inference & constrained legality repair (`crates/vision`, `crates/core`): add `PositionDraft::rotate_180()` in `crates/core` and implement Stage 3 post-processing turning `64 × 13` probabilities into a `RecognitionResult` + `PositionDraft` — White-bottom vs Black-bottom orientation scoring (pawn-rank & back-rank priors, flagging ambiguous endgames), constrained log-probability repair (no rank-1/8 pawns; exact 1 White King + 1 Black King optimal assignment), check-based side-to-move deduction, auto-pruned castling candidates, and per-square confidence/repaired flags, with thorough unit tests.
+- [ ] **M12.5** Clipboard image capture, image file import & background vision worker (`crates/app`): enable `arboard`'s `image-data` feature alongside `wayland-data-control`, extend `ClipboardSink` (`get_image()`) and `RecordingClipboard`, extend Smart Paste (`Ctrl+V`) priority (text FEN/PGN/URL -> local image file path / `file://` URI -> clipboard RGBA bitmap), add `File -> Import Position from Image...` (PNG/JPEG/WebP via `rfd`), and run recognition off-thread on a dedicated `VisionWorker` (`std::thread` + `mpsc`, lazy model load, request-ID cancellation) drained by the UI timer with non-blocking status feedback.
+- [ ] **M12.6** Board Editor recognition review UX, 180° perspective invert & crop fallback (`crates/app`, `ui/board_editor.slint`): always route recognized positions into `BoardEditorWindow` (and support `Ctrl+V` image paste inside the editor), highlighting low-confidence/repaired squares, adding a one-click **Rotate 180°** button (distinct from visual flip `F`), displaying a compact detected-board thumbnail + confidence/orientation notice banner, and providing an interactive **Adjust Crop** fallback (drag a rectangle over the pasted image to re-run Stage 2–3 when auto-localization misses heavily cluttered screenshots), feeding directly into **Load Position** / **Load & Analyze**.
+- [ ] **M12.7** Cross-platform model packaging, end-to-end tests & visual verification (`crates/app`, `.github/workflows/`, `README.md`): ensure `assets/models/` and its licence file are located by `locate_bundled_assets` and packaged across Linux, macOS, and Windows releases, add end-to-end headless tests (mock clipboard bitmap -> `VisionWorker` -> `BoardEditorWindow` -> `Load & Analyze`), benchmark latency (<250 ms typical) and startup impact, document image Smart Paste in `README.md`, and visually verify across Lichess, Chess.com, book diagrams, and full-screen screenshots.
+
+**Done when:** Copying a screenshot of a 2D chessboard (cropped or embedded in a full screen, from Lichess, Chess.com, or a book diagram) and pressing `Ctrl+V` recognizes the position offline without blocking the UI, opens it in the Board Editor with low-confidence highlights, 180° perspective-invert, and crop adjustment, and loads cleanly into paused view or live engine analysis.
+
+---
+
 ## Technical and Product Reference
 
 ### Product principles & scope
@@ -162,9 +178,10 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 ```text
 crates/core     positions, game tree, PGN/FEN, annotations, Eval, classification (no UI, no threads)
 crates/engine   UCI process, line parser, search state machine, Stockfish/Lc0 normalisation, batch jobs (no UI)
+crates/vision   offline 2D chessboard localization, CNN tile inference, orientation & legality repair (no UI, no threads; M12)
 crates/app      Slint UI (ui/*.slint), AppState, actions, keymap, config, themes, link import
-assets/         pieces/<set>/wK.svg ... bP.svg + LICENSE, boards/<theme>.toml
-tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, comments, NAGs, [%...] tags
+assets/         pieces/<set>/wK.svg ... bP.svg + LICENSE, boards/<theme>.toml, models/ (M12)
+tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, comments, NAGs, [%...] tags, vision/ (M12)
 ```
 - **Board layers (bottom to top):** squares -> highlights (last move, check, selection) -> pieces -> user drawings -> engine arrows (`Path`, geometry computed in Rust) -> drag ghost.
 
@@ -207,7 +224,7 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 | Clear drawings (plain left-click also clears) | `C` |
 | Flip board | `F` |
 | Toggle engine arrows / eval bar | `A`, `B` |
-| Smart paste (FEN / PGN / URL) | `Ctrl+V` |
+| Smart paste (FEN / PGN / URL / image) | `Ctrl+V` |
 | Copy FEN / Copy PGN | `Ctrl+C`, `Ctrl+Shift+C` |
 | Open PGN / Save PGN / New game | `Ctrl+O`, `Ctrl+S`, `Ctrl+N` |
 | Setup position (Board editor) | `Ctrl+E` |

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/engine",
+    "crates/vision",
     "crates/app",
 ]
 default-members = ["crates/app"]
