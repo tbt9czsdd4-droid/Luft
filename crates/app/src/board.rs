@@ -7,6 +7,7 @@
 use luft_core::{BoardDrawing, Color, DrawingColor, File, Piece, Rank, Role, Square};
 
 use crate::action::Action;
+use crate::animation::BoardAnimationState;
 use crate::config::BoardCoordinates;
 use crate::drawings::drawing_color_from_modifiers;
 use crate::preview::BoardPreview;
@@ -114,39 +115,44 @@ pub const fn outside_coordinate_labels(flipped: bool) -> ([char; 8], [char; 8]) 
     }
 }
 
-/// Build the 64 display squares in row-major order (`row 0..8`, `col 0..8`) from [`AppState`]
-/// and the current [`BoardPointerController`] drag state.
+/// Build the 64 display squares in row-major order (`row 0..8`, `col 0..8`) from [`AppState`],
+/// the current [`BoardPointerController`] drag state, and an optional in-flight
+/// [`BoardAnimationState`].
 ///
 /// With a line `preview`, the board shows the previewed position and its last move instead,
-/// without selection, legal-move, or drag marks of the real position.
+/// without selection, legal-move, drag, or piece-animation hiding marks of the real position.
 pub fn project_squares(
     state: &AppState,
     pointer: &BoardPointerController,
     preview: Option<&BoardPreview>,
+    animation: Option<&BoardAnimationState>,
 ) -> Vec<SquareView> {
     let flipped = state.board_flipped();
     let show_inside_coords = state.board_coordinates() == BoardCoordinates::Inside;
     let highlight_last_move = state.highlight_last_move();
     let highlight_check = state.highlight_check();
     let show_legal_moves = state.show_legal_moves();
-    let (position, last_move, selected, legal_targets, drag_origin, drag_hover) = match preview {
-        Some(preview) => (
-            &preview.position,
-            Some(preview.last_move),
-            None,
-            Vec::new(),
-            None,
-            None,
-        ),
-        None => (
-            state.current_position(),
-            state.last_move_squares(),
-            state.selected_square(),
-            state.legal_targets_for_selection(),
-            pointer.dragging_from(),
-            pointer.dragging_hover_square(flipped),
-        ),
-    };
+    let (position, last_move, selected, legal_targets, drag_origin, drag_hover, active_animation) =
+        match preview {
+            Some(preview) => (
+                &preview.position,
+                Some(preview.last_move),
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+            ),
+            None => (
+                state.current_position(),
+                state.last_move_squares(),
+                state.selected_square(),
+                state.legal_targets_for_selection(),
+                pointer.dragging_from(),
+                pointer.dragging_hover_square(flipped),
+                animation,
+            ),
+        };
     let checked_king = position.checked_king_square();
 
     let mut out = Vec::with_capacity(64);
@@ -163,7 +169,8 @@ pub fn project_squares(
             let is_legal_target = show_legal_moves && legal_targets.contains(&square);
             let is_drag_target = drag_hover == Some(square) && drag_origin != Some(square);
             let piece = position.piece_at(square);
-            let hide_piece = drag_origin == Some(square);
+            let hide_piece = drag_origin == Some(square)
+                || active_animation.is_some_and(|anim| anim.hides_square(square));
 
             let rank_label = if show_inside_coords && col == 0 {
                 Some(square.rank().char())
@@ -612,7 +619,7 @@ mod tests {
         let pointer = BoardPointerController::new();
 
         // Initial unflipped coordinates: left edge 8..1, bottom edge a..h.
-        let squares = project_squares(&state, &pointer, None);
+        let squares = project_squares(&state, &pointer, None, None);
         assert_eq!(squares.len(), 64);
         assert_eq!(squares[0].square, Square::A8);
         assert!(squares[0].is_light);
@@ -629,7 +636,7 @@ mod tests {
         // Flip board: top-left becomes h1 (rank 1), bottom-left becomes h8 (rank 8, file h),
         // bottom-right becomes a8 (file a).
         state.apply(Action::FlipBoard);
-        let flipped_squares = project_squares(&state, &pointer, None);
+        let flipped_squares = project_squares(&state, &pointer, None, None);
         assert_eq!(flipped_squares[0].square, Square::H1);
         assert!(flipped_squares[0].is_light);
         assert_eq!(flipped_squares[0].rank_label, Some('1'));
@@ -644,7 +651,7 @@ mod tests {
         for san in ["f3", "e5", "g4", "Qh4#"] {
             state.apply(Action::PlaySanMove(san.to_string()));
         }
-        let checkmate_squares = project_squares(&state, &pointer, None);
+        let checkmate_squares = project_squares(&state, &pointer, None, None);
         let d8 = checkmate_squares
             .iter()
             .find(|s| s.square == Square::D8)
@@ -673,7 +680,7 @@ mod tests {
             &["e2e4".to_owned(), "f7f6".to_owned(), "d1h5".to_owned()],
         )
         .expect("legal line");
-        let squares = project_squares(&state, &pointer, Some(&preview));
+        let squares = project_squares(&state, &pointer, Some(&preview), None);
         let at = |sq: Square| squares.iter().find(|s| s.square == sq).expect("square");
         assert_eq!(at(Square::E2).piece, None);
         assert_eq!(at(Square::H5).piece.map(|p| p.role), Some(Role::Queen));
@@ -682,7 +689,91 @@ mod tests {
         // The real position's selection and legal targets are hidden.
         assert!(squares.iter().all(|s| !s.is_selected && !s.is_legal_target));
         // Without a preview the selection is back.
-        assert!(project_squares(&state, &pointer, None)[52].is_selected);
+        assert!(project_squares(&state, &pointer, None, None)[52].is_selected);
+    }
+
+    #[test]
+    fn projection_hides_only_animated_landing_squares_and_ignores_animation_during_preview() {
+        use std::time::{Duration, Instant};
+
+        use crate::animation::{AnimationChange, AnimationPolicy};
+
+        let mut state = AppState::new();
+        let pointer = BoardPointerController::new();
+        let mut anim = BoardAnimationState::new();
+        let now = Instant::now();
+        let dur = Duration::from_millis(100);
+
+        // Play 1. e4 and start a 1-ply forward animation: only e4 is hidden.
+        let prev = state.current_node().id();
+        state.apply(Action::PlaySanMove("e4".to_owned()));
+        let next = state.current_node().id();
+        assert_eq!(
+            anim.sync_transition(
+                state.tree(),
+                prev,
+                next,
+                AnimationPolicy::AnimateSinglePly,
+                dur,
+                now,
+            ),
+            AnimationChange::Started
+        );
+
+        let squares = project_squares(&state, &pointer, None, Some(&anim));
+        let hidden: Vec<Square> = squares
+            .iter()
+            .filter(|s| s.hide_piece)
+            .map(|s| s.square)
+            .collect();
+        assert_eq!(hidden, vec![Square::E4]);
+
+        // During a hover preview, real-board animation hiding must not apply.
+        let preview = crate::preview::preview_after(
+            state.current_position(),
+            state.tree().castling_mode(),
+            &["e7e5".to_owned()],
+        )
+        .expect("legal preview");
+        let preview_squares = project_squares(&state, &pointer, Some(&preview), Some(&anim));
+        assert!(preview_squares.iter().all(|s| !s.hide_piece));
+
+        // Castling hides both landing squares (f1 and g1) and leaves the remaining 62 visible.
+        state.apply(Action::LoadFen {
+            fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".to_owned(),
+            castling_mode: CastlingMode::Standard,
+        });
+        let before_castle = state.current_node().id();
+        state.apply(Action::PlaySanMove("O-O".to_owned()));
+        let after_castle = state.current_node().id();
+        assert_eq!(
+            anim.sync_transition(
+                state.tree(),
+                before_castle,
+                after_castle,
+                AnimationPolicy::AnimateSinglePly,
+                dur,
+                now,
+            ),
+            AnimationChange::Started
+        );
+
+        let castle_squares = project_squares(&state, &pointer, None, Some(&anim));
+        let mut castle_hidden: Vec<Square> = castle_squares
+            .iter()
+            .filter(|s| s.hide_piece)
+            .map(|s| s.square)
+            .collect();
+        castle_hidden.sort();
+        assert_eq!(castle_hidden, vec![Square::F1, Square::G1]);
+
+        // After cancelling/finishing, no squares remain hidden.
+        assert!(anim.cancel());
+        assert!(
+            project_squares(&state, &pointer, None, Some(&anim))
+                .iter()
+                .all(|s| !s.hide_piece)
+        );
     }
 
     #[test]
@@ -801,7 +892,7 @@ mod tests {
         assert_eq!(pointer.dragging_hover_square(false), Some(Square::E4));
         assert!(pointer.drag_ghost().is_some());
 
-        let squares = project_squares(&state, &pointer, None);
+        let squares = project_squares(&state, &pointer, None, None);
         assert!(
             squares
                 .iter()
@@ -902,7 +993,7 @@ mod tests {
             state.apply(Action::UpdatePreference(
                 PreferenceUpdate::BoardCoordinates(mode),
             ));
-            let squares = project_squares(&state, &pointer, None);
+            let squares = project_squares(&state, &pointer, None, None);
             assert!(
                 squares
                     .iter()
@@ -918,21 +1009,21 @@ mod tests {
         state.apply(Action::UpdatePreference(PreferenceUpdate::HighlightCheck(
             false,
         )));
-        let squares = project_squares(&state, &pointer, None);
+        let squares = project_squares(&state, &pointer, None, None);
         assert!(squares.iter().all(|s| !s.is_last_move && !s.is_check));
 
         // Disabling legal-move indicators hides legal target dots/rings while keeping selection.
         state.apply(Action::PrevMove);
         state.apply(Action::ClickSquare(Square::D8));
         assert!(
-            project_squares(&state, &pointer, None)
+            project_squares(&state, &pointer, None, None)
                 .iter()
                 .any(|s| s.is_legal_target)
         );
         state.apply(Action::UpdatePreference(PreferenceUpdate::ShowLegalMoves(
             false,
         )));
-        let squares = project_squares(&state, &pointer, None);
+        let squares = project_squares(&state, &pointer, None, None);
         assert!(squares.iter().all(|s| !s.is_legal_target));
         assert!(
             squares

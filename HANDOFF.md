@@ -1,22 +1,27 @@
-# Handoff: 2026-12-19, after Release v0.1.6 (M12 complete)
+# Handoff: 2026-12-19, after M13.1
 
 ## State
-- Release: **v0.1.6** tagged and pushed (GitHub Actions release workflow builds Linux, macOS, and Windows archives with bundled `assets/models/chess_piece_cnn_v1.lvis` + `LICENSE`); installed locally to `~/.local`.
-- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** — **M12.1–M12.7** complete and visually verified by user (including Fast image paste and marker-occluded editor fallback).
+- Milestone: **M13: Fast Piece Move Animations** — **M13.1** complete; **M13.2** and **M13.3** remaining.
+- Release baseline: **v0.1.6** (M12 complete, installed locally to `~/.local`).
 - Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
-## What shipped in v0.1.6
-- **Board Editor vision review (M12.6):** low-confidence (`?`) and auto-repaired (`!`) square highlights clearing on manual edit, detected-board thumbnail + orientation/confidence card, one-click **Rotate 180°** (distinct from visual flip `F`), interactive **Adjust Crop** fallback (`BoardNotFound` or manual refine, `Enter`/`Esc`), and `Ctrl+V` image paste inside Board Editor.
-- **Fast image paste preference (`[general].fast_image_paste`, default `false`):** toggle in **Preferences → General**; when on, high-confidence pasted images (`RecognitionResult::is_high_confidence()`, decoupled from Stage 1's structural heuristic score) load straight onto the main board preserving orientation and engine state, while uncertain or occluded positions fall back to Board Editor.
-- **Packaging, benchmarks & CI fixes (M12.7):** cross-platform `assets/models/` + `LICENSE` assertions in tests and packaging scripts, macOS `Cmd` shortcut test fix, Windows Clippy/test `#[cfg(unix)]` fixes, end-to-end real-`VisionWorker` headless tests, release benchmarks (3.19 ms lazy load, 101.5 ms mean 3-stage recognition, 6.68 ms startup), and updated `README.md`.
+## What landed in M13.1
+- Added headless pure-Rust [crates/app/src/animation.rs](file:///home/patrick/projects/Luft/crates/app/src/animation.rs) (re-exported from `crates/app/src/lib.rs`) with zero heap allocations per move (`MAX_ANIMATED_PIECES = 2`, `DEFAULT_MOVE_ANIMATION_DURATION = 100 ms`):
+  - `plan_node_transition(tree, prev_node, next_node)` detects direct 1-ply forward/backward edges (normal moves, captures, en passant, forward/backward promotions with zero pop, Standard + Chess960 castling including swaps and stationary king/rook, rook painted under king) and returns `None` for multi-ply jumps, sibling variation switches, and deleted nodes.
+  - `BoardAnimationState` provides `sync_transition(...)` (`AnimationPolicy::AnimateSinglePly` vs `Snap`), `advance(now)` (`Idle`/`InFlight`/`Finished`), `ease_out_cubic`, instant preemption/cancellation, `hides_square`, and flip-aware `sprites(flipped)` in board-grid coordinates (`0.0..=7.0`).
+- Extended `project_squares` in `crates/app/src/board.rs` to accept `animation: Option<&BoardAnimationState>` and hide only the 1–2 landing squares during flight while ignoring real-board animation hiding during hover previews (`main.rs` passes `None` until M13.2).
+- Added 8 unit tests covering normal/capture/EP/promotion forward+back, Standard+Chess960 castling, multi-ply/sibling/deleted snap, ease-out interpolation, preemption, flip projection, and `project_squares` hiding.
 
 ## Next
-- Confirm GitHub Actions CI and `v0.1.6` Release workflow succeed, then plan any post-M12 features with the user.
+- **M13.2:** Zero-idle-overhead Slint 2-sprite overlay & rapid-navigation wiring (`crates/app/ui/main.slint`, `crates/app/src/main.rs`).
+  - Render at most 2 transient piece `Image` sprites above static pieces and beneath user drawings/engine arrows, updated purely via scalar `col`/`row` on an on-demand timer that runs only while `BoardAnimationState::is_active()` and stops immediately on `Finished`/`Cancelled` (never rebuilding the 64-square model mid-flight; only update the 1–2 landing squares on start/finish).
+  - Wire 1-ply transitions across keyboard, scroll wheel, move-list click, click-click, arrow-click, and `F1`–`F4`, snapping on drag-and-drop (`was_dragging`), board flip, hover preview, promotion picker, and `GameReplaced`.
+  - Visually verify smoothness and rapid-scrolling feel with the user.
 
 ## Open issues and gotchas
+- In **M13.3**, confirm `[board].move_animation` preset options/durations with the user before persisting to `config.toml`.
 - Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D physical-board homography, scoresheet text OCR.
 
 ## How to run
 - `./scripts/check.sh`
-- `cargo test -p luft-vision --release -- --ignored --nocapture`
 - `cargo run --release`

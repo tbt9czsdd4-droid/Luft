@@ -166,6 +166,18 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ---
 
+## M13: Fast Piece Move Animations
+
+*(Scope: lightweight, non-blocking piece glide animations when stepping or scrolling through a game. Animations are purely visual overlays with zero idle overhead and instant preemption so rapid scrolling and keyboard tree navigation stay completely snappy.)*
+
+- [x] **M13.1** Pure-Rust single-ply transition planner & animation state (`crates/app`): detect direct 1-ply forward and backward transitions between adjacent game-tree nodes (normal moves, captures, en passant, promotions forward/back, and Standard + Chess960 castling with up to 2 moving sprites) while snapping immediately on drag-and-drop moves, multi-ply jumps (`Shift+Left`/`Right`, distant move-list/eval-graph clicks, branch jumps), board flips, hover previews, and game reloads; implement lightweight ease-out interpolation state with instant preemption/cancellation and extend `project_squares` to hide only the 1–2 landing squares during flight, with thorough headless unit tests.
+- [ ] **M13.2** Zero-idle-overhead Slint sprite overlay & rapid-navigation wiring (`crates/app`, `ui/main.slint`): render at most 2 transient piece `Image` sprites above static pieces (beneath user drawings and engine arrows) driven purely by scalar progress on an on-demand short-lived timer (or native Slint animation) that runs only during the ~80–120 ms flight and stops completely at rest—never rebuilding the 64-square model mid-flight; wire single-ply keyboard, scroll-wheel, move-list, click-click, arrow-click, and `F1`–`F4` transitions with instant preemption under rapid input and immediate cancellation on drag start, flip, preview hover, promotion picker, or reload; verify smoothness and rapid-scrolling feel visually with the user.
+- [ ] **M13.3** Animation preference & TOML persistence (`crates/app`, `ui/preferences.slint`): confirm the persisted config options/durations (e.g., `off` / `fast` / `normal`) with the user, add backward-compatible `[board].move_animation` persistence via `patch_config_file`, and expose a compact selector in **Preferences → Board & Pieces** that applies live without restart, with config round-trip, headless Preferences tests, and visual verification.
+
+**Done when:** Stepping or scrolling through a game plays a crisp ~80–120 ms piece glide (including castling, captures, and stepping backward) with zero idle overhead, instant preemption during rapid scrolling or key repeat, instant snapping on multi-ply jumps and drag-drop, and a live Preferences setting persisted in `config.toml`.
+
+---
+
 ## Technical and Product Reference
 
 ### Product principles & scope

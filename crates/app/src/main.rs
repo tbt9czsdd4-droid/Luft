@@ -504,7 +504,7 @@ fn build_board_squares(
     preview: Option<&BoardPreview>,
     pieces: &PieceAtlas,
 ) -> Vec<BoardSquare> {
-    project_squares(state, pointer, preview)
+    project_squares(state, pointer, preview, None)
         .into_iter()
         .map(|sq| {
             let piece_image = sq

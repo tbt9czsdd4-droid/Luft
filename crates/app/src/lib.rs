@@ -8,6 +8,7 @@ pub const APP_ID: &str = "luft";
 
 pub mod action;
 pub mod analysis;
+pub mod animation;
 pub mod arrows;
 pub mod batch_analysis;
 pub mod board;
@@ -37,6 +38,11 @@ pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, format_count,
     format_lc0_stats, format_progress, format_san_line, format_score, format_score_for,
     project_analysis_rows, san_line_moves,
+};
+pub use animation::{
+    AnimatedPiece, AnimatedSpriteView, AnimationChange, AnimationPolicy, AnimationTick,
+    BoardAnimationState, DEFAULT_MOVE_ANIMATION_DURATION, MAX_ANIMATED_PIECES, MoveTransition,
+    TransitionDirection, castle_rook_dest, ease_out_cubic, plan_node_transition,
 };
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
