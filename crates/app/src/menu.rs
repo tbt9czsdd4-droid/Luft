@@ -20,6 +20,7 @@ pub enum MenuCommand {
     SetupPosition,
     OpenPgn,
     ImportLink,
+    ImportImage,
     SavePgn,
     SavePgnAs,
     ChooseGame,
@@ -66,11 +67,12 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
         Self::ImportLink,
+        Self::ImportImage,
         Self::SavePgn,
         Self::SavePgnAs,
         Self::ChooseGame,
@@ -126,6 +128,7 @@ impl MenuCommand {
             Self::SetupPosition => "setup-position",
             Self::OpenPgn => "open-pgn",
             Self::ImportLink => "import-link",
+            Self::ImportImage => "import-image",
             Self::SavePgn => "save-pgn",
             Self::SavePgnAs => "save-pgn-as",
             Self::ChooseGame => "choose-game",
@@ -190,6 +193,7 @@ impl MenuCommand {
             "setup-position" => Some(Self::SetupPosition),
             "open-pgn" => Some(Self::OpenPgn),
             "import-link" => Some(Self::ImportLink),
+            "import-image" => Some(Self::ImportImage),
             "save-pgn" => Some(Self::SavePgn),
             "save-pgn-as" => Some(Self::SavePgnAs),
             "choose-game" => Some(Self::ChooseGame),
@@ -247,6 +251,7 @@ impl MenuCommand {
             Self::SetupPosition => Action::OpenBoardEditor,
             Self::OpenPgn => Action::OpenPgn,
             Self::ImportLink => Action::OpenLinkImport,
+            Self::ImportImage => Action::ImportImage,
             Self::SavePgn => Action::SavePgn,
             Self::SavePgnAs => Action::SavePgnAs,
             Self::ChooseGame => Action::OpenGamePicker,
@@ -292,6 +297,7 @@ impl MenuCommand {
             Self::SetupPosition => "Setup Position...",
             Self::OpenPgn => "Open PGN...",
             Self::ImportLink => "Import from Link...",
+            Self::ImportImage => "Import Position from Image...",
             Self::SavePgn => "Save PGN",
             Self::SavePgnAs => "Save PGN As...",
             Self::ChooseGame => "Choose Game...",
@@ -350,6 +356,7 @@ impl MenuCommand {
             | Self::SetupPosition
             | Self::OpenPgn
             | Self::ImportLink
+            | Self::ImportImage
             | Self::SavePgn
             | Self::SavePgnAs
             | Self::CopyFen
@@ -579,6 +586,7 @@ mod tests {
             if matches!(
                 cmd,
                 MenuCommand::ImportLink
+                    | MenuCommand::ImportImage
                     | MenuCommand::SavePgnAs
                     | MenuCommand::ChooseGame
                     | MenuCommand::ShowEngineStats
@@ -618,6 +626,7 @@ mod tests {
         assert!(MenuCommand::NewGame.is_enabled(&root_menu));
         assert!(MenuCommand::OpenPgn.is_enabled(&root_menu));
         assert!(MenuCommand::ImportLink.is_enabled(&root_menu));
+        assert!(MenuCommand::ImportImage.is_enabled(&root_menu));
         assert!(MenuCommand::SavePgn.is_enabled(&root_menu));
         assert!(MenuCommand::SavePgnAs.is_enabled(&root_menu));
         assert!(!MenuCommand::ChooseGame.is_enabled(&root_menu));

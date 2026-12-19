@@ -4,13 +4,16 @@
 //! and menu items) dispatches an [`Action`] through [`crate::state::AppState::apply`].
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::arrows::{ArrowLabel, ArrowStyle};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
 use crate::preferences::PreferenceUpdate;
+use crate::vision_worker::VisionImageSource;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, PositionState, Role, Square};
+use luft_vision::{RecognitionResult, RgbaImage};
 
 /// A single command handled by [`crate::state::AppState::apply`].
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +56,26 @@ pub enum Action {
     CopyFen,
     /// Copy the current game's PGN to the system clipboard (`Ctrl+Shift+C`).
     CopyPgn,
-    /// Read the system clipboard and auto-detect FEN, PGN, or game URL (`Ctrl+V` when no text field is focused).
+    /// Read the system clipboard and auto-detect FEN, PGN, game URL, local image path, or RGBA bitmap (`Ctrl+V`).
     SmartPaste,
-    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, or Lichess/Chess.com URL).
+    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, Lichess/Chess.com URL, or local image path).
     ApplySmartPaste(String),
+    /// Prompt to open a local PNG/JPEG/WebP image for offline board recognition (`File -> Import Position from Image...`).
+    ImportImage,
+    /// Run offline board recognition on a local PNG/JPEG/WebP image file off the UI thread.
+    RecognizeImageFile(PathBuf),
+    /// Run offline board recognition on a clipboard RGBA bitmap off the UI thread.
+    RecognizeClipboardImage(Arc<RgbaImage>),
+    /// Cancel/ignore any in-flight background board recognition.
+    CancelImageRecognition,
+    /// Apply a completed off-thread board recognition result (opens Board Editor for review).
+    ImageRecognitionCompleted {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        result: Box<RecognitionResult>,
+    },
+    /// Report a non-fatal image decode, model load, or board localization failure.
+    ImageRecognitionFailed(String),
     /// Open the `Import from Link...` URL input dialog (`File -> Import from Link...`).
     OpenLinkImport,
     /// Close the `Import from Link...` dialog without starting an import.

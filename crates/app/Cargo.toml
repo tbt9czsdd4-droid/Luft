@@ -7,10 +7,11 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 directories = "6"
 luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
+luft-vision = { path = "../vision" }
 rfd = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -5,12 +5,14 @@
 //! verified deterministically in headless unit tests.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use luft_core::{
     CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId,
     PositionState, Role, Square, has_auto_annotations, strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
+use luft_vision::{RecognitionResult, RgbaImage};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
@@ -23,6 +25,7 @@ use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::PgnStore;
 use crate::preferences::PreferenceUpdate;
+use crate::vision_worker::{VisionImageSource, format_recognition_summary};
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +66,24 @@ pub enum Effect {
     GameReplaced,
     /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
     CopyToClipboard(String),
-    /// Read plain text from the system clipboard and feed it into [`Action::ApplySmartPaste`].
+    /// Read clipboard text (FEN/PGN/URL/local image path) or RGBA image bitmap for Smart Paste.
     ReadClipboardForSmartPaste,
     /// Open an OS file picker dialog off the UI thread to load a PGN file.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
+    /// Open an OS file picker dialog off the UI thread to pick a PNG/JPEG/WebP image.
+    OpenImageDialog { initial_dir: Option<PathBuf> },
+    /// Run offline board recognition on a local PNG/JPEG/WebP image file off the UI thread.
+    RecognizeImageFile(PathBuf),
+    /// Run offline board recognition on a clipboard RGBA bitmap off the UI thread.
+    RecognizeClipboardImage(Arc<RgbaImage>),
+    /// Cancel/ignore any in-flight background board recognition and clear progress feedback.
+    CancelImageRecognition,
+    /// Open the Board Editor pre-populated with a recognized position for user review.
+    OpenRecognizedPosition {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        result: Box<RecognitionResult>,
+    },
     /// Open an OS Save As dialog off the UI thread and write `contents` for `revision`.
     SavePgnDialog {
         initial_dir: Option<PathBuf>,
@@ -560,6 +577,28 @@ impl AppState {
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
             Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
             Action::ApplySmartPaste(text) => self.apply_smart_paste(&text),
+            Action::ImportImage => vec![Effect::OpenImageDialog {
+                initial_dir: self.current_file_dir(),
+            }],
+            Action::RecognizeImageFile(path) => vec![Effect::RecognizeImageFile(path)],
+            Action::RecognizeClipboardImage(image) => vec![Effect::RecognizeClipboardImage(image)],
+            Action::CancelImageRecognition => vec![Effect::CancelImageRecognition],
+            Action::ImageRecognitionCompleted {
+                source,
+                image,
+                result,
+            } => {
+                let status = format_recognition_summary(&source, &result);
+                vec![
+                    Effect::OpenRecognizedPosition {
+                        source,
+                        image,
+                        result,
+                    },
+                    Effect::ShowStatus(status),
+                ]
+            }
+            Action::ImageRecognitionFailed(msg) => vec![Effect::ShowError(msg)],
             Action::OpenLinkImport => {
                 let mut effects = Vec::new();
                 if self.game_picker_open {
@@ -1217,6 +1256,7 @@ impl AppState {
                 ]
             }
             Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
+            Ok(ParsedPaste::ImageFile(path)) => vec![Effect::RecognizeImageFile(path)],
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
     }
@@ -2818,5 +2858,53 @@ mod tests {
         assert_eq!(state.current_position(), &pos960);
         assert_eq!(state.tree().castling_mode(), CastlingMode::Chess960);
         assert!(state.analysis_enabled());
+    }
+
+    #[test]
+    fn image_import_and_smart_paste_image_actions_emit_expected_effects() {
+        let mut state = AppState::new();
+
+        assert_eq!(
+            state.apply(Action::ImportImage),
+            vec![Effect::OpenImageDialog { initial_dir: None }]
+        );
+
+        assert_eq!(
+            state.apply(Action::ApplySmartPaste(
+                "/home/user/Screenshots/chess_board.png".to_owned()
+            )),
+            vec![Effect::RecognizeImageFile(PathBuf::from(
+                "/home/user/Screenshots/chess_board.png"
+            ))]
+        );
+
+        assert_eq!(
+            state.apply(Action::ApplySmartPaste(
+                "file:///tmp/my%20diagram.webp".to_owned()
+            )),
+            vec![Effect::RecognizeImageFile(PathBuf::from(
+                "/tmp/my diagram.webp"
+            ))]
+        );
+
+        let img = Arc::new(
+            RgbaImage::from_rgba(2, 2, vec![128u8; 16]).expect("valid 2x2 RGBA test image"),
+        );
+        assert_eq!(
+            state.apply(Action::RecognizeClipboardImage(Arc::clone(&img))),
+            vec![Effect::RecognizeClipboardImage(img)]
+        );
+
+        assert_eq!(
+            state.apply(Action::CancelImageRecognition),
+            vec![Effect::CancelImageRecognition]
+        );
+
+        assert_eq!(
+            state.apply(Action::ImageRecognitionFailed(
+                "No chessboard detected".to_owned()
+            )),
+            vec![Effect::ShowError("No chessboard detected".to_owned())]
+        );
     }
 }

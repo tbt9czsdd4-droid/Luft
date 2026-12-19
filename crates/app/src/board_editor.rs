@@ -232,7 +232,8 @@ impl Default for BoardEditorState {
 }
 
 impl BoardEditorState {
-    fn from_draft(draft: PositionDraft, flipped: bool) -> Self {
+    /// Initialize an editor session directly from a [`PositionDraft`] and `flipped` orientation.
+    pub fn from_draft(draft: PositionDraft, flipped: bool) -> Self {
         let mut state = Self {
             draft,
             flipped,

@@ -30,6 +30,7 @@ pub mod preferences;
 pub mod preview;
 pub mod state;
 pub mod themes;
+pub mod vision_worker;
 
 pub use action::Action;
 pub use analysis::{
@@ -111,7 +112,10 @@ pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
     VARIATION_ROW_HEIGHT_PX, project_move_list,
 };
-pub use paste::{ParsedPaste, PasteError, parse_smart_paste};
+pub use paste::{
+    ParsedPaste, PasteError, SUPPORTED_IMAGE_EXTENSIONS, has_supported_image_extension,
+    parse_image_file_paste, parse_smart_paste,
+};
 pub use pgn_store::{GameSummary, PgnStore};
 pub use preferences::{
     HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
@@ -130,4 +134,8 @@ pub use themes::{
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,
     Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_vision_model,
     resolve_board_theme, resolve_piece_set,
+};
+pub use vision_worker::{
+    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_recognition_summary,
+    format_vision_error,
 };

@@ -1,14 +1,19 @@
 //! Smart Paste auto-detection and parsing for clipboard text (`Ctrl+V`).
 //!
 //! Classifies clipboard text into a validated Lichess/Chess.com link ([`ChessLink`]),
-//! a Standard or Chess960 FEN position, or a single-/multi-game PGN, returning specific
-//! diagnostics (and suggesting PGN paste for unsupported URLs) when input cannot be imported.
+//! a Standard or Chess960 FEN position, a single-/multi-game PGN, or a local image
+//! file path / `file://` URI (PNG/JPEG/WebP), returning specific diagnostics (and
+//! suggesting PGN paste for unsupported URLs) when input cannot be imported.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use luft_core::{CastlingMode, GameTree, parse_pgn_games};
 
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+
+/// Supported raster image extensions for local file / `file://` Smart Paste and image import.
+pub const SUPPORTED_IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 /// Successful classification and parse result for clipboard text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +24,8 @@ pub enum ParsedPaste {
     Pgn(Vec<GameTree>),
     /// A validated Lichess or Chess.com link ready for background HTTP import.
     Link(ChessLink),
+    /// A local PNG/JPEG/WebP image file path (or decoded `file://` URI) for offline board vision.
+    ImageFile(PathBuf),
 }
 
 /// User-facing error when clipboard text cannot be imported by Smart Paste.
@@ -46,7 +53,7 @@ impl fmt::Display for PasteError {
             Self::Unrecognized(detail) => {
                 write!(
                     f,
-                    "Clipboard does not contain a valid FEN, PGN, or game URL ({detail})"
+                    "Clipboard does not contain a valid FEN, PGN, game URL, or image ({detail})"
                 )
             }
         }
@@ -55,7 +62,15 @@ impl fmt::Display for PasteError {
 
 impl std::error::Error for PasteError {}
 
-/// Auto-detect and parse clipboard `input` as a game URL, FEN, or single-/multi-game PGN.
+/// Auto-detect and parse clipboard `input` as a game URL, FEN, single-/multi-game PGN,
+/// or local image file path / `file://` URI.
+///
+/// Priority order:
+/// 1. Game URL (`http://`, `https://`, or Lichess/Chess.com links)
+/// 2. Local image file path or `file://` URI (checked before FEN so deep `/a/b/c/d/e/f.png` paths
+///    with 5+ slashes are never misclassified as malformed FENs)
+/// 3. Standard or Chess960 FEN
+/// 4. Single- or multi-game PGN
 pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
     let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
@@ -66,6 +81,10 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         return parse_chess_url(trimmed)
             .map(ParsedPaste::Link)
             .map_err(PasteError::InvalidLink);
+    }
+
+    if let Some(image_path) = parse_image_file_paste(trimmed) {
+        return Ok(ParsedPaste::ImageFile(image_path));
     }
 
     if looks_like_fen(trimmed) {
@@ -82,6 +101,177 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         Ok(games) => Ok(ParsedPaste::Pgn(games)),
         Err(err) => Err(PasteError::Unrecognized(err.to_string())),
     }
+}
+
+/// True if `path` ends with one of [`SUPPORTED_IMAGE_EXTENSIONS`] (case-insensitive).
+#[must_use]
+pub fn has_supported_image_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            SUPPORTED_IMAGE_EXTENSIONS
+                .iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        })
+}
+
+/// Parse a local image file path or `file://` URI (including single-entry `text/uri-list`
+/// payloads from desktop file managers) into a [`PathBuf`].
+#[must_use]
+pub fn parse_image_file_paste(input: &str) -> Option<PathBuf> {
+    let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Desktop file managers often place `text/uri-list` on the clipboard (optional `#` comment
+    // lines plus CRLF/LF line endings). Accept a single non-comment line.
+    let mut lines = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let line = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+
+    let unwrapped = unwrap_enclosing(line);
+    if unwrapped.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = strip_ascii_prefix_ignore_case(unwrapped, "file://") {
+        return parse_file_uri_image_path(rest);
+    }
+
+    // Never treat non-file URL schemes (e.g. `https://...`, `data:...`) as local paths.
+    if unwrapped.contains("://") {
+        return None;
+    }
+
+    let path = expand_home_prefix(unwrapped);
+    if !has_supported_image_extension(&path) {
+        return None;
+    }
+
+    if has_explicit_path_prefix(unwrapped)
+        || ((unwrapped.contains('/') || unwrapped.contains('\\'))
+            && !unwrapped.chars().any(char::is_whitespace))
+        || path.is_file()
+    {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn unwrap_enclosing(s: &str) -> &str {
+    let s = s.trim();
+    for (open, close) in [('"', '"'), ('\'', '\''), ('<', '>')] {
+        if let Some(inner) = s
+            .strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+        {
+            return inner.trim();
+        }
+    }
+    s
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
+}
+
+fn parse_file_uri_image_path(after_scheme: &str) -> Option<PathBuf> {
+    // Strip optional RFC 8089 query/fragment delimiters.
+    let without_frag = after_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+
+    // Accept `file:///path` (empty authority) or `file://localhost/path`.
+    let raw_path = if without_frag.starts_with('/') {
+        without_frag
+    } else {
+        let rest = strip_ascii_prefix_ignore_case(without_frag, "localhost/")?;
+        // Keep the leading `/` before the path.
+        without_frag["localhost".len()..]
+            .get(..1 + rest.len())
+            .unwrap_or("")
+    };
+
+    let decoded = percent_decode_utf8(raw_path)?;
+    // Normalize Windows drive URI form `/C:/Users/...` -> `C:/Users/...`.
+    let normalized = strip_windows_uri_leading_slash(&decoded);
+    let path = PathBuf::from(normalized);
+    has_supported_image_extension(&path).then_some(path)
+}
+
+fn strip_windows_uri_leading_slash(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hi = hex_nibble(*bytes.get(idx + 1)?)?;
+            let lo = hex_nibble(*bytes.get(idx + 2)?)?;
+            out.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn expand_home_prefix(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        && let Some(base_dirs) = directories::BaseDirs::new()
+    {
+        return base_dirs.home_dir().join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn has_explicit_path_prefix(raw: &str) -> bool {
+    if raw.starts_with('/')
+        || raw.starts_with("~/")
+        || raw.starts_with("~\\")
+        || raw.starts_with("./")
+        || raw.starts_with("../")
+        || raw.starts_with(".\\")
+        || raw.starts_with("..\\")
+        || raw.starts_with("\\\\")
+    {
+        return true;
+    }
+
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 fn looks_like_url(trimmed: &str) -> bool {
@@ -295,12 +485,69 @@ mod tests {
     }
 
     #[test]
+    fn parses_local_image_paths_and_file_uris_without_confusing_with_fen_or_http_urls() {
+        // Deep Unix path with >= 5 slashes must be classified as ImageFile, never malformed FEN.
+        let deep_unix = "/home/patrick/Pictures/Screenshots/2026/chess/diagram.png";
+        assert_eq!(
+            parse_smart_paste(deep_unix),
+            Ok(ParsedPaste::ImageFile(PathBuf::from(deep_unix)))
+        );
+
+        // Quoted path with spaces and uppercase JPEG extension.
+        assert_eq!(
+            parse_smart_paste("  \"/Users/alice/Desktop/Screen Shot 1.JPEG\" \n"),
+            Ok(ParsedPaste::ImageFile(PathBuf::from(
+                "/Users/alice/Desktop/Screen Shot 1.JPEG"
+            )))
+        );
+
+        // Windows drive path (WebP).
+        assert_eq!(
+            parse_smart_paste(r"C:\Users\alice\Pictures\board 2.webp"),
+            Ok(ParsedPaste::ImageFile(PathBuf::from(
+                r"C:\Users\alice\Pictures\board 2.webp"
+            )))
+        );
+
+        // `file://` URI with percent-encoded spaces and desktop `text/uri-list` comment.
+        let uri_list =
+            "# copied by file manager\r\nfile:///home/user/My%20Boards/endgame%231.png\r\n";
+        assert_eq!(
+            parse_smart_paste(uri_list),
+            Ok(ParsedPaste::ImageFile(PathBuf::from(
+                "/home/user/My Boards/endgame#1.png"
+            )))
+        );
+
+        // `file://localhost/...` and Windows `file:///C:/...` forms.
+        assert_eq!(
+            parse_smart_paste("file://localhost/tmp/puzzle.jpg"),
+            Ok(ParsedPaste::ImageFile(PathBuf::from("/tmp/puzzle.jpg")))
+        );
+        assert_eq!(
+            parse_smart_paste("file:///C:/Temp/My%20Board.PNG"),
+            Ok(ParsedPaste::ImageFile(PathBuf::from(
+                "C:/Temp/My Board.PNG"
+            )))
+        );
+
+        // Remote HTTP/HTTPS image URLs must stay in URL handling (never downloaded offline).
+        let remote_img = parse_smart_paste("https://example.org/diagrams/board.png")
+            .expect_err("remote image URL must not be treated as a local file");
+        assert!(matches!(remote_img, PasteError::InvalidLink(_)));
+
+        // Non-image file URI or prose mentioning a `.png` file must not match ImageFile.
+        assert!(parse_image_file_paste("file:///home/user/game.pgn").is_none());
+        assert!(parse_image_file_paste("check out diagrams/board.png please").is_none());
+    }
+
+    #[test]
     fn rejects_empty_and_unrecognized_clipboard_text_clearly() {
         assert_eq!(parse_smart_paste("   \n\t "), Err(PasteError::Empty));
         assert_eq!(parse_smart_paste("\u{feff}  "), Err(PasteError::Empty));
 
         let err = parse_smart_paste("just some random notes").expect_err("garbage must fail");
         assert!(matches!(err, PasteError::Unrecognized(_)));
-        assert!(err.to_string().contains("FEN, PGN, or game URL"));
+        assert!(err.to_string().contains("FEN, PGN, game URL, or image"));
     }
 }

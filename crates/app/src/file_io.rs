@@ -30,6 +30,8 @@ pub enum PathPickTarget {
 pub enum FileIoRequest {
     /// Open an OS file chooser dialog, read the chosen PGN file, and parse all games.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
+    /// Open an OS file chooser dialog to pick a PNG/JPEG/WebP image for board recognition.
+    OpenImageDialog { initial_dir: Option<PathBuf> },
     /// Open an OS Save As dialog and write serialized PGN `contents` to the chosen path.
     SavePgnDialog {
         initial_dir: Option<PathBuf>,
@@ -56,7 +58,10 @@ impl FileIoRequest {
     const fn is_dialog(&self) -> bool {
         matches!(
             self,
-            Self::OpenPgnDialog { .. } | Self::SavePgnDialog { .. } | Self::PickPath { .. }
+            Self::OpenPgnDialog { .. }
+                | Self::OpenImageDialog { .. }
+                | Self::SavePgnDialog { .. }
+                | Self::PickPath { .. }
         )
     }
 }
@@ -66,6 +71,8 @@ impl FileIoRequest {
 pub enum FileIoEvent {
     /// A single- or multi-game PGN file was read and parsed successfully.
     Opened { path: PathBuf, games: Vec<GameTree> },
+    /// An image file (PNG/JPEG/WebP) was selected for offline board recognition.
+    ImagePathPicked { path: PathBuf },
     /// The PGN store was written to `path` for `revision`.
     Saved { path: PathBuf, revision: u64 },
     /// A file or folder path was chosen for an engine profile field.
@@ -222,6 +229,22 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
             match read_and_parse_pgn_file(&path) {
                 Ok(games) => FileIoEvent::Opened { path, games },
                 Err(err) => FileIoEvent::Failed(format!("{err:#}")),
+            }
+        }
+        FileIoRequest::OpenImageDialog { initial_dir } => {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Import Position from Image")
+                .add_filter(
+                    "Images (PNG, JPEG, WebP)",
+                    &["png", "PNG", "jpg", "JPG", "jpeg", "JPEG", "webp", "WEBP"],
+                )
+                .add_filter("All Files", &["*"]);
+            if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            match dialog.pick_file() {
+                Some(path) => FileIoEvent::ImagePathPicked { path },
+                None => FileIoEvent::Cancelled,
             }
         }
         FileIoRequest::SavePgnDialog {

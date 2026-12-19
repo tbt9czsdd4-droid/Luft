@@ -540,7 +540,12 @@ impl LvisModel {
         let lut1 = &self.norm_lut[1];
         let lut2 = &self.norm_lut[2];
         let dst = &mut scratch.buf_a[..expected_rgb];
-        for (src_px, dst_px) in rgb.chunks_exact(3).zip(dst.chunks_exact_mut(3)) {
+        for (src_px, dst_px) in rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<3>().0.iter_mut())
+        {
             dst_px[0] = lut0[usize::from(src_px[0])];
             dst_px[1] = lut1[usize::from(src_px[1])];
             dst_px[2] = lut2[usize::from(src_px[2])];
@@ -1028,8 +1033,8 @@ impl<'a> ByteCursor<'a> {
             .ok_or_else(|| VisionError::InvalidModel("float array length overflow".to_owned()))?;
         let bytes = self.read_bytes(byte_len)?;
         let mut out = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(4) {
-            let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for chunk in bytes.as_chunks::<4>().0 {
+            let val = f32::from_le_bytes(*chunk);
             if !val.is_finite() {
                 return Err(VisionError::InvalidModel(
                     "non-finite weight or bias encountered".to_owned(),

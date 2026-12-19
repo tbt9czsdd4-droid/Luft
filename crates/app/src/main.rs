@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -24,20 +25,21 @@ use luft::{
     MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
     NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
-    ScorePov, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, WindowConfig,
-    arrow_layer_styled, direction_from_index, direction_to_index, effective_identity_for_profile,
-    eval_bar_view, find_board_themes, find_piece_sets, format_batch_outcome_message,
-    format_cli_args, format_engine_node_limit, format_error_tally, format_loss,
-    format_node_limit_input, format_progress, format_visit_share_percent, hover_is_valid,
+    ScorePov, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, VisionEvent,
+    VisionImageSource, VisionRequest, VisionWorker, WindowConfig, arrow_layer_styled,
+    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
+    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
+    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
+    format_progress, format_recognition_summary, format_visit_share_percent, hover_is_valid,
     hovered_preview, infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
     parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
-    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
-    piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
-    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
-    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
-    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
+    parse_smart_paste, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
+    piece_from_asset_code, piece_set_display_name, preview_arrow_layer, project_analysis_rows,
+    project_eval_graph, project_menu_state, project_move_context_menu, project_move_list,
+    project_promotion_choices, project_shortcut_cheat_sheet, project_shortcuts_overview,
+    project_squares, project_uci_option_rows, project_user_drawings, promotion_role_from_index,
+    resolve_board_theme, resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId, Square,
@@ -46,6 +48,7 @@ use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
     EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
 };
+use luft_vision::{BoardOrientation, RecognitionResult, RgbaImage};
 use slint::platform::Key as SlintKey;
 use slint::{
     ComponentHandle, Image, Keys, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
@@ -500,6 +503,7 @@ fn build_move_list_row(row: &luft::MoveListRowView, zebra: bool) -> MoveListRow 
 trait ClipboardSink {
     fn set_text(&mut self, text: &str) -> Result<()>;
     fn get_text(&mut self) -> Result<Option<String>>;
+    fn get_image(&mut self) -> Result<Option<RgbaImage>>;
 }
 
 /// Lazily initialized system clipboard kept alive for the window lifetime so Linux X11/Wayland
@@ -542,6 +546,22 @@ impl ClipboardSink for SystemClipboard {
             Err(err) => Err(err).context("failed to read text from system clipboard"),
         }
     }
+
+    fn get_image(&mut self) -> Result<Option<RgbaImage>> {
+        match self.ensure_initialized()?.get_image() {
+            Ok(img) => {
+                let width = u32::try_from(img.width)
+                    .context("clipboard image width exceeds supported range")?;
+                let height = u32::try_from(img.height)
+                    .context("clipboard image height exceeds supported range")?;
+                let rgba = RgbaImage::from_rgba(width, height, img.bytes.into_owned())
+                    .context("clipboard returned invalid RGBA image data")?;
+                Ok(Some(rgba))
+            }
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(err).context("failed to read image from system clipboard"),
+        }
+    }
 }
 
 /// Non-blocking file I/O driver abstracted for deterministic headless testing.
@@ -580,6 +600,32 @@ impl LinkImportSink for LinkImportWorker {
 struct ActiveLinkImport {
     request_id: u64,
     status: String,
+}
+
+/// Non-blocking offline board-vision driver abstracted for deterministic headless testing.
+trait VisionSink {
+    fn submit(&mut self, request: VisionRequest) -> u64;
+    fn cancel(&mut self);
+    fn drain_events(&mut self) -> Vec<VisionEvent>;
+}
+
+impl VisionSink for VisionWorker {
+    fn submit(&mut self, request: VisionRequest) -> u64 {
+        VisionWorker::submit(self, request)
+    }
+
+    fn cancel(&mut self) {
+        VisionWorker::cancel(self);
+    }
+
+    fn drain_events(&mut self) -> Vec<VisionEvent> {
+        VisionWorker::drain_events(self)
+    }
+}
+
+/// Live UI state for an in-flight background board recognition job.
+struct ActiveVision {
+    request_id: u64,
 }
 
 /// Non-blocking UCI option probe driver abstracted for deterministic headless testing.
@@ -645,6 +691,7 @@ fn shutdown_batch_runner_in_background(runner: BatchRunner) {
 enum BannerAction {
     OpenEnginesPreferences,
     OpenEngineIoLog,
+    CancelImageRecognition,
 }
 
 impl BannerAction {
@@ -652,6 +699,7 @@ impl BannerAction {
         match self {
             Self::OpenEnginesPreferences => "Open Engines",
             Self::OpenEngineIoLog => "Engine Log",
+            Self::CancelImageRecognition => "Cancel",
         }
     }
 }
@@ -690,6 +738,8 @@ struct UiController {
     file_io: Box<dyn FileIoSink>,
     link_import: Box<dyn LinkImportSink>,
     active_link_import: Option<ActiveLinkImport>,
+    vision: Box<dyn VisionSink>,
+    active_vision: Option<ActiveVision>,
     link_import_url_text: String,
     link_import_error: String,
     engine_factory: Option<EngineFactory>,
@@ -833,6 +883,7 @@ impl UiController {
                 (Some(w), Some(h)) => Some((w, h)),
                 _ => None,
             };
+        let vision = Box::new(VisionWorker::new(asset_roots.clone()));
         Self {
             state,
             config,
@@ -853,6 +904,8 @@ impl UiController {
             file_io,
             link_import: Box::new(LinkImportWorker::new()),
             active_link_import: None,
+            vision,
+            active_vision: None,
             link_import_url_text: String::new(),
             link_import_error: String::new(),
             engine_factory: None,
@@ -1147,6 +1200,12 @@ impl UiController {
         self
     }
 
+    #[cfg(test)]
+    fn with_vision(mut self, vision: Box<dyn VisionSink>) -> Self {
+        self.vision = vision;
+        self
+    }
+
     fn bind_persistent_models(&self, window: &MainWindow) {
         window.set_squares(ModelRc::from(Rc::clone(&self.squares_model)));
         window.set_move_rows(ModelRc::from(Rc::clone(&self.move_rows_model)));
@@ -1189,6 +1248,7 @@ impl UiController {
             setup_position: bind(Action::OpenBoardEditor),
             open_pgn: bind(Action::OpenPgn),
             import_link: bind(Action::OpenLinkImport),
+            import_image: bind(Action::ImportImage),
             save_pgn: bind(Action::SavePgn),
             save_pgn_as: bind(Action::SavePgnAs),
             copy_fen: bind(Action::CopyFen),
@@ -3669,6 +3729,9 @@ impl UiController {
             BannerAction::OpenEngineIoLog => {
                 self.dispatch(window, Action::OpenEngineIoLog);
             }
+            BannerAction::CancelImageRecognition => {
+                self.dispatch(window, Action::CancelImageRecognition);
+            }
         }
     }
 
@@ -3730,6 +3793,26 @@ impl UiController {
                 self.state.board_flipped(),
             );
         }
+        self.board_editor_visible = true;
+        if let Some(editor_win) = self
+            .board_editor_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            self.sync_board_editor(&editor_win);
+            if let Err(err) = editor_win.show() {
+                eprintln!("luft: failed to open Board Editor window: {err}");
+            } else {
+                editor_win.invoke_focus_window();
+            }
+        }
+    }
+
+    fn open_recognized_position(&mut self, source: &VisionImageSource, result: &RecognitionResult) {
+        let flipped = result.orientation.orientation == BoardOrientation::BlackBottom;
+        let mut editor_state = BoardEditorState::from_draft(result.draft.clone(), flipped);
+        editor_state.set_notice(format_recognition_summary(source, result), false);
+        self.board_editor_state = editor_state;
         self.board_editor_visible = true;
         if let Some(editor_win) = self
             .board_editor_window
@@ -4246,12 +4329,151 @@ impl UiController {
         }
     }
 
+    fn start_vision_recognition(&mut self, request: VisionRequest, window: &MainWindow) {
+        let initial_status = request.initial_status();
+        let request_id = self.vision.submit(request);
+        self.active_vision = Some(ActiveVision { request_id });
+        self.set_banner_with_action(
+            window,
+            &initial_status,
+            false,
+            BannerAction::CancelImageRecognition,
+        );
+    }
+
+    fn cancel_vision_recognition(&mut self, window: &MainWindow) {
+        if self.active_vision.take().is_some() {
+            self.vision.cancel();
+            self.set_banner(window, "Image recognition cancelled", false);
+        }
+    }
+
+    fn poll_vision(&mut self, window: &MainWindow) {
+        let events = self.vision.drain_events();
+        for event in events {
+            match event {
+                VisionEvent::Progress {
+                    request_id,
+                    message,
+                } => {
+                    if self
+                        .active_vision
+                        .as_ref()
+                        .is_some_and(|active| active.request_id == request_id)
+                    {
+                        self.set_banner_with_action(
+                            window,
+                            &message,
+                            false,
+                            BannerAction::CancelImageRecognition,
+                        );
+                    }
+                }
+                VisionEvent::Recognized {
+                    request_id,
+                    source,
+                    image,
+                    result,
+                } => {
+                    if self
+                        .active_vision
+                        .as_ref()
+                        .is_some_and(|active| active.request_id == request_id)
+                    {
+                        self.active_vision = None;
+                        self.dispatch(
+                            window,
+                            Action::ImageRecognitionCompleted {
+                                source,
+                                image,
+                                result,
+                            },
+                        );
+                    }
+                }
+                VisionEvent::Failed {
+                    request_id, error, ..
+                } => {
+                    if self
+                        .active_vision
+                        .as_ref()
+                        .is_some_and(|active| active.request_id == request_id)
+                    {
+                        self.active_vision = None;
+                        self.dispatch(window, Action::ImageRecognitionFailed(error));
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_smart_paste_from_clipboard(&mut self, window: &MainWindow) {
+        match self.clipboard.get_text() {
+            Ok(Some(text)) => {
+                // Priority 1: text FEN / PGN / game URL / local image path or `file://` URI.
+                if parse_smart_paste(&text).is_ok() {
+                    let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
+                    self.apply_effects(&paste_effects, window);
+                    return;
+                }
+                // Priority 2: if text was empty/unrecognized/non-chess URL (e.g. browser
+                // "Copy Image" placing alt-text or image URL alongside an RGBA bitmap),
+                // prefer the clipboard bitmap when present.
+                if let Ok(Some(image)) = self.clipboard.get_image() {
+                    let paste_effects = self
+                        .state
+                        .apply(Action::RecognizeClipboardImage(Arc::new(image)));
+                    self.apply_effects(&paste_effects, window);
+                    return;
+                }
+                // Otherwise surface the specific text Smart Paste diagnostic.
+                let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
+                self.apply_effects(&paste_effects, window);
+            }
+            Ok(None) => match self.clipboard.get_image() {
+                Ok(Some(image)) => {
+                    let paste_effects = self
+                        .state
+                        .apply(Action::RecognizeClipboardImage(Arc::new(image)));
+                    self.apply_effects(&paste_effects, window);
+                }
+                Ok(None) => {
+                    self.set_banner(
+                        window,
+                        "Clipboard is empty or does not contain text or an image",
+                        true,
+                    );
+                }
+                Err(err) => {
+                    eprintln!("luft: {err:#}");
+                    self.set_banner(window, "Failed to read image from system clipboard", true);
+                }
+            },
+            Err(text_err) => {
+                // Some X11/Wayland clipboards return an error for text when only image MIME
+                // types are offered; try reading an RGBA bitmap before failing.
+                if let Ok(Some(image)) = self.clipboard.get_image() {
+                    let paste_effects = self
+                        .state
+                        .apply(Action::RecognizeClipboardImage(Arc::new(image)));
+                    self.apply_effects(&paste_effects, window);
+                } else {
+                    eprintln!("luft: {text_err:#}");
+                    self.set_banner(window, "Failed to read system clipboard", true);
+                }
+            }
+        }
+    }
+
     fn poll_file_io(&mut self, window: &MainWindow) {
         let events = self.file_io.drain_events();
         for event in events {
             match event {
                 FileIoEvent::Opened { path, games } => {
                     self.dispatch(window, Action::PgnFileLoaded { path, games });
+                }
+                FileIoEvent::ImagePathPicked { path } => {
+                    self.dispatch(window, Action::RecognizeImageFile(path));
                 }
                 FileIoEvent::Saved { path, revision } => {
                     self.dispatch(window, Action::PgnFileSaved { path, revision });
@@ -4646,23 +4868,39 @@ impl UiController {
                         status_update = Some(("Failed to copy to clipboard", true));
                     }
                 }
-                Effect::ReadClipboardForSmartPaste => match self.clipboard.get_text() {
-                    Ok(Some(text)) => {
-                        let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
-                        self.apply_effects(&paste_effects, window);
-                    }
-                    Ok(None) => {
-                        status_update = Some(("Clipboard is empty or does not contain text", true));
-                    }
-                    Err(err) => {
-                        eprintln!("luft: {err:#}");
-                        status_update = Some(("Failed to read system clipboard", true));
-                    }
-                },
+                Effect::ReadClipboardForSmartPaste => {
+                    self.handle_smart_paste_from_clipboard(window);
+                }
                 Effect::OpenPgnDialog { initial_dir } => {
                     self.file_io.submit(FileIoRequest::OpenPgnDialog {
                         initial_dir: initial_dir.clone(),
                     });
+                }
+                Effect::OpenImageDialog { initial_dir } => {
+                    self.file_io.submit(FileIoRequest::OpenImageDialog {
+                        initial_dir: initial_dir.clone(),
+                    });
+                }
+                Effect::RecognizeImageFile(path) => {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeFile { path: path.clone() },
+                        window,
+                    );
+                }
+                Effect::RecognizeClipboardImage(image) => {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeImage {
+                            source: VisionImageSource::Clipboard,
+                            image: Arc::clone(image),
+                        },
+                        window,
+                    );
+                }
+                Effect::CancelImageRecognition => {
+                    self.cancel_vision_recognition(window);
+                }
+                Effect::OpenRecognizedPosition { source, result, .. } => {
+                    self.open_recognized_position(source, result);
                 }
                 Effect::SavePgnDialog {
                     initial_dir,
@@ -8150,6 +8388,7 @@ fn main() -> Result<()> {
                 let mut ctrl = controller.borrow_mut();
                 ctrl.poll_file_io(&win);
                 ctrl.poll_link_import(&win);
+                ctrl.poll_vision(&win);
                 ctrl.poll_engine_probes(&win);
                 ctrl.poll_asset_catalog();
                 ctrl.poll_window_geometry(&win);
@@ -8326,22 +8565,70 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct RecordingClipboard {
         writes: Rc<RefCell<Vec<String>>>,
         next_read: Rc<RefCell<Option<String>>>,
         read_count: Rc<RefCell<usize>>,
+        next_image: Rc<RefCell<Option<RgbaImage>>>,
+        image_read_count: Rc<RefCell<usize>>,
     }
 
     impl ClipboardSink for RecordingClipboard {
         fn set_text(&mut self, text: &str) -> Result<()> {
             self.writes.borrow_mut().push(text.to_string());
             *self.next_read.borrow_mut() = Some(text.to_string());
+            *self.next_image.borrow_mut() = None;
             Ok(())
         }
 
         fn get_text(&mut self) -> Result<Option<String>> {
             *self.read_count.borrow_mut() += 1;
             Ok(self.next_read.borrow().clone())
+        }
+
+        fn get_image(&mut self) -> Result<Option<RgbaImage>> {
+            *self.image_read_count.borrow_mut() += 1;
+            Ok(self.next_image.borrow().clone())
+        }
+    }
+
+    struct RecordingVision {
+        next_id: u64,
+        requests: Rc<RefCell<Vec<(u64, VisionRequest)>>>,
+        events: Rc<RefCell<Vec<VisionEvent>>>,
+        cancel_count: Rc<RefCell<usize>>,
+    }
+
+    impl RecordingVision {
+        fn new(
+            requests: Rc<RefCell<Vec<(u64, VisionRequest)>>>,
+            events: Rc<RefCell<Vec<VisionEvent>>>,
+            cancel_count: Rc<RefCell<usize>>,
+        ) -> Self {
+            Self {
+                next_id: 1,
+                requests,
+                events,
+                cancel_count,
+            }
+        }
+    }
+
+    impl VisionSink for RecordingVision {
+        fn submit(&mut self, request: VisionRequest) -> u64 {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.requests.borrow_mut().push((id, request));
+            id
+        }
+
+        fn cancel(&mut self) {
+            *self.cancel_count.borrow_mut() += 1;
+        }
+
+        fn drain_events(&mut self) -> Vec<VisionEvent> {
+            std::mem::take(&mut *self.events.borrow_mut())
         }
     }
 
@@ -8465,6 +8752,7 @@ mod tests {
                     writes: Rc::default(),
                     next_read: Rc::default(),
                     read_count: Rc::default(),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::default(),
@@ -8943,6 +9231,7 @@ mod tests {
                     writes: Rc::clone(&copied),
                     next_read: Rc::clone(&clipboard_content),
                     read_count: Rc::clone(&clipboard_reads),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::clone(&file_requests),
@@ -9380,6 +9669,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -9453,6 +9743,7 @@ mod tests {
                     writes: Rc::default(),
                     next_read: Rc::default(),
                     read_count: Rc::default(),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::default(),
@@ -9635,6 +9926,7 @@ mod tests {
                 writes: Rc::default(),
                 next_read: Rc::default(),
                 read_count: Rc::default(),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::default(),
@@ -9806,6 +10098,7 @@ mod tests {
                     writes: Rc::default(),
                     next_read: Rc::default(),
                     read_count: Rc::default(),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::clone(&file_requests),
@@ -10084,6 +10377,7 @@ mod tests {
                     writes: Rc::default(),
                     next_read: Rc::default(),
                     read_count: Rc::default(),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::default(),
@@ -10290,6 +10584,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -10425,6 +10720,7 @@ mod tests {
                 writes: Rc::clone(&clipboard_writes),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -10820,6 +11116,7 @@ mod tests {
                     writes: Rc::new(RefCell::new(Vec::new())),
                     next_read: Rc::new(RefCell::new(None)),
                     read_count: Rc::new(RefCell::new(0)),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::new(RefCell::new(Vec::new())),
@@ -11084,6 +11381,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -11239,6 +11537,7 @@ mod tests {
                     writes: Rc::new(RefCell::new(Vec::new())),
                     next_read: Rc::clone(&clipboard_content),
                     read_count: Rc::new(RefCell::new(0)),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::new(RefCell::new(Vec::new())),
@@ -11523,6 +11822,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -11739,6 +12039,7 @@ mod tests {
             writes: Rc::clone(&clip_writes),
             next_read: Rc::new(RefCell::new(None)),
             read_count: Rc::new(RefCell::new(0)),
+            ..RecordingClipboard::default()
         };
         let file_io = RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),
@@ -11970,6 +12271,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -12204,6 +12506,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -12652,6 +12955,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -12873,6 +13177,7 @@ mod tests {
                     writes: Rc::new(RefCell::new(Vec::new())),
                     next_read: Rc::new(RefCell::new(None)),
                     read_count: Rc::new(RefCell::new(0)),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::new(RefCell::new(Vec::new())),
@@ -12980,6 +13285,7 @@ mod tests {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::new(RefCell::new(None)),
                 read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::new(RefCell::new(Vec::new())),
@@ -13105,6 +13411,7 @@ mod tests {
                     writes: Rc::new(RefCell::new(Vec::new())),
                     next_read: Rc::new(RefCell::new(None)),
                     read_count: Rc::new(RefCell::new(0)),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::new(RefCell::new(Vec::new())),
@@ -13391,6 +13698,7 @@ mod tests {
                     writes: Rc::clone(&clip_writes),
                     next_read: Rc::clone(&clip_read),
                     read_count: Rc::new(RefCell::new(0)),
+                    ..RecordingClipboard::default()
                 }),
                 Box::new(RecordingFileIo {
                     requests: Rc::new(RefCell::new(Vec::new())),
@@ -13575,6 +13883,276 @@ mod tests {
         assert!(
             sent.iter().any(|line| line.starts_with("go ")),
             "expected engine go command after Load & Analyze, got: {sent:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
+        use luft_vision::{
+            OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct VisionM125Platform;
+        impl slint::platform::Platform for VisionM125Platform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(VisionM125Platform));
+
+        let dir = std::env::temp_dir().join(format!(
+            "luft_m125_vision_paste_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp config dir");
+        let cfg = ConfigStore::load_from_path(dir.join("config.toml"));
+        let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+
+        let clip_text = Rc::new(RefCell::new(None::<String>));
+        let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+        let clip_image_reads = Rc::new(RefCell::new(0usize));
+        let file_requests = Rc::new(RefCell::new(Vec::<FileIoRequest>::new()));
+        let file_events = Rc::new(RefCell::new(Vec::<FileIoEvent>::new()));
+        let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+        let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+        let vision_cancels = Rc::new(RefCell::new(0usize));
+
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                load_piece_images(&pieces_dir).expect("load pieces"),
+                cfg,
+                Box::new(RecordingClipboard {
+                    writes: Rc::default(),
+                    next_read: Rc::clone(&clip_text),
+                    read_count: Rc::default(),
+                    next_image: Rc::clone(&clip_image),
+                    image_read_count: Rc::clone(&clip_image_reads),
+                }),
+                Box::new(RecordingFileIo {
+                    requests: Rc::clone(&file_requests),
+                    events: Rc::clone(&file_events),
+                }),
+            )
+            .with_vision(Box::new(RecordingVision::new(
+                Rc::clone(&vision_requests),
+                Rc::clone(&vision_events),
+                Rc::clone(&vision_cancels),
+            ))),
+        ));
+
+        let window = MainWindow::new().expect("MainWindow must instantiate");
+        let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+        controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let sample_bitmap =
+            RgbaImage::from_rgba(4, 4, vec![180u8; 4 * 4 * 4]).expect("valid 4x4 RGBA bitmap");
+
+        // 1. Priority: valid FEN text beats a simultaneously present clipboard RGBA bitmap.
+        let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+        *clip_text.borrow_mut() = Some(fen.to_owned());
+        *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
+        assert!(vision_requests.borrow().is_empty());
+        assert_eq!(*clip_image_reads.borrow(), 0);
+
+        // 2. Priority: local image `file://` URI beats a simultaneously present clipboard bitmap.
+        *clip_text.borrow_mut() = Some("file:///tmp/my%20board.png\r\n".to_owned());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(vision_requests.borrow().len(), 1);
+        assert_eq!(
+            vision_requests.borrow()[0],
+            (
+                1,
+                VisionRequest::RecognizeFile {
+                    path: PathBuf::from("/tmp/my board.png")
+                }
+            )
+        );
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("my board.png")
+        );
+        assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+        assert!(!window.get_status_banner_is_error());
+
+        // 3. Clicking Cancel cancels request 1 and ignores any late event for request 1.
+        window.invoke_status_banner_action_clicked();
+        assert_eq!(*vision_cancels.borrow(), 1);
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Image recognition cancelled"
+        );
+        assert_eq!(window.get_status_banner_action_label().as_str(), "");
+        vision_events.borrow_mut().push(VisionEvent::Failed {
+            request_id: 1,
+            source: VisionImageSource::File(PathBuf::from("/tmp/my board.png")),
+            image: None,
+            board_not_found: false,
+            error: "stale failure must be ignored".to_owned(),
+        });
+        controller.borrow_mut().poll_vision(&window);
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Image recognition cancelled"
+        );
+
+        // 4. Clipboard with only an RGBA bitmap submits `RecognizeImage` from Clipboard.
+        *clip_text.borrow_mut() = None;
+        *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(vision_requests.borrow().len(), 2);
+        assert_eq!(
+            vision_requests.borrow()[1],
+            (
+                2,
+                VisionRequest::RecognizeImage {
+                    source: VisionImageSource::Clipboard,
+                    image: Arc::new(sample_bitmap.clone()),
+                }
+            )
+        );
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("clipboard image")
+        );
+
+        // Progress event updates status banner while preserving the Cancel action.
+        vision_events.borrow_mut().push(VisionEvent::Progress {
+            request_id: 2,
+            message: "Loading board-vision model...".to_owned(),
+        });
+        controller.borrow_mut().poll_vision(&window);
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Loading board-vision model..."
+        );
+        assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+
+        // Recognition completion opens Board Editor with the recognized draft & orientation
+        // without replacing the main window's current game.
+        let recognized_fen = "4k3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
+        let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+            .expect("valid recognized draft");
+        let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+            let sq = Square::ALL[i];
+            let class = PieceClass::from_piece(draft.piece_at(sq));
+            SquareRecognition {
+                square: sq,
+                raw_class: class,
+                raw_confidence: 0.99,
+                final_class: class,
+                confidence: 0.99,
+                margin: 0.98,
+                repaired: false,
+                repair_reason: None,
+                low_confidence: false,
+            }
+        }));
+        let result = RecognitionResult {
+            draft,
+            orientation: OrientationEstimate {
+                orientation: BoardOrientation::BlackBottom,
+                white_bottom_score: 0.1,
+                black_bottom_score: 8.5,
+                confidence: 0.99,
+                ambiguous: false,
+            },
+            side_to_move: SideToMoveInference::DefaultWhite,
+            squares,
+            overall_confidence: 0.99,
+            localization: None,
+            board_rect: None,
+        };
+        vision_events.borrow_mut().push(VisionEvent::Recognized {
+            request_id: 2,
+            source: VisionImageSource::Clipboard,
+            image: Arc::new(sample_bitmap.clone()),
+            result: Box::new(result),
+        });
+        controller.borrow_mut().poll_vision(&window);
+        assert!(controller.borrow().board_editor_visible);
+        assert!(controller.borrow().board_editor_state.flipped());
+        assert_eq!(editor_win.get_fen_text().as_str(), recognized_fen);
+        assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Recognized position from clipboard image")
+        );
+        assert_eq!(window.get_status_banner_action_label().as_str(), "");
+
+        // 5. Browser-style "Copy Image" (non-chess URL text + RGBA bitmap) falls back to bitmap.
+        *clip_text.borrow_mut() = Some("https://cdn.example.com/diagrams/puzzle.png".to_owned());
+        *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert_eq!(vision_requests.borrow().len(), 3);
+        assert!(matches!(
+            vision_requests.borrow()[2],
+            (
+                3,
+                VisionRequest::RecognizeImage {
+                    source: VisionImageSource::Clipboard,
+                    ..
+                }
+            )
+        ));
+
+        // 6. `File -> Import Position from Image...` opens image picker, feeds chosen file into
+        //    `VisionWorker`, and surfaces worker failure in the error banner.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ImportImage.as_id()));
+        assert_eq!(
+            file_requests.borrow().last(),
+            Some(&FileIoRequest::OpenImageDialog { initial_dir: None })
+        );
+        let chosen = PathBuf::from("/tmp/scanned_book.webp");
+        file_events.borrow_mut().push(FileIoEvent::ImagePathPicked {
+            path: chosen.clone(),
+        });
+        controller.borrow_mut().poll_file_io(&window);
+        assert_eq!(vision_requests.borrow().len(), 4);
+        assert_eq!(
+            vision_requests.borrow()[3],
+            (
+                4,
+                VisionRequest::RecognizeFile {
+                    path: chosen.clone()
+                }
+            )
+        );
+        vision_events.borrow_mut().push(VisionEvent::Failed {
+            request_id: 4,
+            source: VisionImageSource::File(chosen),
+            image: None,
+            board_not_found: true,
+            error: "No chessboard detected in scanned_book.webp".to_owned(),
+        });
+        controller.borrow_mut().poll_vision(&window);
+        assert!(window.get_status_banner_is_error());
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("No chessboard detected")
         );
 
         let _ = std::fs::remove_dir_all(dir);

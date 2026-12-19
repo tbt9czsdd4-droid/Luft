@@ -652,6 +652,14 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "import_image",
+            category: FileAndEdit,
+            label: "Import position from image",
+            action: ImportImage,
+            default_chord: None,
+            editable: true,
+        },
+        ShortcutSpec {
             id: "save_pgn",
             category: FileAndEdit,
             label: "Save PGN",
@@ -686,7 +694,7 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
         ShortcutSpec {
             id: "smart_paste",
             category: FileAndEdit,
-            label: "Smart paste (FEN / PGN / URL)",
+            label: "Smart paste (FEN / PGN / URL / image)",
             action: SmartPaste,
             default_chord: Some(KeyChord::primary(Key::char('v'))),
             editable: true,

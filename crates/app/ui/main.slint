@@ -173,6 +173,7 @@ export struct MenuShortcuts {
     setup-position: MenuShortcut,
     open-pgn: MenuShortcut,
     import-link: MenuShortcut,
+    import-image: MenuShortcut,
     save-pgn: MenuShortcut,
     save-pgn-as: MenuShortcut,
     copy-fen: MenuShortcut,
@@ -762,6 +763,16 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("import-link");
+                }
+            }
+
+            MenuItem {
+                title: "Import Position from Image...";
+                enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.import-image.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.import-image.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("import-image");
                 }
             }
 
