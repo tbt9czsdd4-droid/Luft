@@ -108,6 +108,9 @@ rm -rf "$APP_ASSETS_DIR"
 mkdir -p "$APP_ASSETS_DIR"
 cp -R "$ASSETS_SRC/pieces" "$APP_ASSETS_DIR/pieces"
 cp -R "$ASSETS_SRC/boards" "$APP_ASSETS_DIR/boards"
+if [[ -d "$ASSETS_SRC/models" ]]; then
+    cp -R "$ASSETS_SRC/models" "$APP_ASSETS_DIR/models"
+fi
 cp -R "$ASSETS_SRC/licenses" "$APP_ASSETS_DIR/licenses"
 
 mkdir -p "$DESKTOP_DIR"

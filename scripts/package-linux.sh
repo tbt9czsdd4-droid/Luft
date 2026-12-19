@@ -57,6 +57,7 @@ fi
 
 cp -R "$ROOT_DIR/assets/pieces" "$STAGE_DIR/assets/pieces"
 cp -R "$ROOT_DIR/assets/boards" "$STAGE_DIR/assets/boards"
+cp -R "$ROOT_DIR/assets/models" "$STAGE_DIR/assets/models"
 cp -R "$ROOT_DIR/assets/licenses" "$STAGE_DIR/assets/licenses"
 
 install -Dm644 "$ROOT_DIR/assets/desktop/luft.desktop" \

@@ -58,6 +58,7 @@ try {
     Copy-Item -Path $BinPath -Destination (Join-Path $StageDir "luft.exe")
     Copy-Item -Path (Join-Path $RootDir "assets\pieces") -Destination (Join-Path $StageDir "assets\pieces") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\boards") -Destination (Join-Path $StageDir "assets\boards") -Recurse
+    Copy-Item -Path (Join-Path $RootDir "assets\models") -Destination (Join-Path $StageDir "assets\models") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\licenses") -Destination (Join-Path $StageDir "assets\licenses") -Recurse
     Copy-Item -Path (Join-Path $RootDir "LICENSE") -Destination (Join-Path $StageDir "LICENSE")
     Copy-Item -Path (Join-Path $RootDir "README.md") -Destination (Join-Path $StageDir "README.md")

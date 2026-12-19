@@ -71,6 +71,7 @@ cp "$ROOT_DIR/assets/icons/luft.icns" "$APP_DIR/Contents/Resources/luft.icns"
 cp "$ROOT_DIR/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
 cp -R "$ROOT_DIR/assets/pieces" "$APP_DIR/Contents/Resources/assets/pieces"
 cp -R "$ROOT_DIR/assets/boards" "$APP_DIR/Contents/Resources/assets/boards"
+cp -R "$ROOT_DIR/assets/models" "$APP_DIR/Contents/Resources/assets/models"
 cp -R "$ROOT_DIR/assets/licenses" "$APP_DIR/Contents/Resources/assets/licenses"
 
 if command -v codesign >/dev/null 2>&1; then
