@@ -8,39 +8,40 @@ compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in r
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use luft::{
-    APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisRowView, AppState, ArrowLabel,
-    ArrowStyle, AssetRoots, AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardCoordinates,
+    APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisRowView, AnimationChange,
+    AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots, AssetSource,
+    BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
     BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore,
-    DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
-    EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
-    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
-    FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
-    KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_EVENTS_PER_DRAIN,
-    MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    MOVETIME_PRESETS, MenuCommand, Modifiers, MoveContextCommand, MoveListView, MoveRowKind,
-    NODES_PRESETS, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb,
-    ScorePov, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue, VisionEvent,
-    VisionImageSource, VisionRequest, VisionWorker, WindowConfig, arrow_layer_styled,
-    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
-    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
-    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
-    format_progress, format_visit_share_percent, hover_is_valid, hovered_preview,
-    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
-    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
-    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_image_file_paste,
-    parse_loss_input, parse_node_limit, parse_smart_paste, parse_spin_input,
-    parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
+    DEFAULT_MOVE_ANIMATION_DURATION, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool,
+    Effect, EngineIoLog, EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey,
+    EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView,
+    FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
+    KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_ANIMATED_PIECES,
+    MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers,
+    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES, PathPickTarget,
+    PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory, ShortcutScope,
+    StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest, VisionWorker,
+    WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
+    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
+    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
+    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
+    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
+    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
+    outside_coordinate_labels, parse_chess_url, parse_cli_args, parse_engine_node_limit,
+    parse_image_file_paste, parse_loss_input, parse_node_limit, parse_smart_paste,
+    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
     piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
     project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
     project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
     project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, sides_from_index, sides_to_index, step_hash_mb_bounded,
+    resolve_piece_set, sides_from_index, sides_to_index, square_to_grid, step_hash_mb_bounded,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId, Square,
@@ -70,6 +71,8 @@ use ui::{
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
+/// On-demand board piece animation tick (~125 Hz); runs strictly while a 1-ply glide is active.
+const BOARD_ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
 /// Delay after the last window resize before persisting `[window]` to `config.toml`.
 const WINDOW_GEOMETRY_SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Logical-pixel threshold before smooth trackpad deltas step one move.
@@ -502,9 +505,10 @@ fn build_board_squares(
     state: &AppState,
     pointer: &BoardPointerController,
     preview: Option<&BoardPreview>,
+    animation: Option<&BoardAnimationState>,
     pieces: &PieceAtlas,
 ) -> Vec<BoardSquare> {
-    project_squares(state, pointer, preview, None)
+    project_squares(state, pointer, preview, animation)
         .into_iter()
         .map(|sq| {
             let piece_image = sq
@@ -934,6 +938,18 @@ struct UiController {
     wheel_scroll_accum: f32,
     /// Timestamp of the last scroll-wheel move-navigation event.
     wheel_scroll_last: Option<Instant>,
+    /// Active single-ply piece glide animation state (idle at rest, zero allocations per move).
+    board_anim: BoardAnimationState,
+    /// Landing squares currently hidden in `squares_model` while `board_anim` is in flight.
+    board_anim_hidden: [Option<Square>; MAX_ANIMATED_PIECES],
+    /// On-demand Slint timer driving `board_anim`; started only while active and stopped at rest.
+    board_anim_timer: Option<Timer>,
+    /// Weak handles used by `board_anim_timer` to tick the main window without reference cycles.
+    board_anim_host: Option<(slint::Weak<MainWindow>, Weak<RefCell<UiController>>)>,
+    /// Last displayed game-tree node on the main board (for 1-ply transition detection).
+    last_board_node: NodeId,
+    /// Last displayed board orientation (to cancel animations on flip).
+    last_board_flipped: bool,
 }
 
 impl UiController {
@@ -990,6 +1006,8 @@ impl UiController {
                 _ => None,
             };
         let vision = Box::new(VisionWorker::new(asset_roots.clone()));
+        let initial_board_node = state.current_node_id();
+        let initial_board_flipped = state.board_flipped();
         Self {
             state,
             config,
@@ -1073,6 +1091,12 @@ impl UiController {
             window_geometry_pending: None,
             wheel_scroll_accum: 0.0,
             wheel_scroll_last: None,
+            board_anim: BoardAnimationState::new(),
+            board_anim_hidden: [None; MAX_ANIMATED_PIECES],
+            board_anim_timer: None,
+            board_anim_host: None,
+            last_board_node: initial_board_node,
+            last_board_flipped: initial_board_flipped,
         }
     }
 
@@ -1330,6 +1354,9 @@ impl UiController {
     fn sync_all(&mut self, window: &MainWindow) {
         self.bind_persistent_models(window);
         window.set_scroll_wheel_navigation(self.config.config().general.scroll_wheel_navigation);
+        self.last_board_node = self.state.current_node_id();
+        self.last_board_flipped = self.state.board_flipped();
+        self.cancel_board_animation(window, false);
         self.sync_board(window);
         self.sync_move_list(window);
         self.sync_menu(window);
@@ -1716,6 +1743,9 @@ impl UiController {
         );
         if preview != self.preview {
             self.preview = preview;
+            if self.preview.is_some() {
+                self.cancel_board_animation(window, false);
+            }
             self.sync_board(window);
         }
     }
@@ -2618,6 +2648,11 @@ impl UiController {
                     {
                         self.line_hover = None;
                         self.preview = None;
+                        self.reconcile_board_animation(
+                            window,
+                            AnimationPolicy::Snap,
+                            Instant::now(),
+                        );
                         needs_board = true;
                         needs_move_list = true;
                         needs_analysis = true;
@@ -2640,6 +2675,11 @@ impl UiController {
                     {
                         self.line_hover = None;
                         self.preview = None;
+                        self.reconcile_board_animation(
+                            window,
+                            AnimationPolicy::Snap,
+                            Instant::now(),
+                        );
                         needs_board = true;
                         needs_move_list = true;
                         needs_analysis = true;
@@ -3445,6 +3485,7 @@ impl UiController {
                     Some(dir) => match load_piece_images(&dir) {
                         Ok(images) => {
                             self.pieces = images;
+                            self.cancel_board_animation(window, true);
                             Some(self.config.set_board_pieces(id))
                         }
                         Err(err) => {
@@ -4941,6 +4982,207 @@ impl UiController {
         }
     }
 
+    fn attach_animation_host(
+        &mut self,
+        window: slint::Weak<MainWindow>,
+        controller: Weak<RefCell<UiController>>,
+    ) {
+        self.board_anim_host = Some((window, controller));
+    }
+
+    fn ensure_board_animation_timer_running(&mut self) {
+        if !self.board_anim.is_active() {
+            return;
+        }
+        if self.board_anim_timer.as_ref().is_some_and(Timer::running) {
+            return;
+        }
+        let Some((win_weak, ctrl_weak)) = self.board_anim_host.clone() else {
+            return;
+        };
+        let timer = self.board_anim_timer.get_or_insert_with(Timer::default);
+        timer.start(
+            TimerMode::Repeated,
+            BOARD_ANIMATION_TICK_INTERVAL,
+            move || {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let Some(ctrl_rc) = ctrl_weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                    ctrl.tick_board_animation(&win, Instant::now());
+                }
+            },
+        );
+    }
+
+    fn stop_board_animation_timer(&mut self) {
+        if let Some(timer) = &self.board_anim_timer {
+            timer.stop();
+        }
+    }
+
+    #[cfg(test)]
+    fn is_board_animation_timer_running(&self) -> bool {
+        self.board_anim_timer.as_ref().is_some_and(Timer::running)
+    }
+
+    fn sync_board_animation_sprites(&self, window: &MainWindow, update_images: bool) {
+        let sprites = self.board_anim.sprites(self.state.board_flipped());
+
+        match sprites[0] {
+            Some(s0) => {
+                if update_images {
+                    let img = self
+                        .pieces
+                        .get(piece_asset_code(s0.piece))
+                        .cloned()
+                        .unwrap_or_default();
+                    window.set_anim_0_piece(img);
+                }
+                window.set_anim_0_col(s0.col);
+                window.set_anim_0_row(s0.row);
+                if !window.get_anim_0_active() {
+                    window.set_anim_0_active(true);
+                }
+            }
+            None => {
+                if window.get_anim_0_active() {
+                    window.set_anim_0_active(false);
+                }
+            }
+        }
+
+        match sprites[1] {
+            Some(s1) => {
+                if update_images {
+                    let img = self
+                        .pieces
+                        .get(piece_asset_code(s1.piece))
+                        .cloned()
+                        .unwrap_or_default();
+                    window.set_anim_1_piece(img);
+                }
+                window.set_anim_1_col(s1.col);
+                window.set_anim_1_row(s1.row);
+                if !window.get_anim_1_active() {
+                    window.set_anim_1_active(true);
+                }
+            }
+            None => {
+                if window.get_anim_1_active() {
+                    window.set_anim_1_active(false);
+                }
+            }
+        }
+    }
+
+    /// Unhide only the 1–2 landing squares in `squares_model` in place without rebuilding all 64.
+    fn unhide_animated_squares(&mut self) {
+        let flipped = self.state.board_flipped();
+        let drag_origin = self.pointer.dragging_from();
+        let hidden = std::mem::replace(&mut self.board_anim_hidden, [None; MAX_ANIMATED_PIECES]);
+        for sq in hidden.into_iter().flatten() {
+            if drag_origin == Some(sq) {
+                continue;
+            }
+            let (col, row) = square_to_grid(sq, flipped);
+            let idx = usize::from(row) * 8 + usize::from(col);
+            if let Some(mut cell) = self.squares_model.row_data(idx)
+                && cell.hide_piece
+            {
+                cell.hide_piece = false;
+                self.squares_model.set_row_data(idx, cell);
+            }
+        }
+    }
+
+    fn cancel_board_animation(&mut self, window: &MainWindow, unhide_squares: bool) {
+        let was_active = self.board_anim.cancel();
+        self.stop_board_animation_timer();
+        if unhide_squares {
+            self.unhide_animated_squares();
+        } else {
+            self.board_anim_hidden = [None; MAX_ANIMATED_PIECES];
+        }
+        if was_active || window.get_anim_0_active() || window.get_anim_1_active() {
+            self.sync_board_animation_sprites(window, false);
+        }
+    }
+
+    fn tick_board_animation(&mut self, window: &MainWindow, now: Instant) -> AnimationTick {
+        let tick = self.board_anim.advance(now);
+        match tick {
+            AnimationTick::Idle => {
+                self.stop_board_animation_timer();
+                if window.get_anim_0_active() || window.get_anim_1_active() {
+                    self.sync_board_animation_sprites(window, false);
+                }
+            }
+            AnimationTick::InFlight => {
+                self.sync_board_animation_sprites(window, false);
+            }
+            AnimationTick::Finished => {
+                self.stop_board_animation_timer();
+                self.unhide_animated_squares();
+                self.sync_board_animation_sprites(window, false);
+            }
+        }
+        tick
+    }
+
+    fn reconcile_board_animation(
+        &mut self,
+        window: &MainWindow,
+        policy: AnimationPolicy,
+        now: Instant,
+    ) {
+        let prev_node = self.last_board_node;
+        let next_node = self.state.current_node_id();
+        let flipped = self.state.board_flipped();
+        let flipped_changed = flipped != self.last_board_flipped;
+        self.last_board_node = next_node;
+        self.last_board_flipped = flipped;
+
+        let must_snap = policy == AnimationPolicy::Snap
+            || flipped_changed
+            || self.preview.is_some()
+            || self.state.pending_promotion().is_some()
+            || self.pointer.dragging_from().is_some();
+
+        let effective_policy = if must_snap {
+            AnimationPolicy::Snap
+        } else {
+            AnimationPolicy::AnimateSinglePly
+        };
+
+        let change = self.board_anim.sync_transition(
+            self.state.tree(),
+            prev_node,
+            next_node,
+            effective_policy,
+            DEFAULT_MOVE_ANIMATION_DURATION,
+            now,
+        );
+        match change {
+            AnimationChange::Started => {
+                self.board_anim_hidden = self.board_anim.hidden_squares();
+                self.sync_board_animation_sprites(window, true);
+                self.ensure_board_animation_timer_running();
+            }
+            AnimationChange::Cancelled => {
+                self.stop_board_animation_timer();
+                self.board_anim_hidden = [None; MAX_ANIMATED_PIECES];
+                self.sync_board_animation_sprites(window, false);
+            }
+            AnimationChange::Unchanged => {
+                self.board_anim_hidden = self.board_anim.hidden_squares();
+            }
+        }
+    }
+
     fn sync_drag_ghost(&self, window: &MainWindow) {
         if let Some(ghost) = self.pointer.drag_ghost() {
             if let Some(img) = self.pieces.get(piece_asset_code(ghost.piece)) {
@@ -4959,6 +5201,7 @@ impl UiController {
             &self.state,
             &self.pointer,
             self.preview.as_ref(),
+            Some(&self.board_anim),
             &self.pieces,
         );
         update_model_in_place(&self.squares_model, squares);
@@ -5127,6 +5370,15 @@ impl UiController {
     }
 
     fn apply_effects(&mut self, effects: &[Effect], window: &MainWindow) {
+        self.apply_effects_with_policy(effects, window, AnimationPolicy::AnimateSinglePly);
+    }
+
+    fn apply_effects_with_policy(
+        &mut self,
+        effects: &[Effect],
+        window: &MainWindow,
+        animation_policy: AnimationPolicy,
+    ) {
         let mut needs_board = false;
         let mut needs_move_list = false;
         let mut needs_game_picker = false;
@@ -5382,6 +5634,14 @@ impl UiController {
         }
 
         let will_sync_engine = needs_engine && switch_engine.is_none();
+        if needs_board || game_replaced {
+            let effective_policy = if game_replaced {
+                AnimationPolicy::Snap
+            } else {
+                animation_policy
+            };
+            self.reconcile_board_animation(window, effective_policy, Instant::now());
+        }
         if needs_board {
             if will_sync_engine {
                 self.sync_board_only(window);
@@ -5454,12 +5714,19 @@ impl UiController {
     }
 
     fn dispatch(&mut self, window: &MainWindow, action: Action) {
+        let animation_policy = match action {
+            Action::FirstMove
+            | Action::LastMove
+            | Action::FlipBoard
+            | Action::ChoosePromotion(_) => AnimationPolicy::Snap,
+            _ => AnimationPolicy::AnimateSinglePly,
+        };
         let reset_drag = self.pointer.reset();
         let effects = self.state.apply(action);
         if effects.is_empty() && reset_drag {
             self.sync_board(window);
         } else {
-            self.apply_effects(&effects, window);
+            self.apply_effects_with_policy(&effects, window, animation_policy);
         }
     }
 }
@@ -5591,6 +5858,10 @@ fn menu_shortcut_for(keymap: &Keymap, action: &Action) -> MenuShortcut {
 }
 
 fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>) {
+    controller
+        .borrow_mut()
+        .attach_animation_host(window.as_weak(), Rc::downgrade(&controller));
+
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
@@ -5622,7 +5893,12 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             match ctrl.pointer.on_pointer_move(nx, ny, flipped) {
                 PointerMoveUpdate::None => {}
                 PointerMoveUpdate::GhostOnly => ctrl.sync_drag_ghost(&win),
-                PointerMoveUpdate::BoardAndGhost => ctrl.sync_board(&win),
+                PointerMoveUpdate::BoardAndGhost => {
+                    if ctrl.pointer.dragging_from().is_some() {
+                        ctrl.cancel_board_animation(&win, false);
+                    }
+                    ctrl.sync_board(&win);
+                }
                 PointerMoveUpdate::DrawingsOnly => ctrl.sync_user_drawings(&win),
             }
         });
@@ -5636,13 +5912,19 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 return;
             };
             let mut ctrl = controller.borrow_mut();
+            let was_dragging = ctrl.pointer.dragging_from().is_some();
             let UiController {
                 ref mut state,
                 ref mut pointer,
                 ..
             } = *ctrl;
             let effects = pointer.on_left_up(nx, ny, state);
-            ctrl.apply_effects(&effects, &win);
+            let policy = if was_dragging {
+                AnimationPolicy::Snap
+            } else {
+                AnimationPolicy::AnimateSinglePly
+            };
+            ctrl.apply_effects_with_policy(&effects, &win, policy);
         });
     }
 
@@ -6323,6 +6605,7 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             {
                 ctrl.line_hover = None;
                 ctrl.preview = None;
+                ctrl.reconcile_board_animation(&win, AnimationPolicy::Snap, Instant::now());
                 ctrl.sync_board(&win);
                 ctrl.sync_move_list(&win);
                 ctrl.sync_menu(&win);
@@ -9076,7 +9359,7 @@ mod tests {
         let images = load_piece_images(&dir).expect("all 12 cburnett SVGs must load");
         let state = AppState::new();
         let pointer = BoardPointerController::new();
-        let squares = build_board_squares(&state, &pointer, None, &images);
+        let squares = build_board_squares(&state, &pointer, None, None, &images);
 
         assert_eq!(squares.len(), 64);
         assert_eq!(squares.iter().filter(|sq| sq.has_piece).count(), 32);
@@ -15532,6 +15815,337 @@ mod tests {
         assert!(!pref.get_fast_image_paste());
         let reloaded = luft::load_config_from_path(&cfg_path);
         assert!(!reloaded.config.general.fast_image_paste);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
+        use luft_engine::{
+            EngineEvent, EngineIdentity, EngineLine, SearchAction, SearchConfig, SearchInfo,
+            SearchLimit, SearchMachine, SearchRequest, parse_line,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct AnimPlatform;
+        impl slint::platform::Platform for AnimPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(AnimPlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-anim-m13-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            PieceAtlas::new(),
+            ConfigStore::load_from_path(cfg_path),
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+
+        let window = MainWindow::new().expect("MainWindow");
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let hidden_grid_coords = |win: &MainWindow| -> Vec<(i32, i32)> {
+            let model = win.get_squares();
+            (0..model.row_count())
+                .filter_map(|i| model.row_data(i))
+                .filter(|sq| sq.hide_piece)
+                .map(|sq| (sq.col, sq.row))
+                .collect()
+        };
+        let square_center = |sq: Square, flipped: bool| -> (f32, f32) {
+            let (col, row) = square_to_grid(sq, flipped);
+            ((f32::from(col) + 0.5) / 8.0, (f32::from(row) + 0.5) / 8.0)
+        };
+
+        // 0. Idle at rest: no sprites active, timer stopped, no hidden squares.
+        assert!(!window.get_anim_0_active());
+        assert!(!window.get_anim_1_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+
+        // Load a sample game with castling; GameReplaced snaps.
+        let tree = luft_core::parse_pgn("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 *")
+            .expect("parse game");
+        let main_line = tree.main_line();
+        let node_e4 = main_line[1];
+        let node_nf6 = main_line[8];
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: dir.join("game.pgn"),
+                games: vec![tree],
+            },
+        );
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // 1. 1-ply forward via scroll wheel -> 1. e4 animates e2 (4,6) -> e4 (4,4).
+        window.invoke_board_wheel_scrolled(-60.0);
+        assert!(window.get_anim_0_active());
+        assert!(!window.get_anim_1_active());
+        assert!((window.get_anim_0_col() - 4.0).abs() < 1e-4);
+        assert!((window.get_anim_0_row() - 6.0).abs() < 1e-4);
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 4)]);
+        assert!(controller.borrow().is_board_animation_timer_running());
+
+        // Mid-flight tick updates only scalar coordinates while keeping e4 hidden.
+        let mid_tick = controller
+            .borrow_mut()
+            .tick_board_animation(&window, Instant::now() + Duration::from_millis(50));
+        assert_eq!(mid_tick, AnimationTick::InFlight);
+        assert!(window.get_anim_0_active());
+        assert!(window.get_anim_0_row() < 6.0 && window.get_anim_0_row() > 4.0);
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 4)]);
+        assert!(controller.borrow().is_board_animation_timer_running());
+
+        // Finish tick clears sprites, unhides e4 in place, and stops the timer immediately.
+        let end_tick = controller
+            .borrow_mut()
+            .tick_board_animation(&window, Instant::now() + Duration::from_millis(150));
+        assert_eq!(end_tick, AnimationTick::Finished);
+        assert!(!window.get_anim_0_active());
+        assert!(!window.get_anim_1_active());
+        assert!(hidden_grid_coords(&window).is_empty());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // 2. Rapid scrolling / instant preemption: step back to root, then rapidly forward x2.
+        window.invoke_board_wheel_scrolled(60.0);
+        assert!(window.get_anim_0_active());
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 6)]); // e2 hidden on backward step
+
+        window.invoke_board_wheel_scrolled(-60.0); // preempt -> 1. e4
+        assert!(window.get_anim_0_active());
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 4)]); // e2 unhidden, e4 hidden
+
+        window.invoke_board_wheel_scrolled(-60.0); // preempt -> 1... e5
+        assert!(window.get_anim_0_active());
+        assert!((window.get_anim_0_col() - 4.0).abs() < 1e-4);
+        assert!((window.get_anim_0_row() - 1.0).abs() < 1e-4); // e7 start
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 3)]); // e4 unhidden, e5 hidden
+        assert!(controller.borrow().is_board_animation_timer_running());
+
+        // 3. Distant move-list jump (>1 ply) to 4... Nf6 snaps and cancels in-flight animation.
+        window.invoke_move_selected(node_nf6.raw() as i32);
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+
+        // 4. Castling 5. O-O animates BOTH sprites (slot 0 = rook h1->f1, slot 1 = king e1->g1).
+        window.invoke_nav_next();
+        assert!(window.get_anim_0_active());
+        assert!(window.get_anim_1_active());
+        assert!((window.get_anim_0_col() - 7.0).abs() < 1e-4);
+        assert!((window.get_anim_0_row() - 7.0).abs() < 1e-4);
+        assert!((window.get_anim_1_col() - 4.0).abs() < 1e-4);
+        assert!((window.get_anim_1_row() - 7.0).abs() < 1e-4);
+        let mut castle_hidden = hidden_grid_coords(&window);
+        castle_hidden.sort();
+        assert_eq!(castle_hidden, vec![(5, 7), (6, 7)]); // f1 & g1 hidden
+
+        let castle_mid = controller
+            .borrow_mut()
+            .tick_board_animation(&window, Instant::now() + Duration::from_millis(50));
+        assert_eq!(castle_mid, AnimationTick::InFlight);
+        assert!(window.get_anim_0_col() < 7.0 && window.get_anim_0_col() > 5.0);
+        assert!(window.get_anim_1_col() > 4.0 && window.get_anim_1_col() < 6.0);
+
+        let castle_end = controller
+            .borrow_mut()
+            .tick_board_animation(&window, Instant::now() + Duration::from_millis(150));
+        assert_eq!(castle_end, AnimationTick::Finished);
+        assert!(!window.get_anim_0_active());
+        assert!(!window.get_anim_1_active());
+        assert!(hidden_grid_coords(&window).is_empty());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // Adjacent move-list click (1 ply back to 4... Nf6) animates!
+        window.invoke_move_selected(node_nf6.raw() as i32);
+        assert!(window.get_anim_0_active());
+        assert!(window.get_anim_1_active());
+
+        // Board flip cancels in-flight animation immediately and stops timer.
+        window.invoke_nav_flip();
+        assert!(!window.get_anim_0_active());
+        assert!(!window.get_anim_1_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+        window.invoke_nav_flip(); // restore White-bottom
+
+        // Shift+Left (`FirstMove`) snaps even when 1 ply from root.
+        window.invoke_move_selected(node_e4.raw() as i32);
+        window.invoke_nav_first();
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+
+        // 5. New game -> click-click move animates, drag-drop move snaps, drag start cancels!
+        controller.borrow_mut().dispatch(&window, Action::NewGame);
+        let (e2x, e2y) = square_center(Square::E2, false);
+        let (e4x, e4y) = square_center(Square::E4, false);
+        let (e7x, e7y) = square_center(Square::E7, false);
+        let (e5x, e5y) = square_center(Square::E5, false);
+
+        // Click-click e2 -> e4 animates.
+        window.invoke_board_left_down(e2x, e2y, true);
+        window.invoke_board_left_up(e2x, e2y);
+        window.invoke_board_left_down(e4x, e4y, true);
+        window.invoke_board_left_up(e4x, e4y);
+        assert!(window.get_anim_0_active());
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 4)]);
+        assert!(controller.borrow().is_board_animation_timer_running());
+
+        // Starting a drag on e7 cancels the in-flight e2->e4 glide immediately!
+        window.invoke_board_left_down(e7x, e7y, true);
+        window.invoke_board_pointer_move(e5x, e5y);
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        // Only the drag origin (e7 = col 4, row 1) is hidden, NOT e4!
+        assert_eq!(hidden_grid_coords(&window), vec![(4, 1)]);
+
+        // Dropping the dragged piece on e5 SNAPS (does not animate!).
+        window.invoke_board_left_up(e5x, e5y);
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+
+        // 6. Hover preview cancels in-flight animation; F1 and engine arrow-click animate!
+        let seed_analysis = |ctrl: &mut UiController, node: NodeId, info_line: &str| {
+            let mut machine = SearchMachine::new(SearchConfig::default());
+            let _ = machine.set_desired(Some(SearchRequest {
+                node,
+                position: "position startpos".to_owned(),
+                side_to_move: ctrl.state.current_position().turn(),
+                castling_mode: CastlingMode::Standard,
+                limit: SearchLimit::Infinite,
+            }));
+            let search = machine
+                .handle_event(&EngineEvent::Ready {
+                    identity: EngineIdentity {
+                        pid: 0,
+                        name: None,
+                        author: None,
+                        kind: EngineKind::AlphaBeta,
+                        options: Vec::new(),
+                        show_hidden: false,
+                        skipped_options: Vec::new(),
+                    },
+                    restarts: 0,
+                })
+                .into_iter()
+                .find_map(|a| match a {
+                    SearchAction::Started { search, .. } => Some(search),
+                    _ => None,
+                })
+                .expect("search id");
+            let EngineLine::Info(info) = parse_line(info_line) else {
+                panic!("expected UCI info line");
+            };
+            let eval = info
+                .eval()
+                .map(|e| e.to_white_pov(ctrl.state.current_position().turn()));
+            ctrl.analysis.apply(&SearchAction::Started { search, node });
+            ctrl.analysis.apply(&SearchAction::Info(SearchInfo {
+                search,
+                node,
+                info,
+                eval,
+            }));
+        };
+        let current_after_e5 = controller.borrow().state.current_node_id();
+        {
+            let mut ctrl = controller.borrow_mut();
+            seed_analysis(
+                &mut ctrl,
+                current_after_e5,
+                "info depth 12 multipv 1 score cp 25 pv g1f3 b8c6",
+            );
+            ctrl.last_analysis_engine_name = Some("MockSF".to_owned());
+            ctrl.sync_analysis_view(&window);
+            ctrl.sync_engine_arrows(&window);
+        }
+
+        // Trigger a 1-ply backward animation, then hover analysis line -> cancels immediately.
+        window.invoke_nav_prev();
+        assert!(window.get_anim_0_active());
+        window.invoke_nav_next(); // back to e5 (animating e7->e5)
+        assert!(window.get_anim_0_active());
+        window.invoke_analysis_line_hovered(0, 1);
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
+        window.invoke_analysis_line_unhovered(0, 1);
+
+        // Press F1 (`PlayEngineLine(0)`) -> plays g1f3 with animation!
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlayEngineLine(0));
+        assert!(window.get_anim_0_active());
+        assert_eq!(hidden_grid_coords(&window), vec![(5, 5)]); // f3 hidden
+        assert!(controller.borrow().is_board_animation_timer_running());
+        controller
+            .borrow_mut()
+            .tick_board_animation(&window, Instant::now() + Duration::from_millis(150));
+        assert!(!window.get_anim_0_active());
+
+        // Engine arrowhead click on c6 plays b8c6 with animation!
+        let current_after_nf3 = controller.borrow().state.current_node_id();
+        {
+            let mut ctrl = controller.borrow_mut();
+            seed_analysis(
+                &mut ctrl,
+                current_after_nf3,
+                "info depth 12 multipv 1 score cp 20 pv b8c6",
+            );
+            ctrl.sync_engine_arrows(&window);
+        }
+        let (c6x, c6y) = square_center(Square::C6, false);
+        window.invoke_board_left_down(c6x, c6y, true);
+        window.invoke_board_left_up(c6x, c6y);
+        assert!(window.get_anim_0_active());
+        assert_eq!(hidden_grid_coords(&window), vec![(2, 2)]); // c6 hidden
+
+        // 7. Promotion picker opens and chooses cleanly without lingering animation.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "k7/4P3/8/8/8/8/8/4K3 w - - 0 1".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+        );
+        assert!(!window.get_anim_0_active());
+        let (e7x, e7y) = square_center(Square::E7, false);
+        let (e8x, e8y) = square_center(Square::E8, false);
+        window.invoke_board_left_down(e7x, e7y, true);
+        window.invoke_board_left_up(e7x, e7y);
+        window.invoke_board_left_down(e8x, e8y, true);
+        window.invoke_board_left_up(e8x, e8y);
+        assert!(window.get_promotion_active());
+        assert!(!window.get_anim_0_active());
+        window.invoke_promotion_chosen(0);
+        assert!(!window.get_promotion_active());
+        assert!(!window.get_anim_0_active());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+        assert!(hidden_grid_coords(&window).is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
     }

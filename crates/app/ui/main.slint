@@ -455,6 +455,17 @@ export component MainWindow inherits Window {
     in property <float> drag-y: 0.0;
     in property <image> drag-piece;
 
+    // Transient single-ply piece move animation sprites (at most 2: e.g. rook + king for castling).
+    // Updated purely via scalar coordinates while in flight; zero idle overhead when inactive.
+    in property <bool> anim-0-active: false;
+    in property <float> anim-0-col: 0.0;
+    in property <float> anim-0-row: 0.0;
+    in property <image> anim-0-piece;
+    in property <bool> anim-1-active: false;
+    in property <float> anim-1-col: 0.0;
+    in property <float> anim-1-row: 0.0;
+    in property <image> anim-1-piece;
+
     // Promotion picker overlay.
     in property <bool> promotion-active: false;
     in property <[PromotionChoice]> promotion-choices;
@@ -1628,6 +1639,26 @@ export component MainWindow inherits Window {
                     border-width: Math.max(3px, square-size * 0.085);
                     border-color: #14551e75;
                 }
+            }
+
+            // Layer 3.5: Transient piece move animation sprites (above static pieces, beneath
+            // user drawings and engine arrows). Slot 0 paints under slot 1 (rook under king).
+            if root.anim-0-active : Image {
+                source: root.anim-0-piece;
+                x: root.anim-0-col * square-size;
+                y: root.anim-0-row * square-size;
+                width: square-size;
+                height: square-size;
+                image-fit: contain;
+            }
+
+            if root.anim-1-active : Image {
+                source: root.anim-1-piece;
+                x: root.anim-1-col * square-size;
+                y: root.anim-1-row * square-size;
+                width: square-size;
+                height: square-size;
+                image-fit: contain;
             }
 
             // Layer 4: User drawings (beneath engine arrows).
