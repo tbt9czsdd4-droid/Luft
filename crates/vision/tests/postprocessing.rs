@@ -676,6 +676,12 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         );
         assert!(res.localization.is_some());
         assert!(res.board_rect.is_some());
+        assert!(
+            res.is_high_confidence(),
+            "{name} should qualify as high-confidence for fast paste (overall={:.3}, loc={:?})",
+            res.overall_confidence,
+            res.localization.as_ref().map(|l| l.confidence)
+        );
         assert_eq!(res.draft.to_fen(), expected_fen, "fixture {name}");
 
         // 2. Genuine Black-bottom perspective (squares rotated 180°, pieces upright) recovers the exact same FEN!
@@ -696,6 +702,11 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         assert!(
             res_black.repaired_squares().is_empty(),
             "Black-POV {name} should need zero legality repairs"
+        );
+        assert!(
+            res_black.is_high_confidence(),
+            "Black-POV {name} should qualify as high-confidence for fast paste (overall={:.3})",
+            res_black.overall_confidence
         );
         assert_eq!(
             res_black.draft.to_fen(),

@@ -377,10 +377,6 @@ pub fn recognize_image_with_options(
     let loc = localize_board(image)?;
     let classification = classifier.classify_board(image, loc.rect)?;
     let mut result = postprocess_classification_with_options(&classification, options);
-    result.overall_confidence = result
-        .overall_confidence
-        .min(loc.confidence)
-        .clamp(0.0, 1.0);
     result.board_rect = Some(loc.rect);
     result.localization = Some(loc);
     Ok(result)

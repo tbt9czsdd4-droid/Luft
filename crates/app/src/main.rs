@@ -15309,6 +15309,36 @@ mod tests {
         );
         assert!(!controller.borrow().state.analysis_enabled());
 
+        // 5. Enabling Fast image paste lets a generous-margin dashboard screenshot
+        //    (`small_board_corner.png`) run through the real `VisionWorker` and load straight
+        //    onto `MainWindow` without opening `BoardEditorWindow`.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::UpdatePreference(PreferenceUpdate::FastImagePaste(true)),
+        );
+        let corner_img = RgbaImage::from_file(fixtures_dir.join("small_board_corner.png"))
+            .expect("decode small_board_corner fixture");
+        *clip_image.borrow_mut() = Some(corner_img);
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        poll_until_vision_idle(&controller, &window);
+
+        let expected_corner_fen =
+            "r2q1rk1/ppp2ppp/2np1n2/2b1p3/2B1P1b1/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1";
+        assert!(
+            !controller.borrow().board_editor_visible,
+            "fast image paste on a high-confidence generous-margin screenshot must skip Board Editor"
+        );
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            expected_corner_fen
+        );
+        assert!(
+            window
+                .get_status_banner_text()
+                .as_str()
+                .contains("Loaded position from clipboard image")
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
