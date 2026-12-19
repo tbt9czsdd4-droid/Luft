@@ -47,10 +47,12 @@ pub enum Action {
         castling_mode: CastlingMode,
     },
     /// Load a validated position from the Board Editor into a new game, explicitly setting
-    /// continuous engine analysis on (`analyze: true`) or off (`analyze: false`).
+    /// continuous engine analysis on (`analyze: true`) or off (`analyze: false`) and syncing
+    /// the main board's orientation to match the editor (`flipped`).
     LoadSetupPosition {
         position: PositionState,
         analyze: bool,
+        flipped: bool,
     },
     /// Copy the current position's FEN to the system clipboard (`Ctrl+C` when no text field is focused).
     CopyFen,

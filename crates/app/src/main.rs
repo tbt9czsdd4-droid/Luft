@@ -4063,10 +4063,18 @@ impl UiController {
         editor_win: &BoardEditorWindow,
         analyze: bool,
     ) {
+        let flipped = self.board_editor_state.flipped();
         match self.board_editor_state.validate_for_load() {
             Ok(position) => {
                 self.close_board_editor(editor_win);
-                self.dispatch(main_win, Action::LoadSetupPosition { position, analyze });
+                self.dispatch(
+                    main_win,
+                    Action::LoadSetupPosition {
+                        position,
+                        analyze,
+                        flipped,
+                    },
+                );
             }
             Err(_) => {
                 self.sync_board_editor_metadata(editor_win);
@@ -14093,6 +14101,7 @@ mod tests {
         assert!(controller.borrow().board_editor_state.flipped());
         assert_eq!(editor_win.get_fen_text().as_str(), recognized_fen);
         assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
+        assert!(!controller.borrow().state.board_flipped());
         assert!(
             window
                 .get_status_banner_text()
@@ -14100,6 +14109,30 @@ mod tests {
                 .contains("Recognized position from clipboard image")
         );
         assert_eq!(window.get_status_banner_action_label().as_str(), "");
+
+        // Clicking Load Position carries the recognized Black-bottom orientation into MainWindow
+        // so the rendered 64 squares match the Board Editor without rotating 180°.
+        let editor_squares_before: Vec<(i32, i32, bool, SharedString, SharedString)> = (0..64)
+            .map(|i| {
+                let sq = editor_win.get_squares().row_data(i).expect("editor square");
+                (sq.col, sq.row, sq.has_piece, sq.rank_label, sq.file_label)
+            })
+            .collect();
+        editor_win.invoke_load_position_requested();
+        assert!(!controller.borrow().board_editor_visible);
+        assert!(controller.borrow().state.board_flipped());
+        assert!(window.get_menu_board_flipped());
+        assert_eq!(
+            controller.borrow().state.current_position().to_fen(),
+            recognized_fen
+        );
+        let main_squares_after: Vec<(i32, i32, bool, SharedString, SharedString)> = (0..64)
+            .map(|i| {
+                let sq = window.get_squares().row_data(i).expect("main square");
+                (sq.col, sq.row, sq.has_piece, sq.rank_label, sq.file_label)
+            })
+            .collect();
+        assert_eq!(main_squares_after, editor_squares_before);
 
         // 5. Browser-style "Copy Image" (non-chess URL text + RGBA bitmap) falls back to bitmap.
         *clip_text.borrow_mut() = Some("https://cdn.example.com/diagrams/puzzle.png".to_owned());
