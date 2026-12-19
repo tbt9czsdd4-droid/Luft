@@ -1,18 +1,17 @@
-# Handoff: 2026-12-19, after M12.7 + Fast Image Paste
+# Handoff: 2026-12-19, after Release v0.1.6 (M12 complete)
 
 ## State
-- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** — **M12.1–M12.7** visually verified by user, plus user-requested **Fast image paste** preference toggle landed.
+- Release: **v0.1.6** tagged and pushed (GitHub Actions release workflow builds Linux, macOS, and Windows archives with bundled `assets/models/chess_piece_cnn_v1.lvis` + `LICENSE`); installed locally to `~/.local`.
+- Milestone: **M12: Image-to-FEN Smart Paste (Board Vision)** — **M12.1–M12.7** complete and visually verified by user (including Fast image paste and marker-occluded editor fallback).
 - Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
 
-## What landed most recently
-- **Fast image paste preference (`[general].fast_image_paste`, default `false`)**:
-  - Added `FAST_PASTE_MIN_OVERALL_CONFIDENCE` (`0.90`) and `RecognitionResult::is_high_confidence()` in `crates/vision/src/postprocess.rs` (requires legal draft, zero low-confidence/repaired squares, unambiguous orientation, and overall confidence `>= 0.90`).
-  - Added `[general].fast_image_paste` in `crates/app/src/config.rs` with live in-place TOML patching (`set_fast_image_paste`), `PreferenceUpdate::FastImagePaste`, and a **Fast image paste** toggle row in **Preferences → General** (`crates/app/ui/preferences.slint`).
-  - Updated `Action::ImageRecognitionCompleted` (`allow_fast_paste: !from_editor`) in `crates/app/src/state.rs` and `crates/app/src/main.rs`: when enabled and high-confidence (and pasted from the main window), loads the recognized position directly onto the main board preserving orientation and current analysis state; otherwise falls back to the Board Editor for review. Editor-originated pastes/crops always stay in the Board Editor.
-  - Added unit tests across `luft-vision`, `config`, `state`, and headless Slint integration tests in `crates/app/src/main.rs`, and documented the toggle in `README.md`.
+## What shipped in v0.1.6
+- **Board Editor vision review (M12.6):** low-confidence (`?`) and auto-repaired (`!`) square highlights clearing on manual edit, detected-board thumbnail + orientation/confidence card, one-click **Rotate 180°** (distinct from visual flip `F`), interactive **Adjust Crop** fallback (`BoardNotFound` or manual refine, `Enter`/`Esc`), and `Ctrl+V` image paste inside Board Editor.
+- **Fast image paste preference (`[general].fast_image_paste`, default `false`):** toggle in **Preferences → General**; when on, high-confidence pasted images (`RecognitionResult::is_high_confidence()`, decoupled from Stage 1's structural heuristic score) load straight onto the main board preserving orientation and engine state, while uncertain or occluded positions fall back to Board Editor.
+- **Packaging, benchmarks & CI fixes (M12.7):** cross-platform `assets/models/` + `LICENSE` assertions in tests and packaging scripts, macOS `Cmd` shortcut test fix, Windows Clippy/test `#[cfg(unix)]` fixes, end-to-end real-`VisionWorker` headless tests, release benchmarks (3.19 ms lazy load, 101.5 ms mean 3-stage recognition, 6.68 ms startup), and updated `README.md`.
 
 ## Next
-- Wait for user visual verification of **Fast image paste** and decision on next milestone or release tag.
+- Confirm GitHub Actions CI and `v0.1.6` Release workflow succeed, then plan any post-M12 features with the user.
 
 ## Open issues and gotchas
 - Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D physical-board homography, scoresheet text OCR.
