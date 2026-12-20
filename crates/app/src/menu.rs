@@ -47,6 +47,10 @@ pub enum MenuCommand {
     OpenEngineIoLog,
     /// Play the first move of the analysis line with this 0-based rank (`0..=3`).
     PlayEngineLine(u8),
+    /// Quick-exclude the engine's current top move from analysis (`searchmoves`).
+    ExcludeTopSearchMove,
+    /// Clear any active per-position `searchmoves` Focus/Exclude filter.
+    ClearSearchFocus,
     // Navigate
     FirstMove,
     PrevMove,
@@ -67,7 +71,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 53] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -106,6 +110,8 @@ impl MenuCommand {
         Self::PlayEngineLine(1),
         Self::PlayEngineLine(2),
         Self::PlayEngineLine(3),
+        Self::ExcludeTopSearchMove,
+        Self::ClearSearchFocus,
         Self::FirstMove,
         Self::PrevMove,
         Self::NextMove,
@@ -170,6 +176,8 @@ impl MenuCommand {
                 2 => "play-engine-line-3",
                 _ => "play-engine-line-4",
             },
+            Self::ExcludeTopSearchMove => "exclude-top-search-move",
+            Self::ClearSearchFocus => "clear-search-focus",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
             Self::NextMove => "next-move",
@@ -227,6 +235,8 @@ impl MenuCommand {
             "play-engine-line-2" => Some(Self::PlayEngineLine(1)),
             "play-engine-line-3" => Some(Self::PlayEngineLine(2)),
             "play-engine-line-4" => Some(Self::PlayEngineLine(3)),
+            "exclude-top-search-move" => Some(Self::ExcludeTopSearchMove),
+            "clear-search-focus" => Some(Self::ClearSearchFocus),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
             "next-move" => Some(Self::NextMove),
@@ -274,6 +284,8 @@ impl MenuCommand {
             Self::ToggleEngineIoLog => Action::ToggleEngineIoLog,
             Self::OpenEngineIoLog => Action::OpenEngineIoLog,
             Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
+            Self::ExcludeTopSearchMove => Action::ExcludeTopSearchMove,
+            Self::ClearSearchFocus => Action::ClearSearchFocus,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
             Self::NextMove => Action::NextMove,
@@ -325,6 +337,8 @@ impl MenuCommand {
                 2 => "Play 3rd Line",
                 _ => "Play 4th Line",
             },
+            Self::ExcludeTopSearchMove => "Exclude Top Move",
+            Self::ClearSearchFocus => "Clear Move Filter",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
             Self::NextMove => "Next Move",
@@ -376,8 +390,10 @@ impl MenuCommand {
             | Self::ToggleEngineIoLog
             | Self::OpenEngineIoLog
             | Self::PlayEngineLine(_)
+            | Self::ExcludeTopSearchMove
             | Self::ShortcutHelp
             | Self::About => true,
+            Self::ClearSearchFocus => menu_state.has_search_focus,
             Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
             Self::ChooseGame => menu_state.has_multiple_games,
             Self::ClearDrawings => menu_state.has_drawings,
@@ -506,6 +522,57 @@ pub fn project_move_context_menu(tree: &GameTree, target: NodeId) -> Option<Move
     })
 }
 
+/// Commands exposed in the analysis-row right-click `ContextMenu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnalysisContextCommand {
+    FocusMove,
+    ExcludeMove,
+    PlayMove,
+    ClearFilter,
+}
+
+impl AnalysisContextCommand {
+    /// Every analysis-row context-menu command in menu order.
+    pub const ALL: [Self; 4] = [
+        Self::FocusMove,
+        Self::ExcludeMove,
+        Self::PlayMove,
+        Self::ClearFilter,
+    ];
+
+    /// Stable string identifier passed from Slint `ContextMenuArea` `MenuItem.activated` callbacks.
+    pub const fn as_id(self) -> &'static str {
+        match self {
+            Self::FocusMove => "focus",
+            Self::ExcludeMove => "exclude",
+            Self::PlayMove => "play",
+            Self::ClearFilter => "clear-filter",
+        }
+    }
+
+    /// Resolve a Slint context-menu command identifier back into an [`AnalysisContextCommand`].
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "focus" => Some(Self::FocusMove),
+            "exclude" => Some(Self::ExcludeMove),
+            "play" => Some(Self::PlayMove),
+            "clear-filter" => Some(Self::ClearFilter),
+            _ => None,
+        }
+    }
+
+    /// Convert this command targeting `uci` into an [`Action`].
+    #[must_use]
+    pub fn to_action(self, uci: String) -> Action {
+        match self {
+            Self::FocusMove => Action::FocusSearchMove(uci),
+            Self::ExcludeMove => Action::ExcludeSearchMove(uci),
+            Self::PlayMove => Action::PlayUciLine(vec![uci]),
+            Self::ClearFilter => Action::ClearSearchFocus,
+        }
+    }
+}
+
 /// Presentational menu state projected from [`AppState`] for Slint's `MenuBar`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuState {
@@ -514,6 +581,7 @@ pub struct MenuState {
     pub has_drawings: bool,
     pub has_auto_annotations: bool,
     pub analysis_enabled: bool,
+    pub has_search_focus: bool,
     pub engine_io_logging: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
@@ -542,6 +610,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_drawings: !state.current_annotations().drawings.is_empty(),
         has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),
+        has_search_focus: state.search_focus().is_active(),
         engine_io_logging: state.engine_io_logging(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
@@ -597,6 +666,8 @@ mod tests {
                     | MenuCommand::RemoveAutoAnnotations
                     | MenuCommand::ToggleEngineIoLog
                     | MenuCommand::OpenEngineIoLog
+                    | MenuCommand::ExcludeTopSearchMove
+                    | MenuCommand::ClearSearchFocus
                     | MenuCommand::About
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);
@@ -835,5 +906,43 @@ mod tests {
         assert!(MoveContextCommand::SetMoveNag(Some(Nag::BLUNDER)).is_enabled(&var_ctx));
 
         let _ = c5;
+    }
+
+    #[test]
+    fn analysis_context_commands_and_search_focus_menu_enabled_state() {
+        let mut seen = HashSet::new();
+        for cmd in AnalysisContextCommand::ALL {
+            let id = cmd.as_id();
+            assert!(seen.insert(id), "duplicate analysis context id: {id}");
+            assert_eq!(AnalysisContextCommand::from_id(id), Some(cmd));
+        }
+        assert_eq!(AnalysisContextCommand::from_id("unknown"), None);
+        assert_eq!(
+            AnalysisContextCommand::FocusMove.to_action("e2e4".to_owned()),
+            Action::FocusSearchMove("e2e4".to_owned())
+        );
+        assert_eq!(
+            AnalysisContextCommand::ExcludeMove.to_action("e2e4".to_owned()),
+            Action::ExcludeSearchMove("e2e4".to_owned())
+        );
+        assert_eq!(
+            AnalysisContextCommand::PlayMove.to_action("e2e4".to_owned()),
+            Action::PlayUciLine(vec!["e2e4".to_owned()])
+        );
+        assert_eq!(
+            AnalysisContextCommand::ClearFilter.to_action(String::new()),
+            Action::ClearSearchFocus
+        );
+
+        let mut state = AppState::new();
+        let initial = project_menu_state(&state);
+        assert!(!initial.has_search_focus);
+        assert!(!MenuCommand::ClearSearchFocus.is_enabled(&initial));
+        assert!(MenuCommand::ExcludeTopSearchMove.is_enabled(&initial));
+
+        state.apply(Action::FocusSearchMove("e2e4".to_owned()));
+        let filtered = project_menu_state(&state);
+        assert!(filtered.has_search_focus);
+        assert!(MenuCommand::ClearSearchFocus.is_enabled(&filtered));
     }
 }

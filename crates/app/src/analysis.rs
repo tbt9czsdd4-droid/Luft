@@ -576,6 +576,270 @@ pub fn format_lc0_stats(line: &AnalysisLine, side_to_move: Color, pov: Color) ->
     parts.join("  ")
 }
 
+/// Visual tone for the active `searchmoves` filter pill in the analysis panel header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchFocusBannerKind {
+    /// No active filter (banner hidden).
+    None,
+    /// Focusing on a chosen subset of candidate moves.
+    Focus,
+    /// Excluding one or more moves while at least one legal move remains.
+    Exclude,
+    /// Every legal move in the current position is excluded (search paused).
+    AllExcluded,
+}
+
+impl SearchFocusBannerKind {
+    /// Integer discriminant projected to Slint UI properties.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Focus => 1,
+            Self::Exclude => 2,
+            Self::AllExcluded => 3,
+        }
+    }
+}
+
+/// Per-position candidate-move filter (`go ... searchmoves ...`), strictly transient.
+///
+/// Resets automatically whenever the displayed position changes or a new game is loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SearchFocus {
+    /// Normal unrestricted analysis of all legal moves.
+    #[default]
+    All,
+    /// Search only this subset of canonical legal UCI moves (insertion order, deduplicated).
+    Focus(Vec<String>),
+    /// Search all legal moves except this set of canonical legal UCI moves (insertion order, deduplicated).
+    Exclude(Vec<String>),
+}
+
+/// Validate and canonicalize `uci` into `position`'s castling-mode UCI notation (`None` if illegal).
+#[must_use]
+pub fn canonicalize_legal_uci(position: &PositionState, uci: &str) -> Option<String> {
+    let mv = position.parse_uci(uci.trim()).ok()?;
+    let (_, rec) = position.play(mv).ok()?;
+    Some(rec.uci)
+}
+
+/// Format a legal UCI move in `position` as SAN (e.g. `"e4"`, `"Nf3"`, `"O-O"`), falling back to
+/// the trimmed UCI string if the move is not legal in `position`.
+#[must_use]
+pub fn format_uci_san(position: &PositionState, uci: &str) -> String {
+    let trimmed = uci.trim();
+    position
+        .parse_uci(trimmed)
+        .ok()
+        .and_then(|mv| position.play(mv).ok())
+        .map_or_else(|| trimmed.to_owned(), |(_, rec)| rec.san)
+}
+
+impl SearchFocus {
+    /// True when any Focus or Exclude filter is active on the current position.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        !matches!(self, Self::All)
+    }
+
+    /// True when focusing on an explicit subset of moves.
+    #[must_use]
+    pub const fn is_focus(&self) -> bool {
+        matches!(self, Self::Focus(_))
+    }
+
+    /// True when excluding a set of moves.
+    #[must_use]
+    pub const fn is_exclude(&self) -> bool {
+        matches!(self, Self::Exclude(_))
+    }
+
+    /// Canonical UCI moves listed in the active Focus or Exclude filter (empty for `All`).
+    #[must_use]
+    pub fn moves(&self) -> &[String] {
+        match self {
+            Self::All => &[],
+            Self::Focus(moves) | Self::Exclude(moves) => moves.as_slice(),
+        }
+    }
+
+    /// True when this filter focuses exclusively on `uci` (canonicalized against `position`).
+    #[must_use]
+    pub fn is_sole_focus(&self, position: &PositionState, uci: &str) -> bool {
+        let Some(canonical) = canonicalize_legal_uci(position, uci) else {
+            return false;
+        };
+        matches!(self, Self::Focus(moves) if moves.len() == 1 && moves[0] == canonical)
+    }
+
+    /// Replace the active filter with `Focus([uci])`.
+    ///
+    /// Returns `None` if `uci` is illegal in `position`, `Some(false)` if unchanged, or
+    /// `Some(true)` if the filter changed.
+    pub fn focus_only(&mut self, position: &PositionState, uci: &str) -> Option<bool> {
+        let canonical = canonicalize_legal_uci(position, uci)?;
+        let next = Self::Focus(vec![canonical]);
+        if *self == next {
+            Some(false)
+        } else {
+            *self = next;
+            Some(true)
+        }
+    }
+
+    /// Add `uci` to the focused subset (switching from `All`/`Exclude` into `Focus([uci])`).
+    ///
+    /// Returns `None` if `uci` is illegal in `position`, `Some(false)` if already present, or
+    /// `Some(true)` if the filter changed.
+    pub fn add_focus(&mut self, position: &PositionState, uci: &str) -> Option<bool> {
+        let canonical = canonicalize_legal_uci(position, uci)?;
+        match self {
+            Self::Focus(moves) => {
+                if moves.contains(&canonical) {
+                    Some(false)
+                } else {
+                    moves.push(canonical);
+                    Some(true)
+                }
+            }
+            Self::All | Self::Exclude(_) => {
+                *self = Self::Focus(vec![canonical]);
+                Some(true)
+            }
+        }
+    }
+
+    /// Exclude `uci` from the search.
+    ///
+    /// - In `All`: switches to `Exclude([uci])`.
+    /// - In `Exclude(moves)`: appends `uci` if not already excluded.
+    /// - In `Focus(moves)`: removes `uci` when other focused moves remain, or switches to
+    ///   `Exclude([uci])` when `uci` was the sole focused move.
+    ///
+    /// Returns `None` if `uci` is illegal in `position`, `Some(false)` if unchanged, or
+    /// `Some(true)` if the filter changed.
+    pub fn exclude_move(&mut self, position: &PositionState, uci: &str) -> Option<bool> {
+        let canonical = canonicalize_legal_uci(position, uci)?;
+        match self {
+            Self::All => {
+                *self = Self::Exclude(vec![canonical]);
+                Some(true)
+            }
+            Self::Exclude(moves) => {
+                if moves.contains(&canonical) {
+                    Some(false)
+                } else {
+                    moves.push(canonical);
+                    Some(true)
+                }
+            }
+            Self::Focus(moves) => {
+                let Some(pos) = moves.iter().position(|m| m == &canonical) else {
+                    return Some(false);
+                };
+                if moves.len() > 1 {
+                    moves.remove(pos);
+                } else {
+                    *self = Self::Exclude(vec![canonical]);
+                }
+                Some(true)
+            }
+        }
+    }
+
+    /// Reset to unrestricted [`SearchFocus::All`]; returns `true` if a filter was active.
+    pub fn clear(&mut self) -> bool {
+        if self.is_active() {
+            *self = Self::All;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Compute the allowed canonical legal UCI moves for `position`, or `None` when unrestricted.
+    ///
+    /// Returns `Some(vec![])` when an active filter leaves zero legal moves to search.
+    #[must_use]
+    pub fn allowed_moves(&self, position: &PositionState) -> Option<Vec<String>> {
+        match self {
+            Self::All => None,
+            Self::Focus(moves) => {
+                let mut allowed = Vec::new();
+                for uci in moves {
+                    if let Some(canonical) = canonicalize_legal_uci(position, uci)
+                        && !allowed.contains(&canonical)
+                    {
+                        allowed.push(canonical);
+                    }
+                }
+                allowed.sort();
+                Some(allowed)
+            }
+            Self::Exclude(excluded) => {
+                let mut allowed: Vec<String> = position
+                    .legal_uci_moves()
+                    .into_iter()
+                    .filter(|m| !excluded.contains(m))
+                    .collect();
+                allowed.sort();
+                Some(allowed)
+            }
+        }
+    }
+
+    /// True when the position has legal moves but the active filter excludes all of them.
+    #[must_use]
+    pub fn all_legal_moves_excluded(&self, position: &PositionState) -> bool {
+        !position.is_game_over() && self.allowed_moves(position).is_some_and(|m| m.is_empty())
+    }
+
+    /// Visual tone for the analysis header filter pill.
+    #[must_use]
+    pub fn banner_kind(&self, position: &PositionState) -> SearchFocusBannerKind {
+        if !self.is_active() {
+            return SearchFocusBannerKind::None;
+        }
+        if self.all_legal_moves_excluded(position) {
+            return SearchFocusBannerKind::AllExcluded;
+        }
+        match self {
+            Self::All => SearchFocusBannerKind::None,
+            Self::Focus(_) => SearchFocusBannerKind::Focus,
+            Self::Exclude(_) => SearchFocusBannerKind::Exclude,
+        }
+    }
+
+    /// Compact human-readable label for the analysis header filter pill (empty when `All`).
+    #[must_use]
+    pub fn banner_label(&self, position: &PositionState) -> String {
+        const MAX_SHOWN: usize = 4;
+        if !self.is_active() {
+            return String::new();
+        }
+        if self.all_legal_moves_excluded(position) {
+            return "All legal moves excluded".to_owned();
+        }
+        let (prefix, moves) = match self {
+            Self::All => return String::new(),
+            Self::Focus(moves) => ("Focus", moves.as_slice()),
+            Self::Exclude(moves) => ("Exclude", moves.as_slice()),
+        };
+        let sans: Vec<String> = moves
+            .iter()
+            .take(MAX_SHOWN)
+            .map(|uci| format_uci_san(position, uci))
+            .collect();
+        if moves.len() > MAX_SHOWN {
+            let extra = moves.len() - MAX_SHOWN;
+            format!("{prefix} ({}): {}, +{extra}", moves.len(), sans.join(", "))
+        } else {
+            format!("{prefix}: {}", sans.join(", "))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,5 +1368,99 @@ mod tests {
         });
         assert!(cache.restricted(root).expect("rest2").lines.is_empty());
         assert_eq!(cache.get(root), Some(&normal_before));
+    }
+
+    #[test]
+    fn search_focus_transitions_chess960_and_banner_formatting() {
+        let start = PositionState::initial();
+        let mut focus = SearchFocus::default();
+        assert!(!focus.is_active());
+        assert_eq!(focus.allowed_moves(&start), None);
+        assert_eq!(focus.banner_kind(&start), SearchFocusBannerKind::None);
+        assert_eq!(focus.banner_label(&start), "");
+
+        // Illegal moves are rejected without changing state.
+        assert_eq!(focus.focus_only(&start, "e2e5"), None);
+        assert_eq!(focus.exclude_move(&start, "notamove"), None);
+        assert!(!focus.is_active());
+
+        // Focus only on e4, then add d4 to focus.
+        assert_eq!(focus.focus_only(&start, "e2e4"), Some(true));
+        assert_eq!(focus.focus_only(&start, "e2e4"), Some(false));
+        assert!(focus.is_sole_focus(&start, "e2e4"));
+        assert_eq!(focus.banner_kind(&start), SearchFocusBannerKind::Focus);
+        assert_eq!(focus.banner_label(&start), "Focus: e4");
+        assert_eq!(focus.allowed_moves(&start), Some(vec!["e2e4".to_owned()]));
+
+        assert_eq!(focus.add_focus(&start, "d2d4"), Some(true));
+        assert_eq!(focus.add_focus(&start, "d2d4"), Some(false));
+        assert!(!focus.is_sole_focus(&start, "e2e4"));
+        assert_eq!(focus.banner_label(&start), "Focus: e4, d4");
+        assert_eq!(
+            focus.allowed_moves(&start),
+            Some(vec!["d2d4".to_owned(), "e2e4".to_owned()])
+        );
+
+        // Excluding one move from a multi-move Focus shrinks Focus; excluding the last focused
+        // move switches cleanly into Exclude([move]).
+        assert_eq!(focus.exclude_move(&start, "e2e4"), Some(true));
+        assert_eq!(focus, SearchFocus::Focus(vec!["d2d4".to_owned()]));
+        assert_eq!(focus.exclude_move(&start, "d2d4"), Some(true));
+        assert_eq!(focus, SearchFocus::Exclude(vec!["d2d4".to_owned()]));
+        assert_eq!(focus.banner_kind(&start), SearchFocusBannerKind::Exclude);
+        assert_eq!(focus.banner_label(&start), "Exclude: d4");
+
+        // Excluding > 4 moves formats compactly with `+N`.
+        for uci in ["e2e4", "g1f3", "c2c4", "b1c3"] {
+            assert_eq!(focus.exclude_move(&start, uci), Some(true));
+        }
+        assert_eq!(
+            focus.banner_label(&start),
+            "Exclude (5): d4, e4, Nf3, c4, +1"
+        );
+        let allowed = focus.allowed_moves(&start).expect("allowed moves");
+        assert_eq!(allowed.len(), 15);
+        assert!(!allowed.contains(&"e2e4".to_owned()));
+        assert!(!allowed.contains(&"d2d4".to_owned()));
+
+        assert!(focus.clear());
+        assert!(!focus.clear());
+        assert!(!focus.is_active());
+
+        // All legal moves excluded detection on a 2-legal-move endgame position.
+        let two_moves = PositionState::from_fen(
+            "7k/8/5K2/8/8/8/P7/8 b - - 0 1",
+            luft_core::CastlingMode::Standard,
+        )
+        .expect("two-move fen");
+        let mut legal = two_moves.legal_uci_moves();
+        legal.sort();
+        assert_eq!(legal, vec!["h8g8".to_owned(), "h8h7".to_owned()]);
+        assert_eq!(focus.exclude_move(&two_moves, "h8g8"), Some(true));
+        assert!(!focus.all_legal_moves_excluded(&two_moves));
+        assert_eq!(
+            focus.allowed_moves(&two_moves),
+            Some(vec!["h8h7".to_owned()])
+        );
+        assert_eq!(focus.exclude_move(&two_moves, "h8h7"), Some(true));
+        assert!(focus.all_legal_moves_excluded(&two_moves));
+        assert_eq!(focus.allowed_moves(&two_moves), Some(Vec::new()));
+        assert_eq!(
+            focus.banner_kind(&two_moves),
+            SearchFocusBannerKind::AllExcluded
+        );
+        assert_eq!(focus.banner_label(&two_moves), "All legal moves excluded");
+
+        // Chess960 castling canonicalizes to king-onto-rook UCI (`e1h1`) and formats SAN `O-O`.
+        let c960 = PositionState::from_fen(
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+            luft_core::CastlingMode::Chess960,
+        )
+        .expect("chess960 fen");
+        let mut c960_focus = SearchFocus::All;
+        assert_eq!(c960_focus.focus_only(&c960, "e1h1"), Some(true));
+        assert_eq!(c960_focus.moves(), &["e1h1".to_owned()]);
+        assert_eq!(c960_focus.banner_label(&c960), "Focus: O-O");
+        assert_eq!(format_uci_san(&c960, "e1h1"), "O-O");
     }
 }

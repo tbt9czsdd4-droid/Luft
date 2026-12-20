@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use luft::{
-    APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisRowView, AnimationChange,
-    AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots, AssetSource,
-    BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
+    APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisContextCommand, AnalysisRowView,
+    AnimationChange, AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots,
+    AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
     BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore,
     DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
     EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
@@ -25,18 +25,19 @@ use luft::{
     KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_ANIMATED_PIECES,
     MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveAnimation,
-    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, PIECE_CODES, PathPickTarget,
-    PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov, ShortcutCategory, ShortcutScope,
-    StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest, VisionWorker,
-    WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
-    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
-    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
-    format_loss, format_node_limit_input, format_progress, format_visit_share_percent,
-    hover_is_valid, hovered_preview, infer_engine_name_from_path, inferred_engine_kind,
-    nibbler_default_for_option, normalize_uci_option_override, option_invalidates_analysis_cache,
-    outside_coordinate_labels, parse_chess_url, parse_cli_args, parse_engine_node_limit,
-    parse_image_file_paste, parse_loss_input, parse_node_limit, parse_smart_paste,
-    parse_spin_input, parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
+    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, NodeAnalysis, PIECE_CODES,
+    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
+    SearchFocusBannerKind, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue,
+    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, WindowConfig, arrow_layer_styled,
+    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
+    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
+    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
+    format_progress, format_uci_san, format_visit_share_percent, hover_is_valid, hovered_preview,
+    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
+    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_image_file_paste,
+    parse_loss_input, parse_node_limit, parse_smart_paste, parse_spin_input,
+    parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
     piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
     project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
     project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
@@ -1622,6 +1623,7 @@ impl UiController {
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
+        window.set_menu_has_search_focus(menu.has_search_focus);
         window.set_menu_engine_io_logging(menu.engine_io_logging);
         window.set_menu_show_engine_stats(menu.show_engine_stats);
         window.set_menu_show_engine_arrows(menu.show_engine_arrows);
@@ -1719,15 +1721,38 @@ impl UiController {
         );
     }
 
-    /// Analysis panel: name, state, progress, quick MultiPV stepper, and ranked lines of the current node.
-    fn sync_analysis_view(&mut self, window: &MainWindow) {
+    /// Active analysis entry to display for the current position (transient restricted slot while
+    /// a `searchmoves` Focus/Exclude filter is active, normal cache slot otherwise).
+    fn current_node_analysis(&self) -> Option<&NodeAnalysis> {
         let current = self.state.current_node_id();
+        if self.state.search_focus().is_active() {
+            if self.state.search_focus_all_excluded() {
+                None
+            } else {
+                self.analysis.restricted(current)
+            }
+        } else {
+            self.analysis.get(current)
+        }
+    }
+
+    /// Analysis panel: name, state, progress, active filter pill, quick MultiPV stepper, and ranked lines.
+    fn sync_analysis_view(&mut self, window: &MainWindow) {
+        let position = self.state.current_position();
+        let focus = self.state.search_focus();
+        let focus_active = focus.is_active();
+        let all_excluded = focus.all_legal_moves_excluded(position);
+        let banner_kind = focus.banner_kind(position);
+        let banner_label = focus.banner_label(position);
+        let displayed_analysis = self.current_node_analysis().cloned();
+
         let header_status = if let Some(session) = &self.engine {
-            Some(format!(
-                "{} · {}",
-                session.display_name(),
+            let state_label = if all_excluded {
+                "paused"
+            } else {
                 session.state_label()
-            ))
+            };
+            Some(format!("{} · {state_label}", session.display_name()))
         } else if let Some(batch) = &self.active_batch {
             let state = if batch.cancelling {
                 "cancelling"
@@ -1736,15 +1761,22 @@ impl UiController {
             };
             Some(format!("{} · {state}", batch.engine_name))
         } else if let Some(name) = self.last_analysis_engine_name.as_deref()
-            && self.analysis.get(current).is_some()
+            && (displayed_analysis.is_some() || focus_active)
         {
             Some(format!("{name} · cached"))
+        } else if focus_active {
+            Some("Engine · filtered".to_owned())
         } else {
             None
         };
 
         let Some(mut status) = header_status else {
             window.set_engine_visible(false);
+            window.set_search_focus_active(false);
+            window.set_search_focus_kind(SearchFocusBannerKind::None.code());
+            window.set_search_focus_label(SharedString::new());
+            window.set_analysis_empty_text(SharedString::from("No analysis for this position"));
+            window.set_menu_can_exclude_top_move(false);
             window.set_engine_multipv_visible(false);
             window.set_engine_multipv_can_decrease(false);
             window.set_engine_multipv_can_increase(false);
@@ -1754,6 +1786,20 @@ impl UiController {
             return;
         };
         window.set_engine_visible(true);
+        window.set_search_focus_active(focus_active);
+        window.set_search_focus_kind(banner_kind.code());
+        window.set_search_focus_label(SharedString::from(banner_label));
+        let empty_text = if all_excluded {
+            "All legal moves are excluded — click Clear to resume"
+        } else if focus_active && !self.state.analysis_enabled() {
+            "Move filter active — press Space to analyse"
+        } else if self.state.analysis_enabled() {
+            "Waiting for engine output…"
+        } else {
+            "No analysis for this position"
+        };
+        window.set_analysis_empty_text(SharedString::from(empty_text));
+
         let active_multipv = self.active_multipv_state();
         match &active_multipv {
             Some(mpv) => {
@@ -1773,7 +1819,7 @@ impl UiController {
             .and_then(|mpv| usize::try_from(mpv.current).ok())
             .map_or(MAX_ANALYSIS_ROWS, |n| MAX_ANALYSIS_ROWS.max(n));
         self.analysis_rows.clear();
-        if let Some(analysis) = self.analysis.get(current) {
+        if let Some(analysis) = &displayed_analysis {
             let progress = format_progress(analysis);
             if !progress.is_empty() {
                 status.push_str(" · ");
@@ -1781,7 +1827,7 @@ impl UiController {
             }
             self.analysis_rows = project_analysis_rows(
                 analysis,
-                self.state.current_position(),
+                position,
                 row_limit,
                 PV_MOVES,
                 self.state.show_engine_stats(),
@@ -1808,9 +1854,13 @@ impl UiController {
                     stat: SharedString::from(row.stat.as_str()),
                     moves: ModelRc::from(Rc::clone(moves)),
                     stats: SharedString::from(row.stats.as_str()),
+                    is_focused: focus.is_sole_focus(position, &row.uci),
                 }
             })
             .collect();
+        window.set_menu_can_exclude_top_move(
+            self.active_batch.is_none() && !self.analysis_rows.is_empty(),
+        );
         update_model_in_place(&self.analysis_rows_model, rows);
         window.set_engine_status(SharedString::from(status));
         self.sync_line_preview(window);
@@ -1854,19 +1904,32 @@ impl UiController {
         }
     }
 
-    /// Plays the first move of the current node's analysis line of 0-based `rank`, if any.
+    /// Plays the first move of the current node's displayed analysis line of 0-based `rank`, if any.
     fn play_engine_line(&mut self, rank: usize, window: &MainWindow) {
-        let first_move = self
-            .analysis
-            .get(self.state.current_node_id())
-            .and_then(|analysis| {
-                analysis
-                    .ranked_lines()
-                    .get(rank)
-                    .map(|l| l.first_move.clone())
-            });
+        let first_move = self.current_node_analysis().and_then(|analysis| {
+            analysis
+                .ranked_lines()
+                .get(rank)
+                .map(|l| l.first_move.clone())
+        });
         if let Some(uci) = first_move {
             self.dispatch(window, Action::PlayUciLine(vec![uci]));
+        }
+    }
+
+    /// Excludes the top ranked move of the current node's displayed analysis, if any.
+    fn exclude_top_search_move(&mut self, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            return;
+        }
+        let top_move = self.current_node_analysis().and_then(|analysis| {
+            analysis
+                .ranked_lines()
+                .first()
+                .map(|l| l.first_move.clone())
+        });
+        if let Some(uci) = top_move {
+            self.dispatch(window, Action::ExcludeSearchMove(uci));
         }
     }
 
@@ -1915,15 +1978,14 @@ impl UiController {
         }
     }
 
-    /// Engine arrows (outlines and head labels) of the current node's analysis.
+    /// Engine arrows (outlines and head labels) of the current node's displayed analysis.
     fn sync_engine_arrows(&mut self, _window: &MainWindow) {
         let active_multipv = self
             .active_multipv_state()
             .and_then(|mpv| usize::try_from(mpv.current).ok());
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
-            .analysis
-            .get(self.state.current_node_id())
+            .current_node_analysis()
             .filter(|_| self.state.show_engine_arrows() && self.preview.is_none())
             .map(|analysis| {
                 let mut options = self
@@ -1959,12 +2021,9 @@ impl UiController {
         self.head_moves = layer.head_moves;
     }
 
-    /// Evaluation bar of the current node's analysis (neutral without one).
+    /// Evaluation bar of the current node's displayed analysis (neutral without one).
     fn sync_eval_bar(&mut self, window: &MainWindow) {
-        let view = eval_bar_view(
-            self.analysis.get(self.state.current_node_id()),
-            self.state.board_flipped(),
-        );
+        let view = eval_bar_view(self.current_node_analysis(), self.state.board_flipped());
         let bar = EvalBar {
             visible: self.state.show_eval_bar(),
             left: self.state.eval_bar_side() == EvalBarSide::Left,
@@ -2149,8 +2208,8 @@ impl UiController {
         }
     }
 
-    /// Search for the displayed node with the session profile's effective node limit
-    /// (`None` if game over).
+    /// Search for the displayed node with the session profile's effective node limit and active
+    /// `searchmoves` Focus/Exclude filter (`None` if game over or all legal moves are excluded).
     fn search_request(&self) -> Option<SearchRequest> {
         let session = self.engine.as_ref()?;
         let config = self.config.config();
@@ -2158,12 +2217,17 @@ impl UiController {
             .engine_by_id(session.profile_id())
             .and_then(|profile| config.effective_node_limit_for(profile));
         let tree = self.state.tree();
-        SearchRequest::for_node(
-            tree,
-            self.state.current_node_id(),
-            SearchLimit::from_node_limit(node_limit),
-        )
-        .unwrap_or_else(|err| {
+        let node = self.state.current_node_id();
+        let limit = SearchLimit::from_node_limit(node_limit);
+        let result = match self
+            .state
+            .search_focus()
+            .allowed_moves(self.state.current_position())
+        {
+            None => SearchRequest::for_node(tree, node, limit),
+            Some(allowed) => SearchRequest::for_node_with_searchmoves(tree, node, limit, allowed),
+        };
+        result.unwrap_or_else(|err| {
             eprintln!("luft: cannot analyse this node: {err}");
             None
         })
@@ -2533,8 +2597,10 @@ impl UiController {
                 }
             };
 
-        // Close dialog and pause any active interactive analysis.
+        // Close dialog and pause any active interactive analysis / move filters.
         self.state.apply(Action::CloseGameAnalysis);
+        self.state.apply(Action::ClearSearchFocus);
+        self.analysis.clear_restricted();
         self.sync_game_analysis_dialog(window, false);
         if self.state.analysis_enabled() {
             self.state.apply(Action::SetAnalysis(false));
@@ -5691,6 +5757,69 @@ impl UiController {
         }
     }
 
+    fn prepare_analysis_context_menu(&self, row: usize, window: &MainWindow) {
+        if self.active_batch.is_none()
+            && let Some(entry) = self.analysis_rows.get(row)
+            && !entry.uci.is_empty()
+        {
+            let position = self.state.current_position();
+            let focus = self.state.search_focus();
+            let san = format_uci_san(position, &entry.uci);
+            window.set_analysis_context_uci(SharedString::from(entry.uci.as_str()));
+            window.set_analysis_context_san(SharedString::from(san));
+            window.set_analysis_context_can_focus(!focus.is_sole_focus(position, &entry.uci));
+            window.set_analysis_context_can_exclude(true);
+            window.set_analysis_context_has_filter(focus.is_active());
+        } else {
+            window.set_analysis_context_uci(SharedString::new());
+            window.set_analysis_context_san(SharedString::new());
+            window.set_analysis_context_can_focus(false);
+            window.set_analysis_context_can_exclude(false);
+            window.set_analysis_context_has_filter(self.state.search_focus().is_active());
+        }
+    }
+
+    fn handle_analysis_context_action(&mut self, uci: &str, command_id: &str, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            return;
+        }
+        let Some(cmd) = AnalysisContextCommand::from_id(command_id) else {
+            return;
+        };
+        if uci.is_empty() && !matches!(cmd, AnalysisContextCommand::ClearFilter) {
+            return;
+        }
+        self.dispatch(window, cmd.to_action(uci.to_owned()));
+    }
+
+    fn handle_analysis_row_focus_click(&mut self, row: usize, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            return;
+        }
+        let Some(uci) = self.analysis_rows.get(row).map(|r| r.uci.clone()) else {
+            return;
+        };
+        if self
+            .state
+            .search_focus()
+            .is_sole_focus(self.state.current_position(), &uci)
+        {
+            self.dispatch(window, Action::ClearSearchFocus);
+        } else {
+            self.dispatch(window, Action::FocusSearchMove(uci));
+        }
+    }
+
+    fn handle_analysis_row_exclude_click(&mut self, row: usize, window: &MainWindow) {
+        if self.active_batch.is_some() {
+            return;
+        }
+        let Some(uci) = self.analysis_rows.get(row).map(|r| r.uci.clone()) else {
+            return;
+        };
+        self.dispatch(window, Action::ExcludeSearchMove(uci));
+    }
+
     fn apply_effects(&mut self, effects: &[Effect], window: &MainWindow) {
         self.apply_effects_with_policy(effects, window, AnimationPolicy::AnimateSinglePly);
     }
@@ -5713,6 +5842,7 @@ impl UiController {
         let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
         let mut play_engine_line = None;
+        let mut exclude_top_move = false;
         let mut step_multipv: Option<i64> = None;
         let mut cancel_batch = false;
         let mut fetch_link: Option<ChessLink> = None;
@@ -5762,7 +5892,8 @@ impl UiController {
                         batch.follow_board = false;
                         self.sync_batch_progress(window);
                     }
-                    // The board shows the new position, not a preview from the old one.
+                    // The board shows the new position, not a preview or restricted search from the old one.
+                    self.analysis.clear_restricted();
                     self.line_hover = None;
                     self.preview = None;
                     needs_board = true;
@@ -5773,6 +5904,15 @@ impl UiController {
                     needs_engine = true;
                     needs_board = true;
                 }
+                Effect::SyncSearchFocus => {
+                    self.analysis.clear_restricted();
+                    self.line_hover = None;
+                    self.preview = None;
+                    needs_engine = true;
+                    needs_board = true;
+                    needs_analysis_view = true;
+                }
+                Effect::ExcludeTopSearchMove => exclude_top_move = true,
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::SyncEngineIoLog => self.sync_engine_io_logging(window),
@@ -6035,6 +6175,9 @@ impl UiController {
         }
         if let Some(rank) = play_engine_line {
             self.play_engine_line(rank, window);
+        }
+        if exclude_top_move {
+            self.exclude_top_search_move(window);
         }
         if let Some(delta) = step_multipv {
             self.step_active_multipv(delta, window);
@@ -6551,6 +6694,73 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             let mut ctrl = controller.borrow_mut();
             if !ctrl.state.modal_open() {
                 ctrl.play_shown_line(row, plies, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_row_focus_clicked(move |row| {
+            let (Some(win), Ok(row)) = (win_weak.upgrade(), usize::try_from(row)) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.modal_open() {
+                ctrl.handle_analysis_row_focus_click(row, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_row_exclude_clicked(move |row| {
+            let (Some(win), Ok(row)) = (win_weak.upgrade(), usize::try_from(row)) else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.modal_open() {
+                ctrl.handle_analysis_row_exclude_click(row, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_context_menu_prepare(move |row| {
+            let (Some(win), Ok(row)) = (win_weak.upgrade(), usize::try_from(row)) else {
+                return;
+            };
+            controller.borrow().prepare_analysis_context_menu(row, &win);
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_analysis_context_action(move |uci, command_id| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.modal_open() {
+                ctrl.handle_analysis_context_action(uci.as_str(), command_id.as_str(), &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_search_focus_clear_clicked(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.modal_open() {
+                ctrl.dispatch(&win, Action::ClearSearchFocus);
             }
         });
     }
@@ -17231,6 +17441,411 @@ mod tests {
         assert!(controller.borrow().is_engine_poll_timer_running());
         controller.borrow_mut().poll_engine(&window);
         assert!(!controller.borrow().is_engine_poll_timer_running());
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_search_focus_exclude_and_context_menu_workflow() {
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("search_focus_exclude_workflow");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/fake/stockfish"),
+                args: Vec::new(),
+                kind: EngineKindOverride::Auto,
+                node_limit: None,
+                nibbler_defaults: false,
+                uci_options: BTreeMap::new(),
+            })
+            .expect("add stockfish profile");
+        cfg_store.set_active_engine("sf").expect("set active");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let launched_for_factory = Rc::clone(&launched);
+        let link_for_factory = link.clone();
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        let root = controller.borrow().state.current_node_id();
+
+        // Start continuous analysis (`Space`) and bring mock Stockfish to Ready.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleAnalysis);
+        let tx = launched.borrow()[0].clone();
+        tx.send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(link.take().iter().any(|l| l == "go infinite"));
+
+        // Feed 3 candidate lines into normal analysis.
+        for info in [
+            "info depth 16 multipv 1 score cp 35 pv e2e4 e7e5",
+            "info depth 16 multipv 2 score cp 25 pv d2d4 d7d5",
+            "info depth 16 multipv 3 score cp 20 pv g1f3 g8f6",
+        ] {
+            tx.send(EngineEvent::Line(parse_line(info)))
+                .expect("send info");
+        }
+        controller.borrow_mut().poll_engine(&window);
+
+        assert!(!window.get_search_focus_active());
+        assert!(!window.get_menu_has_search_focus());
+        assert!(window.get_menu_can_exclude_top_move());
+        assert_eq!(window.get_analysis_rows().row_count(), 3);
+        assert_eq!(window.get_engine_arrows().row_count(), 3);
+        let normal_cached = controller
+            .borrow()
+            .analysis
+            .get(root)
+            .expect("normal cache")
+            .clone();
+
+        // Prepare context menu on row 1 (`d2d4` -> `d4`) and invoke Focus.
+        window.invoke_analysis_context_menu_prepare(1);
+        assert_eq!(window.get_analysis_context_uci().as_str(), "d2d4");
+        assert_eq!(window.get_analysis_context_san().as_str(), "d4");
+        assert!(window.get_analysis_context_can_focus());
+        assert!(window.get_analysis_context_can_exclude());
+        assert!(!window.get_analysis_context_has_filter());
+
+        window.invoke_analysis_context_action(
+            SharedString::from("d2d4"),
+            SharedString::from("focus"),
+        );
+        assert!(window.get_search_focus_active());
+        assert_eq!(
+            window.get_search_focus_kind(),
+            SearchFocusBannerKind::Focus.code()
+        );
+        assert_eq!(window.get_search_focus_label().as_str(), "Focus: d4");
+        assert!(window.get_menu_has_search_focus());
+        // Old normal rows/arrows are immediately cleared while awaiting restricted output.
+        assert_eq!(window.get_analysis_rows().row_count(), 0);
+        assert_eq!(window.get_engine_arrows().row_count(), 0);
+        assert!(link.take().iter().any(|l| l == "stop"));
+
+        // Finish previous search -> engine launches `go infinite searchmoves d2d4`.
+        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        assert!(
+            sent.iter().any(|l| l == "go infinite searchmoves d2d4"),
+            "expected restricted go command, got: {sent:?}"
+        );
+
+        // Restricted output populates panel & arrows with ONLY `d2d4` without polluting normal cache.
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 18 multipv 1 score cp 28 pv d2d4 d7d5",
+        )))
+        .expect("send restricted info");
+        controller.borrow_mut().poll_engine(&window);
+        assert_eq!(window.get_analysis_rows().row_count(), 1);
+        let focused_row = window.get_analysis_rows().row_data(0).expect("focused row");
+        assert_eq!(focused_row.uci.as_str(), "d2d4");
+        assert!(focused_row.is_focused);
+        assert_eq!(window.get_engine_arrows().row_count(), 1);
+        let normal_after = controller
+            .borrow()
+            .analysis
+            .get(root)
+            .expect("normal cache preserved")
+            .clone();
+        assert!(!normal_after.running);
+        assert_eq!(normal_after.lines, normal_cached.lines);
+        assert_eq!(normal_after.depth, normal_cached.depth);
+
+        // Context menu on sole focused row disables Focus and enables Clear Move Filter.
+        window.invoke_analysis_context_menu_prepare(0);
+        assert!(!window.get_analysis_context_can_focus());
+        assert!(window.get_analysis_context_has_filter());
+
+        // Clicking the lit inline Focus button toggles focus back off -> restores normal cache at once.
+        window.invoke_analysis_row_focus_clicked(0);
+        assert!(!window.get_search_focus_active());
+        assert!(!window.get_menu_has_search_focus());
+        assert_eq!(window.get_analysis_rows().row_count(), 3);
+        assert_eq!(window.get_engine_arrows().row_count(), 3);
+        assert!(link.take().iter().any(|l| l == "stop"));
+        tx.send(EngineEvent::Line(parse_line("bestmove d2d4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(link.take().iter().any(|l| l == "go infinite"));
+        // Refill normal cache for alpha-beta restart.
+        for info in [
+            "info depth 16 multipv 1 score cp 35 pv e2e4 e7e5",
+            "info depth 16 multipv 2 score cp 25 pv d2d4 d7d5",
+            "info depth 16 multipv 3 score cp 20 pv g1f3 g8f6",
+        ] {
+            tx.send(EngineEvent::Line(parse_line(info)))
+                .expect("send info");
+        }
+        controller.borrow_mut().poll_engine(&window);
+
+        // Inline Exclude on row 0 (`e2e4`) excludes `e4` and sends 19 searchmoves without `e2e4`.
+        window.invoke_analysis_row_exclude_clicked(0);
+        assert!(window.get_search_focus_active());
+        assert_eq!(
+            window.get_search_focus_kind(),
+            SearchFocusBannerKind::Exclude.code()
+        );
+        assert_eq!(window.get_search_focus_label().as_str(), "Exclude: e4");
+        let _ = link.take();
+        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        let go_cmd = sent
+            .iter()
+            .find(|l| l.starts_with("go infinite searchmoves "))
+            .expect("restricted exclude go command");
+        let moves: Vec<&str> = go_cmd
+            .strip_prefix("go infinite searchmoves ")
+            .expect("prefix")
+            .split_whitespace()
+            .collect();
+        assert_eq!(moves.len(), 19);
+        assert!(!moves.contains(&"e2e4"));
+        assert!(moves.contains(&"d2d4"));
+
+        // Feed restricted output (`d2d4`, `g1f3`), then quick-exclude top move via Engine menu.
+        for info in [
+            "info depth 15 multipv 1 score cp 22 pv d2d4 d7d5",
+            "info depth 15 multipv 2 score cp 18 pv g1f3 g8f6",
+        ] {
+            tx.send(EngineEvent::Line(parse_line(info)))
+                .expect("send restricted info");
+        }
+        controller.borrow_mut().poll_engine(&window);
+        window.invoke_menu_action(SharedString::from("exclude-top-search-move"));
+        assert_eq!(window.get_search_focus_label().as_str(), "Exclude: e4, d4");
+        let _ = link.take();
+        tx.send(EngineEvent::Line(parse_line("bestmove d2d4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        let go_cmd = sent
+            .iter()
+            .find(|l| l.starts_with("go infinite searchmoves "))
+            .expect("second restricted exclude go command");
+        let moves: Vec<&str> = go_cmd
+            .strip_prefix("go infinite searchmoves ")
+            .expect("prefix")
+            .split_whitespace()
+            .collect();
+        assert_eq!(moves.len(), 18);
+        assert!(!moves.contains(&"e2e4"));
+        assert!(!moves.contains(&"d2d4"));
+
+        // Feed restricted output (`g1f3`), then play top filtered line (`F1`) -> filter auto-resets!
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 14 multipv 1 score cp 18 pv g1f3 g8f6",
+        )))
+        .expect("send g1f3 info");
+        controller.borrow_mut().poll_engine(&window);
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlayEngineLine(0));
+        assert!(!window.get_search_focus_active());
+        assert!(!controller.borrow().state.search_focus().is_active());
+        assert_eq!(
+            controller
+                .borrow()
+                .state
+                .current_node()
+                .incoming()
+                .expect("incoming")
+                .uci,
+            "g1f3"
+        );
+        let _ = link.take();
+        tx.send(EngineEvent::Line(parse_line("bestmove g1f3")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        assert!(sent.iter().any(|l| l == "position startpos moves g1f3"));
+        assert!(sent.iter().any(|l| l == "go infinite"));
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_search_focus_all_legal_moves_excluded_pauses_and_resumes_on_clear() {
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("search_focus_all_excluded");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/fake/stockfish"),
+                args: Vec::new(),
+                kind: EngineKindOverride::Auto,
+                node_limit: None,
+                nibbler_defaults: false,
+                uci_options: BTreeMap::new(),
+            })
+            .expect("add stockfish profile");
+        cfg_store.set_active_engine("sf").expect("set active");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let launched_for_factory = Rc::clone(&launched);
+        let link_for_factory = link.clone();
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Load a 2-legal-move position (`h8g8`, `h8h7`) and start analysis.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "7k/8/5K2/8/8/8/P7/8 b - - 0 1".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+        );
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleAnalysis);
+        let tx = launched.borrow()[0].clone();
+        tx.send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(link.take().iter().any(|l| l == "go infinite"));
+
+        // Exclude first legal move -> searches only `h8h7`.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ExcludeSearchMove("h8g8".to_owned()));
+        let _ = link.take();
+        tx.send(EngineEvent::Line(parse_line("bestmove h8g8")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(
+            link.take()
+                .iter()
+                .any(|l| l == "go infinite searchmoves h8h7")
+        );
+
+        // Exclude the remaining legal move -> gracefully pauses engine with hint.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ExcludeSearchMove("h8h7".to_owned()));
+        assert!(window.get_search_focus_active());
+        assert_eq!(
+            window.get_search_focus_kind(),
+            SearchFocusBannerKind::AllExcluded.code()
+        );
+        assert_eq!(
+            window.get_search_focus_label().as_str(),
+            "All legal moves excluded"
+        );
+        assert!(window.get_engine_status().as_str().contains("paused"));
+        assert!(
+            window
+                .get_analysis_empty_text()
+                .as_str()
+                .contains("All legal moves are excluded")
+        );
+        assert_eq!(window.get_analysis_rows().row_count(), 0);
+        assert_eq!(window.get_engine_arrows().row_count(), 0);
+        assert!(link.take().iter().any(|l| l == "stop"));
+
+        // After `bestmove`, no new `go` is sent and the engine timer stops at idle.
+        tx.send(EngineEvent::Line(parse_line("bestmove h8h7")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(link.take().is_empty());
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(controller.borrow().state.analysis_enabled());
+
+        // Clicking Clear on the pill banner immediately resumes normal unrestricted search!
+        window.invoke_search_focus_clear_clicked();
+        assert!(!window.get_search_focus_active());
+        assert!(controller.borrow().is_engine_poll_timer_running());
+        let sent = link.take();
+        assert!(sent.iter().any(|l| l == "go infinite"));
 
         controller.borrow_mut().stop_all_timers();
         let _ = std::fs::remove_dir_all(dir);

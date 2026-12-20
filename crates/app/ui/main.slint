@@ -139,6 +139,7 @@ export struct AnalysisRow {
     stat: string,
     moves: [PvMove],
     stats: string,
+    is-focused: bool,
 }
 
 export struct EngineMenuItem {
@@ -497,6 +498,13 @@ export component MainWindow inherits Window {
     in property <bool> context-menu-can-set-nag: false;
     in property <int> context-menu-nag: 0;
 
+    // Analysis-row right-click ContextMenu state (populated synchronously before `show()`).
+    in property <string> analysis-context-uci: "";
+    in property <string> analysis-context-san: "";
+    in property <bool> analysis-context-can-focus: false;
+    in property <bool> analysis-context-can-exclude: false;
+    in property <bool> analysis-context-has-filter: false;
+
     // Menu bar state projected from Rust `MenuState`.
     in property <bool> menu-has-multiple-games: false;
     in-out property <bool> menu-board-flipped: false;
@@ -509,6 +517,8 @@ export component MainWindow inherits Window {
     in property <bool> menu-is-in-variation: false;
     in property <bool> menu-can-delete-from-here: false;
     in-out property <bool> menu-analysis-enabled: false;
+    in property <bool> menu-has-search-focus: false;
+    in property <bool> menu-can-exclude-top-move: false;
     in-out property <bool> menu-engine-io-logging: false;
     in property <[EngineMenuItem]> engine-profiles;
     in property <string> active-engine-name: "";
@@ -522,9 +532,15 @@ export component MainWindow inherits Window {
     in-out property <bool> menu-show-eval-bar: true;
     in property <[MenuChoice]> eval-bar-side-choices;
 
-    // Analysis panel: engine status (name · state · progress), quick MultiPV stepper, and ranked lines.
+    // Analysis panel: engine status (name · state · progress), active searchmoves filter pill,
+    // quick MultiPV stepper, and ranked lines.
     in property <bool> engine-visible: false;
     in property <string> engine-status: "";
+    in property <bool> search-focus-active: false;
+    // 0 = none, 1 = Focus, 2 = Exclude, 3 = AllExcluded
+    in property <int> search-focus-kind: 0;
+    in property <string> search-focus-label: "";
+    in property <string> analysis-empty-text: "No analysis for this position";
     in property <bool> engine-multipv-visible: false;
     in property <int> engine-multipv-value: 3;
     in property <bool> engine-multipv-can-decrease: false;
@@ -536,6 +552,12 @@ export component MainWindow inherits Window {
     callback analysis-line-unhovered(/* row */ int, /* plies */ int);
     // Play row `row`'s line up to move `plies`.
     callback analysis-line-clicked(/* row */ int, /* plies */ int);
+    // Analysis-row Focus/Exclude inline actions, right-click context menu, and Clear pill button.
+    callback analysis-row-focus-clicked(/* row */ int);
+    callback analysis-row-exclude-clicked(/* row */ int);
+    callback analysis-context-menu-prepare(/* row */ int);
+    callback analysis-context-action(/* uci */ string, /* command */ string);
+    callback search-focus-clear-clicked();
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
@@ -734,6 +756,14 @@ export component MainWindow inherits Window {
             key-handler.focus();
             root.move-context-menu-prepare(node-id);
             move-context-menu.show({ x: px, y: py });
+        }
+    }
+
+    function open-analysis-context-menu(row-index: int, px: length, py: length) {
+        if (row-index >= 0 && row-index < root.analysis-rows.length && !root.modal-open && !root.batch-running) {
+            key-handler.focus();
+            root.analysis-context-menu-prepare(row-index);
+            analysis-context-menu.show({ x: px, y: py });
         }
     }
 
@@ -1072,6 +1102,26 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-4");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Exclude Top Move";
+                enabled: !root.modal-open && root.menu-can-exclude-top-move;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("exclude-top-search-move");
+                }
+            }
+
+            MenuItem {
+                title: "Clear Move Filter";
+                enabled: !root.modal-open && root.menu-has-search-focus;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("clear-search-focus");
                 }
             }
 
@@ -1441,6 +1491,56 @@ export component MainWindow inherits Window {
                     activated => {
                         key-handler.focus();
                         root.move-context-action(root.context-menu-node-id, "delete-from-here");
+                    }
+                }
+            }
+        }
+
+        // Shared right-click ContextMenu for analysis-panel candidate move rows.
+        analysis-context-menu := ContextMenuArea {
+            x: 0px;
+            y: 0px;
+            width: 0px;
+            height: 0px;
+
+            Menu {
+                MenuItem {
+                    title: root.analysis-context-san != "" ? "Focus only on " + root.analysis-context-san : "Focus Only on Move";
+                    enabled: root.analysis-context-can-focus;
+                    activated => {
+                        key-handler.focus();
+                        root.analysis-context-action(root.analysis-context-uci, "focus");
+                    }
+                }
+
+                MenuItem {
+                    title: root.analysis-context-san != "" ? "Exclude " + root.analysis-context-san : "Exclude Move";
+                    enabled: root.analysis-context-can-exclude;
+                    activated => {
+                        key-handler.focus();
+                        root.analysis-context-action(root.analysis-context-uci, "exclude");
+                    }
+                }
+
+                MenuSeparator {}
+
+                MenuItem {
+                    title: root.analysis-context-san != "" ? "Play " + root.analysis-context-san : "Play Move";
+                    enabled: root.analysis-context-uci != "";
+                    activated => {
+                        key-handler.focus();
+                        root.analysis-context-action(root.analysis-context-uci, "play");
+                    }
+                }
+
+                MenuSeparator {}
+
+                MenuItem {
+                    title: "Clear Move Filter";
+                    enabled: root.analysis-context-has-filter;
+                    activated => {
+                        key-handler.focus();
+                        root.analysis-context-action(root.analysis-context-uci, "clear-filter");
                     }
                 }
             }
@@ -2075,11 +2175,11 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Analysis panel: engine status line + compact MultiPV stepper + ranked lines (scrolls past 6 rows).
+                // Analysis panel: engine status line + optional searchmoves filter pill + compact MultiPV stepper + ranked lines (scrolls past 6 rows).
                 if root.engine-visible : analysis-panel := Rectangle {
                     property <length> row-height: root.menu-show-engine-stats ? 36px : 22px;
                     property <int> visible-rows: Math.max(1, Math.min(root.analysis-rows.length, 6));
-                    property <length> list-y: 28px;
+                    property <length> list-y: root.search-focus-active ? 54px : 28px;
                     height: list-y + visible-rows * row-height + 6px;
                     background: #1a1e24;
 
@@ -2181,13 +2281,71 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // Active `searchmoves` Focus / Exclude pill banner with one-click Clear.
+                    if root.search-focus-active : Rectangle {
+                        x: 10px;
+                        y: 27px;
+                        width: parent.width - 20px;
+                        height: 22px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        background: root.search-focus-kind == 3 ? #341a20 : (root.search-focus-kind == 2 ? #2b2216 : #17273b);
+                        border-color: root.search-focus-kind == 3 ? #7f2f39 : (root.search-focus-kind == 2 ? #664c22 : #2e5682);
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.search-focus-label;
+                                color: root.search-focus-kind == 3 ? #fecdd3 : (root.search-focus-kind == 2 ? #fde68a : #bae6fd);
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                y: 3px;
+                                height: 16px;
+                                width: clear-filter-text.preferred-width + 12px;
+                                border-radius: 3px;
+                                background: clear-filter-touch.has-hover ? (root.search-focus-kind == 3 ? #6b2530 : (root.search-focus-kind == 2 ? #523d1b : #25476b)) : transparent;
+                                border-width: 1px;
+                                border-color: root.search-focus-kind == 3 ? #993b47 : (root.search-focus-kind == 2 ? #7a5c2a : #3b6ea5);
+
+                                clear-filter-text := Text {
+                                    text: "Clear";
+                                    color: #f1f5f9;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                clear-filter-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.search-focus-clear-clicked();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if root.analysis-rows.length == 0 : Text {
                         x: 12px;
                         y: list-y;
                         width: parent.width - 22px;
                         height: row-height;
-                        text: root.menu-analysis-enabled ? "Waiting for engine output…" : "No analysis for this position";
-                        color: #7c8798;
+                        text: root.analysis-empty-text;
+                        color: root.search-focus-kind == 3 ? #fda4af : #7c8798;
                         font-size: 11px;
                         vertical-alignment: center;
                         overflow: elide;
@@ -2210,7 +2368,27 @@ export component MainWindow inherits Window {
                             property <color> row-color: line-zone.has-hover ? #2c3542 : row-index == 0 ? #222934 : #1a1e24;
                             background: row-color;
 
-                            // Score and stat: hovering previews the whole displayed line.
+                            // Row background right-click target for opening the Focus/Exclude context menu.
+                            TouchArea {
+                                x: 109px;
+                                y: 0px;
+                                width: parent.width - (root.batch-running ? 114px : 152px);
+                                height: row-height;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.up
+                                        && event.button == PointerEventButton.right
+                                        && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                        && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                        root.open-analysis-context-menu(
+                                            row-index,
+                                            self.absolute-position.x + self.mouse-x - analysis-context-menu.absolute-position.x,
+                                            self.absolute-position.y + self.mouse-y - analysis-context-menu.absolute-position.y
+                                        );
+                                    }
+                                }
+                            }
+
+                            // Score and stat: hovering previews the whole displayed line; right-click opens context menu.
                             line-zone := TouchArea {
                                 x: 0px;
                                 y: 0px;
@@ -2221,6 +2399,18 @@ export component MainWindow inherits Window {
                                         root.analysis-line-hovered(row-index, 0);
                                     } else {
                                         root.analysis-line-unhovered(row-index, 0);
+                                    }
+                                }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.up
+                                        && event.button == PointerEventButton.right
+                                        && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                        && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                        root.open-analysis-context-menu(
+                                            row-index,
+                                            self.absolute-position.x + self.mouse-x - analysis-context-menu.absolute-position.x,
+                                            self.absolute-position.y + self.mouse-y - analysis-context-menu.absolute-position.y
+                                        );
                                     }
                                 }
                             }
@@ -2250,11 +2440,11 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
 
-                            // Line moves: hovering one previews the line up to it, clicking plays it.
+                            // Line moves: hovering one previews the line up to it, clicking plays it, right-clicking opens Focus/Exclude menu.
                             Rectangle {
                                 x: 109px;
                                 y: 0px;
-                                width: parent.width - 114px;
+                                width: parent.width - (root.batch-running ? 114px : 152px);
                                 height: 22px;
                                 clip: true;
 
@@ -2289,6 +2479,18 @@ export component MainWindow inherits Window {
                                                 key-handler.focus();
                                                 root.analysis-line-clicked(row-index, move-index + 1);
                                             }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.up
+                                                    && event.button == PointerEventButton.right
+                                                    && self.mouse-x >= 0px && self.mouse-x <= self.width
+                                                    && self.mouse-y >= 0px && self.mouse-y <= self.height) {
+                                                    root.open-analysis-context-menu(
+                                                        row-index,
+                                                        self.absolute-position.x + self.mouse-x - analysis-context-menu.absolute-position.x,
+                                                        self.absolute-position.y + self.mouse-y - analysis-context-menu.absolute-position.y
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2298,6 +2500,80 @@ export component MainWindow inherits Window {
                                     x: parent.width - self.width;
                                     width: 18px;
                                     background: @linear-gradient(90deg, row-color.transparentize(100%) 0%, row-color 100%);
+                                }
+                            }
+
+                            // Inline quick Focus (target ring) and Exclude (×) buttons for each candidate row.
+                            if !root.batch-running : HorizontalLayout {
+                                x: parent.width - 40px;
+                                y: 3px;
+                                width: 35px;
+                                height: 16px;
+                                spacing: 3px;
+
+                                Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 3px;
+                                    background: row.is-focused ? #1d4ed8 : (row-focus-touch.has-hover ? #25476b : transparent);
+                                    border-width: row.is-focused || row-focus-touch.has-hover ? 1px : 0px;
+                                    border-color: row.is-focused ? #60a5fa : #3b6ea5;
+
+                                    Rectangle {
+                                        x: 3px;
+                                        y: 3px;
+                                        width: 10px;
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        border-width: 1.5px;
+                                        border-color: row.is-focused ? #ffffff : (row-focus-touch.has-hover ? #93c5fd : #5a6577);
+                                        background: transparent;
+
+                                        Rectangle {
+                                            x: 3px;
+                                            y: 3px;
+                                            width: 4px;
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            background: row.is-focused ? #ffffff : (row-focus-touch.has-hover ? #93c5fd : #5a6577);
+                                        }
+                                    }
+
+                                    row-focus-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            key-handler.focus();
+                                            root.analysis-row-focus-clicked(row-index);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 3px;
+                                    background: row-exclude-touch.has-hover ? #5c282e : transparent;
+                                    border-width: row-exclude-touch.has-hover ? 1px : 0px;
+                                    border-color: #993b47;
+
+                                    Text {
+                                        text: "×";
+                                        color: row-exclude-touch.has-hover ? #fecdd3 : #5a6577;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                    }
+
+                                    row-exclude-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            key-handler.focus();
+                                            root.analysis-row-exclude-clicked(row-index);
+                                        }
+                                    }
                                 }
                             }
 

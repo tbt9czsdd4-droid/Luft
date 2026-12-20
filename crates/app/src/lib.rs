@@ -35,9 +35,10 @@ pub mod vision_worker;
 
 pub use action::Action;
 pub use analysis::{
-    AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, format_count,
-    format_lc0_stats, format_progress, format_san_line, format_score, format_score_for,
-    project_analysis_rows, san_line_moves,
+    AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, SearchFocus,
+    SearchFocusBannerKind, canonicalize_legal_uci, format_count, format_lc0_stats, format_progress,
+    format_san_line, format_score, format_score_for, format_uci_san, project_analysis_rows,
+    san_line_moves,
 };
 pub use animation::{
     AnimatedPiece, AnimatedSpriteView, AnimationChange, AnimationPolicy, AnimationTick,
@@ -112,8 +113,8 @@ pub use link_fetch::{
 };
 pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
 pub use menu::{
-    MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState, project_menu_state,
-    project_move_context_menu,
+    AnalysisContextCommand, MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState,
+    project_menu_state, project_move_context_menu,
 };
 pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,

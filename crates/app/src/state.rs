@@ -15,6 +15,7 @@ use luft_engine::BatchPositionResult;
 use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
 
 use crate::action::Action;
+use crate::analysis::SearchFocus;
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, ScorePov};
@@ -118,6 +119,12 @@ pub enum Effect {
     /// Play the first move of the current position's analysis line of this 0-based rank; the UI
     /// shell resolves the rank against its analysis cache and applies [`Action::PlayUciLine`].
     PlayEngineLine(usize),
+    /// Active per-position `searchmoves` Focus/Exclude filter changed; clear transient restricted
+    /// analysis, re-sync engine search, board arrows, eval bar, and analysis header pill.
+    SyncSearchFocus,
+    /// Exclude the top ranked move of the currently displayed analysis; the UI shell resolves the
+    /// top move against its analysis cache and applies [`Action::ExcludeSearchMove`].
+    ExcludeTopSearchMove,
     /// Step `MultiPV` by `delta` (`+1` or `-1`) on the active alpha-beta engine and persist it.
     StepMultiPv(i64),
     /// Analysis display options changed; re-render the analysis panel only.
@@ -172,6 +179,7 @@ pub struct AppState {
     score_pov: ScorePov,
     fast_image_paste: bool,
     analysis_enabled: bool,
+    search_focus: SearchFocus,
     engine_io_logging: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
@@ -220,6 +228,7 @@ impl AppState {
             score_pov: ScorePov::default(),
             fast_image_paste: false,
             analysis_enabled: false,
+            search_focus: SearchFocus::All,
             engine_io_logging: false,
             show_engine_stats: false,
             game_picker_open: false,
@@ -341,6 +350,7 @@ impl AppState {
             } else {
                 self.tree().root()
             };
+            self.search_focus.clear();
             self.clear_interaction_state();
         }
         if update.tree_changed {
@@ -361,6 +371,7 @@ impl AppState {
             return cleared;
         }
         self.current = target;
+        self.search_focus.clear();
         true
     }
 
@@ -499,6 +510,17 @@ impl AppState {
     /// Whether continuous engine analysis of the displayed position is on (`Space`).
     pub const fn analysis_enabled(&self) -> bool {
         self.analysis_enabled
+    }
+
+    /// Transient per-position `searchmoves` Focus/Exclude filter for the displayed position.
+    pub const fn search_focus(&self) -> &SearchFocus {
+        &self.search_focus
+    }
+
+    /// True when the current position has legal moves and the active filter excludes all of them.
+    pub fn search_focus_all_excluded(&self) -> bool {
+        self.search_focus
+            .all_legal_moves_excluded(self.current_position())
     }
 
     /// Whether the analysis panel shows Lc0 statistics under each line.
@@ -890,6 +912,38 @@ impl AppState {
             }
             Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
             Action::PlayEngineLine(rank) => vec![Effect::PlayEngineLine(rank)],
+            Action::FocusSearchMove(uci) => {
+                let pos = self.current_position().clone();
+                if self.search_focus.focus_only(&pos, &uci) == Some(true) {
+                    vec![Effect::SyncSearchFocus]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::AddFocusSearchMove(uci) => {
+                let pos = self.current_position().clone();
+                if self.search_focus.add_focus(&pos, &uci) == Some(true) {
+                    vec![Effect::SyncSearchFocus]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::ExcludeSearchMove(uci) => {
+                let pos = self.current_position().clone();
+                if self.search_focus.exclude_move(&pos, &uci) == Some(true) {
+                    vec![Effect::SyncSearchFocus]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::ExcludeTopSearchMove => vec![Effect::ExcludeTopSearchMove],
+            Action::ClearSearchFocus => {
+                if self.search_focus.clear() {
+                    vec![Effect::SyncSearchFocus]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::IncreaseMultiPv => vec![Effect::StepMultiPv(1)],
             Action::DecreaseMultiPv => vec![Effect::StepMultiPv(-1)],
             Action::ToggleEngineStats => {
@@ -1125,6 +1179,8 @@ impl AppState {
         }
         if self.clear_interaction_state() {
             vec![Effect::SyncBoard]
+        } else if self.search_focus.clear() {
+            vec![Effect::SyncSearchFocus]
         } else {
             Vec::new()
         }
@@ -1148,6 +1204,7 @@ impl AppState {
             } else {
                 self.tree().root()
             };
+            self.search_focus.clear();
             self.clear_interaction_state();
             effects.push(Effect::PositionChanged(self.current));
             effects.push(Effect::SyncBoard);
@@ -1164,6 +1221,7 @@ impl AppState {
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
         self.store = PgnStore::from_tree(tree);
         self.current = self.store.active_game().root();
+        self.search_focus.clear();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
@@ -1188,6 +1246,7 @@ impl AppState {
         let count = store.len();
         self.store = store;
         self.current = self.store.active_game().root();
+        self.search_focus.clear();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = multi;
@@ -1252,6 +1311,7 @@ impl AppState {
 
         self.store.select_game(index);
         self.current = self.store.active_game().root();
+        self.search_focus.clear();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
@@ -1315,6 +1375,7 @@ impl AppState {
                 let count = store.len();
                 self.store = store;
                 self.current = self.store.active_game().root();
+                self.search_focus.clear();
                 self.selected_square = None;
                 self.pending_promotion = None;
                 self.game_picker_open = multi;
@@ -1394,6 +1455,7 @@ impl AppState {
 
         self.store = store;
         self.current = self.store.active_game().root();
+        self.search_focus.clear();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = open_picker;
@@ -1442,6 +1504,7 @@ impl AppState {
         }
 
         self.current = target;
+        self.search_focus.clear();
         vec![
             Effect::PositionChanged(target),
             Effect::SyncBoard,
@@ -1619,6 +1682,7 @@ impl AppState {
             self.mark_dirty();
         }
         self.current = next_id;
+        self.search_focus.clear();
         vec![
             Effect::PositionChanged(next_id),
             Effect::SyncBoard,
@@ -1635,6 +1699,7 @@ impl AppState {
             Ok(parent_id) => {
                 self.clear_interaction_state();
                 self.current = parent_id;
+                self.search_focus.clear();
                 self.mark_dirty();
                 vec![
                     Effect::PositionChanged(parent_id),
@@ -3191,5 +3256,85 @@ mod tests {
                 .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
             "editor-originated paste must stay in Board Editor"
         );
+    }
+
+    #[test]
+    fn search_focus_actions_auto_reset_on_navigation_game_replace_and_escape() {
+        let mut state = AppState::new();
+        assert!(!state.search_focus().is_active());
+
+        // Focus a legal move -> emits SyncSearchFocus; duplicate is a no-op.
+        assert_eq!(
+            state.apply(Action::FocusSearchMove("e2e4".to_owned())),
+            vec![Effect::SyncSearchFocus]
+        );
+        assert!(state.search_focus().is_focus());
+        assert!(
+            state
+                .apply(Action::FocusSearchMove("e2e4".to_owned()))
+                .is_empty()
+        );
+        // Illegal move is ignored.
+        assert!(
+            state
+                .apply(Action::FocusSearchMove("e2e5".to_owned()))
+                .is_empty()
+        );
+
+        // Add another move to focus, then exclude one, then clear with Esc.
+        assert_eq!(
+            state.apply(Action::AddFocusSearchMove("d2d4".to_owned())),
+            vec![Effect::SyncSearchFocus]
+        );
+        assert_eq!(
+            state.search_focus().moves(),
+            &["e2e4".to_owned(), "d2d4".to_owned()]
+        );
+        assert_eq!(
+            state.apply(Action::ExcludeSearchMove("e2e4".to_owned())),
+            vec![Effect::SyncSearchFocus]
+        );
+        assert_eq!(state.search_focus().moves(), &["d2d4".to_owned()]);
+
+        // Esc cancels square selection first before clearing search focus.
+        state.apply(Action::ClickSquare(Square::E2));
+        assert_eq!(state.selected_square(), Some(Square::E2));
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncBoard]
+        );
+        assert!(state.search_focus().is_active());
+
+        // Second Esc clears search focus.
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncSearchFocus]
+        );
+        assert!(!state.search_focus().is_active());
+        assert!(state.apply(Action::CancelInteraction).is_empty());
+
+        // Quick-exclude emits ExcludeTopSearchMove effect for the UI shell to resolve.
+        assert_eq!(
+            state.apply(Action::ExcludeTopSearchMove),
+            vec![Effect::ExcludeTopSearchMove]
+        );
+
+        // Playing a move auto-resets search focus.
+        state.apply(Action::ExcludeSearchMove("e2e4".to_owned()));
+        assert!(state.search_focus().is_exclude());
+        state.apply(Action::PlaySanMove("d4".to_owned()));
+        assert!(!state.search_focus().is_active());
+
+        // Stepping back auto-resets search focus.
+        state.apply(Action::ExcludeSearchMove("d7d5".to_owned()));
+        assert!(state.search_focus().is_exclude());
+        state.apply(Action::PrevMove);
+        assert!(!state.search_focus().is_active());
+
+        // Game replacement (`NewGame`) auto-resets search focus.
+        state.apply(Action::FocusSearchMove("g1f3".to_owned()));
+        assert!(state.search_focus().is_focus());
+        state.apply(Action::NewGame);
+        assert!(!state.search_focus().is_active());
     }
 }

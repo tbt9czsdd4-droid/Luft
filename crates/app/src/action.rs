@@ -198,6 +198,16 @@ pub enum Action {
     /// Play the first move of the analysis line with this 0-based rank (`F1`–`F4`).
     /// Does nothing when the current position has no such line.
     PlayEngineLine(usize),
+    /// Restrict analysis of the current position to only this legal UCI move (`searchmoves`).
+    FocusSearchMove(String),
+    /// Add a legal UCI move to the current position's focused `searchmoves` subset.
+    AddFocusSearchMove(String),
+    /// Exclude a legal UCI move from analysis of the current position (`searchmoves`).
+    ExcludeSearchMove(String),
+    /// Quick-exclude the current best candidate move reported by the engine.
+    ExcludeTopSearchMove,
+    /// Clear any active `searchmoves` Focus/Exclude filter on the current position.
+    ClearSearchFocus,
     /// Increase `MultiPV` on the active alpha-beta engine by 1 (`+`).
     IncreaseMultiPv,
     /// Decrease `MultiPV` on the active alpha-beta engine by 1 (`-`).
