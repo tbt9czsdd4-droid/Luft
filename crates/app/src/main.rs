@@ -48,7 +48,7 @@ use luft_core::{
 };
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
-    EngineSpec, SearchConfig, SearchLimit, SearchRequest, UciOptionKind,
+    EngineSpec, SearchConfig, SearchLimit, SearchRequest, SearchState, UciOptionKind,
 };
 use luft_vision::{BoardRect, PostprocessOptions, RecognitionResult, RgbaImage};
 use slint::platform::Key as SlintKey;
@@ -673,6 +673,9 @@ impl ClipboardSink for SystemClipboard {
 trait FileIoSink {
     fn submit(&mut self, request: FileIoRequest);
     fn drain_events(&mut self) -> Vec<FileIoEvent>;
+    fn has_pending_work(&self) -> bool {
+        false
+    }
 }
 
 impl FileIoSink for FileIoWorker {
@@ -682,6 +685,10 @@ impl FileIoSink for FileIoWorker {
 
     fn drain_events(&mut self) -> Vec<FileIoEvent> {
         FileIoWorker::drain_events(self)
+    }
+
+    fn has_pending_work(&self) -> bool {
+        FileIoWorker::has_pending_work(self)
     }
 }
 
@@ -813,6 +820,43 @@ impl BannerAction {
 /// UI-thread controller owning `AppState`, persisted `ConfigStore`, drag state, `Keymap`,
 /// clipboard handle, file I/O worker, engine session, analysis cache, and cached move-list lookup.
 /// Active alpha-beta engine's live `MultiPV` state for the engine pane stepper and `+`/`-` keys.
+/// Owns lazily instantiated secondary Slint windows on the main stack so `UiController` only
+/// retains weak handles and avoids reference cycles with window callbacks.
+#[derive(Default)]
+struct SecondaryWindows {
+    preferences: Option<PreferencesWindow>,
+    engine_log: Option<EngineLogWindow>,
+    board_editor: Option<BoardEditorWindow>,
+}
+
+impl SecondaryWindows {
+    fn hide_all(&self) {
+        if let Some(pref) = &self.preferences {
+            let _ = pref.hide();
+        }
+        if let Some(log_win) = &self.engine_log {
+            let _ = log_win.hide();
+        }
+        if let Some(editor_win) = &self.board_editor {
+            let _ = editor_win.hide();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.preferences = None;
+        self.engine_log = None;
+        self.board_editor = None;
+    }
+}
+
+/// Weak handles used by on-demand timers and lazy secondary window constructors without cycles.
+#[derive(Clone)]
+struct UiHost {
+    main_window: slint::Weak<MainWindow>,
+    controller: Weak<RefCell<UiController>>,
+    secondary_windows: Option<Weak<RefCell<SecondaryWindows>>>,
+}
+
 struct ActiveMultiPv {
     profile_id: String,
     current: i64,
@@ -934,6 +978,16 @@ struct UiController {
     window_geometry_last_normal: Option<(u32, u32)>,
     /// Pending resized `[window]` geometry waiting for [`WINDOW_GEOMETRY_SAVE_DEBOUNCE`] to elapse.
     window_geometry_pending: Option<(WindowConfig, Instant)>,
+    /// On-demand one-shot timer debouncing `[window]` persistence after resize events.
+    window_geometry_timer: Option<Timer>,
+    /// On-demand timer draining background workers (file I/O, link import, vision, probes, assets).
+    /// Runs only while at least one background task is in flight; stopped completely at rest.
+    background_poll_timer: Option<Timer>,
+    /// On-demand timer draining live engine / batch analysis output.
+    /// Runs only while an engine handshake, search, batch job, or idle-command flush is active.
+    engine_poll_timer: Option<Timer>,
+    /// Schedules one drain tick after sending a command (`setoption`, `ucinewgame`) to an idle engine.
+    engine_idle_flush_pending: bool,
     /// Accumulated smooth-scroll delta (logical px) for mouse/trackpad move navigation.
     wheel_scroll_accum: f32,
     /// Timestamp of the last scroll-wheel move-navigation event.
@@ -944,8 +998,8 @@ struct UiController {
     board_anim_hidden: [Option<Square>; MAX_ANIMATED_PIECES],
     /// On-demand Slint timer driving `board_anim`; started only while active and stopped at rest.
     board_anim_timer: Option<Timer>,
-    /// Weak handles used by `board_anim_timer` to tick the main window without reference cycles.
-    board_anim_host: Option<(slint::Weak<MainWindow>, Weak<RefCell<UiController>>)>,
+    /// Weak handles used by on-demand timers and lazy secondary window creation without cycles.
+    ui_host: Option<UiHost>,
     /// Last displayed game-tree node on the main board (for 1-ply transition detection).
     last_board_node: NodeId,
     /// Last displayed board orientation (to cancel animations on flip).
@@ -1089,12 +1143,16 @@ impl UiController {
             shortcut_notice: None,
             window_geometry_last_normal: initial_normal_window,
             window_geometry_pending: None,
+            window_geometry_timer: None,
+            background_poll_timer: None,
+            engine_poll_timer: None,
+            engine_idle_flush_pending: false,
             wheel_scroll_accum: 0.0,
             wheel_scroll_last: None,
             board_anim: BoardAnimationState::new(),
             board_anim_hidden: [None; MAX_ANIMATED_PIECES],
             board_anim_timer: None,
-            board_anim_host: None,
+            ui_host: None,
             last_board_node: initial_board_node,
             last_board_flipped: initial_board_flipped,
         }
@@ -1192,29 +1250,61 @@ impl UiController {
             && !candidate.effective_matches(&self.config.config().window)
     }
 
-    fn poll_window_geometry(&mut self, window: &MainWindow) {
+    fn note_window_geometry_changed(&mut self, window: &MainWindow) {
         let Some(current) = self.read_window_geometry(window) else {
             return;
         };
         if !self.should_persist_window_geometry(current) {
             self.window_geometry_pending = None;
+            self.stop_window_geometry_timer();
             return;
         }
-        match self.window_geometry_pending {
-            Some((pending, since)) if pending == current => {
-                if since.elapsed() >= WINDOW_GEOMETRY_SAVE_DEBOUNCE {
-                    self.window_geometry_pending = None;
-                    let _ = self.config.set_window_geometry(current);
+        self.window_geometry_pending = Some((current, Instant::now()));
+        self.schedule_window_geometry_save();
+    }
+
+    fn flush_window_geometry_debounce(&mut self, window: &MainWindow) {
+        if self.window_geometry_pending.is_none() {
+            return;
+        }
+        self.save_window_geometry_now(window);
+    }
+
+    fn schedule_window_geometry_save(&mut self) {
+        let Some(host) = self.ui_host.clone() else {
+            return;
+        };
+        let win_weak = host.main_window;
+        let ctrl_weak = host.controller;
+        let timer = self
+            .window_geometry_timer
+            .get_or_insert_with(Timer::default);
+        timer.start(
+            TimerMode::SingleShot,
+            WINDOW_GEOMETRY_SAVE_DEBOUNCE,
+            move || {
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
+                let Some(ctrl_rc) = ctrl_weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                    ctrl.flush_window_geometry_debounce(&win);
                 }
-            }
-            _ => {
-                self.window_geometry_pending = Some((current, Instant::now()));
-            }
+            },
+        );
+    }
+
+    fn stop_window_geometry_timer(&mut self) {
+        if let Some(timer) = &self.window_geometry_timer {
+            timer.stop();
         }
     }
 
     fn save_window_geometry_now(&mut self, window: &MainWindow) {
         self.window_geometry_pending = None;
+        self.stop_window_geometry_timer();
         if let Some(current) = self.read_window_geometry(window)
             && self.should_persist_window_geometry(current)
         {
@@ -1249,6 +1339,8 @@ impl UiController {
             });
         if spawn.is_err() {
             self.asset_catalog_rx = None;
+        } else {
+            self.sync_background_poll_timer();
         }
     }
 
@@ -2014,6 +2106,7 @@ impl UiController {
             let report = session.set_desired(request, &mut self.analysis);
             self.handle_engine_report(&report, window);
         }
+        self.sync_engine_poll_timer();
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
@@ -2113,9 +2206,11 @@ impl UiController {
             self.sync_menu(window);
             self.sync_engine_log_window(false);
         }
+        self.sync_engine_poll_timer();
     }
 
     fn poll_engine(&mut self, window: &MainWindow) {
+        self.engine_idle_flush_pending = false;
         let mut batch_events = Vec::new();
 
         if let Some(session) = &mut self.engine {
@@ -2196,6 +2291,7 @@ impl UiController {
         if !batch_events.is_empty() {
             self.process_batch_events(batch_events, window);
         }
+        self.sync_engine_poll_timer();
     }
 
     fn poll_engine_probes(&mut self, window: &MainWindow) {
@@ -2248,6 +2344,7 @@ impl UiController {
                 self.probe_cache
                     .insert(key.clone(), EngineProbeState::Probing);
                 self.engine_probes.start_probe(key);
+                self.sync_background_poll_timer();
             }
         }
 
@@ -2555,6 +2652,7 @@ impl UiController {
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
         self.sync_eval_graph(window);
+        self.sync_engine_poll_timer();
     }
 
     fn cancel_game_analysis(&mut self, window: &MainWindow) {
@@ -2580,6 +2678,7 @@ impl UiController {
         }
         self.sync_batch_progress(window);
         self.sync_analysis_view(window);
+        self.sync_engine_poll_timer();
     }
 
     fn abort_active_batch_for_game_change(&mut self, window: &MainWindow) {
@@ -2599,6 +2698,7 @@ impl UiController {
             }
         }
         self.sync_batch_progress(window);
+        self.sync_engine_poll_timer();
     }
 
     fn process_batch_events(&mut self, events: Vec<BatchEvent>, window: &MainWindow) {
@@ -3159,6 +3259,7 @@ impl UiController {
                 self.probe_cache
                     .insert(key.clone(), EngineProbeState::Probing);
                 self.engine_probes.start_probe(key);
+                self.sync_background_poll_timer();
             }
         }
 
@@ -3445,8 +3546,28 @@ impl UiController {
         }
     }
 
+    fn ensure_preferences_window(&mut self) -> Option<PreferencesWindow> {
+        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+            return Some(pref);
+        }
+        let host = self.ui_host.as_ref()?;
+        let main_win = host.main_window.upgrade()?;
+        let ctrl_rc = host.controller.upgrade()?;
+        let secondary_rc = host.secondary_windows.as_ref()?.upgrade()?;
+        let pref = match PreferencesWindow::new() {
+            Ok(win) => win,
+            Err(err) => {
+                eprintln!("luft: failed to create Preferences window: {err}");
+                return None;
+            }
+        };
+        wire_preferences_callbacks_borrowed(&main_win, &pref, self, ctrl_rc);
+        secondary_rc.borrow_mut().preferences = Some(pref.clone_strong());
+        Some(pref)
+    }
+
     fn open_preferences_on_tab(&mut self, tab: Option<i32>) {
-        let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) else {
+        let Some(pref) = self.ensure_preferences_window() else {
             return;
         };
         self.shortcut_recording_id = None;
@@ -3679,6 +3800,13 @@ impl UiController {
                                     } else {
                                         DrainReport::default()
                                     };
+                                    if self
+                                        .engine
+                                        .as_ref()
+                                        .is_some_and(|s| s.state() == SearchState::Idle)
+                                    {
+                                        self.engine_idle_flush_pending = true;
+                                    }
                                     self.handle_engine_report(&report, window);
                                     self.sync_analysis_view(window);
                                     self.sync_engine_arrows(window);
@@ -3914,6 +4042,30 @@ impl UiController {
         self.sync_engine_log_window(false);
     }
 
+    fn ensure_engine_log_window(&mut self) -> Option<EngineLogWindow> {
+        if let Some(log_win) = self
+            .engine_log_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            return Some(log_win);
+        }
+        let host = self.ui_host.as_ref()?;
+        let main_win = host.main_window.upgrade()?;
+        let ctrl_rc = host.controller.upgrade()?;
+        let secondary_rc = host.secondary_windows.as_ref()?.upgrade()?;
+        let log_win = match EngineLogWindow::new() {
+            Ok(win) => win,
+            Err(err) => {
+                eprintln!("luft: failed to create Engine I/O Log window: {err}");
+                return None;
+            }
+        };
+        wire_engine_log_callbacks_borrowed(&main_win, &log_win, self, ctrl_rc);
+        secondary_rc.borrow_mut().engine_log = Some(log_win.clone_strong());
+        Some(log_win)
+    }
+
     fn open_engine_log_window(&mut self, window: &MainWindow) {
         // First time the user opens an empty log viewer, turn capture on automatically so live
         // UCI traffic appears immediately without an extra click.
@@ -3922,11 +4074,7 @@ impl UiController {
             self.sync_engine_io_logging(window);
         }
         self.engine_log_visible = true;
-        if let Some(log_win) = self
-            .engine_log_window
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
+        if let Some(log_win) = self.ensure_engine_log_window() {
             log_win.set_copy_notice(SharedString::new());
             self.populate_engine_log_window(&log_win, true, true);
             if let Err(err) = log_win.show() {
@@ -3951,6 +4099,30 @@ impl UiController {
         self.populate_engine_log_window(&log_win, scroll_on_new_rows, false);
     }
 
+    fn ensure_board_editor_window(&mut self) -> Option<BoardEditorWindow> {
+        if let Some(editor_win) = self
+            .board_editor_window
+            .as_ref()
+            .and_then(slint::Weak::upgrade)
+        {
+            return Some(editor_win);
+        }
+        let host = self.ui_host.as_ref()?;
+        let main_win = host.main_window.upgrade()?;
+        let ctrl_rc = host.controller.upgrade()?;
+        let secondary_rc = host.secondary_windows.as_ref()?.upgrade()?;
+        let editor_win = match BoardEditorWindow::new() {
+            Ok(win) => win,
+            Err(err) => {
+                eprintln!("luft: failed to create Board Editor window: {err}");
+                return None;
+            }
+        };
+        wire_board_editor_callbacks_borrowed(&main_win, &editor_win, self, ctrl_rc);
+        secondary_rc.borrow_mut().board_editor = Some(editor_win.clone_strong());
+        Some(editor_win)
+    }
+
     fn open_board_editor(&mut self) {
         if !self.board_editor_visible {
             self.board_editor_state = BoardEditorState::from_position(
@@ -3962,11 +4134,7 @@ impl UiController {
             self.board_editor_crop_image = Image::default();
         }
         self.board_editor_visible = true;
-        if let Some(editor_win) = self
-            .board_editor_window
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
+        if let Some(editor_win) = self.ensure_board_editor_window() {
             self.sync_board_editor(&editor_win);
             if let Err(err) = editor_win.show() {
                 eprintln!("luft: failed to open Board Editor window: {err}");
@@ -3992,11 +4160,7 @@ impl UiController {
         }
         self.refresh_board_editor_vision_images();
         self.board_editor_visible = true;
-        if let Some(editor_win) = self
-            .board_editor_window
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
+        if let Some(editor_win) = self.ensure_board_editor_window() {
             self.sync_board_editor(&editor_win);
             if let Err(err) = editor_win.show() {
                 eprintln!("luft: failed to open Board Editor window: {err}");
@@ -4028,11 +4192,7 @@ impl UiController {
         }
         self.refresh_board_editor_vision_images();
         self.board_editor_visible = true;
-        if let Some(editor_win) = self
-            .board_editor_window
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
+        if let Some(editor_win) = self.ensure_board_editor_window() {
             self.sync_board_editor(&editor_win);
             if let Err(err) = editor_win.show() {
                 eprintln!("luft: failed to open Board Editor window: {err}");
@@ -4417,6 +4577,7 @@ impl UiController {
         if self.active_vision.as_ref().is_some_and(|v| v.from_editor) {
             self.active_vision = None;
             self.vision.cancel();
+            self.sync_background_poll_timer();
         }
         let _ = editor_win.hide();
     }
@@ -4670,12 +4831,14 @@ impl UiController {
         });
         Self::clear_status_banner(window);
         self.sync_link_import_progress(window);
+        self.sync_background_poll_timer();
     }
 
     fn cancel_link_import(&mut self, window: &MainWindow) {
         if self.active_link_import.take().is_some() {
             self.sync_link_import_progress(window);
             Self::set_status_banner(window, "Link import cancelled", false);
+            self.sync_background_poll_timer();
         }
     }
 
@@ -4751,6 +4914,7 @@ impl UiController {
             false,
             BannerAction::CancelImageRecognition,
         );
+        self.sync_background_poll_timer();
     }
 
     fn cancel_vision_recognition(&mut self, window: &MainWindow) {
@@ -4766,6 +4930,7 @@ impl UiController {
                 self.sync_board_editor_vision(&editor_win);
             }
             self.set_banner(window, "Image recognition cancelled", false);
+            self.sync_background_poll_timer();
         }
     }
 
@@ -4993,12 +5158,136 @@ impl UiController {
         }
     }
 
-    fn attach_animation_host(
+    fn attach_ui_host(
         &mut self,
-        window: slint::Weak<MainWindow>,
+        main_window: slint::Weak<MainWindow>,
         controller: Weak<RefCell<UiController>>,
     ) {
-        self.board_anim_host = Some((window, controller));
+        let secondary_windows = self
+            .ui_host
+            .as_ref()
+            .and_then(|host| host.secondary_windows.clone());
+        self.ui_host = Some(UiHost {
+            main_window,
+            controller,
+            secondary_windows,
+        });
+    }
+
+    fn attach_secondary_windows(&mut self, secondary_windows: Weak<RefCell<SecondaryWindows>>) {
+        if let Some(host) = &mut self.ui_host {
+            host.secondary_windows = Some(secondary_windows);
+        } else {
+            self.ui_host = Some(UiHost {
+                main_window: slint::Weak::default(),
+                controller: Weak::new(),
+                secondary_windows: Some(secondary_windows),
+            });
+        }
+    }
+
+    fn needs_background_poll(&self) -> bool {
+        self.file_io.has_pending_work()
+            || self.active_link_import.is_some()
+            || self.active_vision.is_some()
+            || self.asset_catalog_rx.is_some()
+            || self
+                .probe_cache
+                .values()
+                .any(|state| matches!(state, EngineProbeState::Probing))
+    }
+
+    fn sync_background_poll_timer(&mut self) {
+        if !self.needs_background_poll() {
+            if let Some(timer) = &self.background_poll_timer {
+                timer.stop();
+            }
+            return;
+        }
+        if self
+            .background_poll_timer
+            .as_ref()
+            .is_some_and(Timer::running)
+        {
+            return;
+        }
+        let Some(host) = self.ui_host.clone() else {
+            return;
+        };
+        let win_weak = host.main_window;
+        let ctrl_weak = host.controller;
+        let timer = self
+            .background_poll_timer
+            .get_or_insert_with(Timer::default);
+        timer.start(TimerMode::Repeated, FILE_IO_POLL_INTERVAL, move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let Some(ctrl_rc) = ctrl_weak.upgrade() else {
+                return;
+            };
+            if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                ctrl.poll_background(&win);
+            }
+        });
+    }
+
+    fn poll_background(&mut self, window: &MainWindow) {
+        self.poll_file_io(window);
+        self.poll_link_import(window);
+        self.poll_vision(window);
+        self.poll_engine_probes(window);
+        self.poll_asset_catalog();
+        self.sync_background_poll_timer();
+    }
+
+    fn needs_engine_poll(&self) -> bool {
+        if self.active_batch.is_some() || self.engine_idle_flush_pending {
+            return true;
+        }
+        self.engine.as_ref().is_some_and(|session| {
+            !session.is_ready() || session.is_batch_active() || session.state() != SearchState::Idle
+        })
+    }
+
+    fn sync_engine_poll_timer(&mut self) {
+        if !self.needs_engine_poll() {
+            if let Some(timer) = &self.engine_poll_timer {
+                timer.stop();
+            }
+            return;
+        }
+        if self.engine_poll_timer.as_ref().is_some_and(Timer::running) {
+            return;
+        }
+        let Some(host) = self.ui_host.clone() else {
+            return;
+        };
+        let win_weak = host.main_window;
+        let ctrl_weak = host.controller;
+        let timer = self.engine_poll_timer.get_or_insert_with(Timer::default);
+        timer.start(TimerMode::Repeated, ENGINE_DRAIN_INTERVAL, move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let Some(ctrl_rc) = ctrl_weak.upgrade() else {
+                return;
+            };
+            if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                ctrl.poll_engine(&win);
+            }
+        });
+    }
+
+    fn stop_all_timers(&mut self) {
+        self.stop_board_animation_timer();
+        self.stop_window_geometry_timer();
+        if let Some(timer) = &self.background_poll_timer {
+            timer.stop();
+        }
+        if let Some(timer) = &self.engine_poll_timer {
+            timer.stop();
+        }
     }
 
     fn ensure_board_animation_timer_running(&mut self) {
@@ -5008,9 +5297,11 @@ impl UiController {
         if self.board_anim_timer.as_ref().is_some_and(Timer::running) {
             return;
         }
-        let Some((win_weak, ctrl_weak)) = self.board_anim_host.clone() else {
+        let Some(host) = self.ui_host.clone() else {
             return;
         };
+        let win_weak = host.main_window;
+        let ctrl_weak = host.controller;
         let timer = self.board_anim_timer.get_or_insert_with(Timer::default);
         timer.start(
             TimerMode::Repeated,
@@ -5038,6 +5329,25 @@ impl UiController {
     #[cfg(test)]
     fn is_board_animation_timer_running(&self) -> bool {
         self.board_anim_timer.as_ref().is_some_and(Timer::running)
+    }
+
+    #[cfg(test)]
+    fn is_background_poll_timer_running(&self) -> bool {
+        self.background_poll_timer
+            .as_ref()
+            .is_some_and(Timer::running)
+    }
+
+    #[cfg(test)]
+    fn is_engine_poll_timer_running(&self) -> bool {
+        self.engine_poll_timer.as_ref().is_some_and(Timer::running)
+    }
+
+    #[cfg(test)]
+    fn is_window_geometry_timer_running(&self) -> bool {
+        self.window_geometry_timer
+            .as_ref()
+            .is_some_and(Timer::running)
     }
 
     fn sync_board_animation_sprites(&self, window: &MainWindow, update_images: bool) {
@@ -5503,6 +5813,9 @@ impl UiController {
                     {
                         let engine_name = session.display_name().to_owned();
                         let report = session.set_option(name, "", &mut self.analysis);
+                        if session.state() == SearchState::Idle {
+                            self.engine_idle_flush_pending = true;
+                        }
                         self.handle_engine_report(&report, window);
                         needs_analysis_view = true;
                         Some(engine_name)
@@ -5707,6 +6020,9 @@ impl UiController {
             self.analysis.clear();
             if let Some(session) = &mut self.engine {
                 let report = session.new_game(&mut self.analysis);
+                if session.state() == SearchState::Idle {
+                    self.engine_idle_flush_pending = true;
+                }
                 self.handle_engine_report(&report, window);
             }
         }
@@ -5723,6 +6039,8 @@ impl UiController {
         if let Some(delta) = step_multipv {
             self.step_active_multipv(delta, window);
         }
+        self.sync_background_poll_timer();
+        self.sync_engine_poll_timer();
     }
 
     fn dispatch(&mut self, window: &MainWindow, action: Action) {
@@ -5872,7 +6190,7 @@ fn menu_shortcut_for(keymap: &Keymap, action: &Action) -> MenuShortcut {
 fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>) {
     controller
         .borrow_mut()
-        .attach_animation_host(window.as_weak(), Rc::downgrade(&controller));
+        .attach_ui_host(window.as_weak(), Rc::downgrade(&controller));
 
     {
         let win_weak = window.as_weak();
@@ -6787,6 +7105,16 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_window_geometry_changed(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().note_window_geometry_changed(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_key_pressed_event(
             move |text, ctrl_mod, meta, alt, shift, text_input_focused| {
                 let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {
@@ -6937,17 +7265,29 @@ fn initial_dir_for_path(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(test)]
 fn wire_preferences_callbacks(
     main_window: &MainWindow,
     pref_window: &PreferencesWindow,
     controller: Rc<RefCell<UiController>>,
 ) {
-    controller
-        .borrow_mut()
-        .set_preferences_window(pref_window.as_weak());
-    controller
-        .borrow_mut()
-        .sync_preferences(pref_window, false, false);
+    let mut ctrl = controller.borrow_mut();
+    wire_preferences_callbacks_borrowed(
+        main_window,
+        pref_window,
+        &mut ctrl,
+        Rc::clone(&controller),
+    );
+}
+
+fn wire_preferences_callbacks_borrowed(
+    main_window: &MainWindow,
+    pref_window: &PreferencesWindow,
+    ctrl: &mut UiController,
+    controller: Rc<RefCell<UiController>>,
+) {
+    ctrl.set_preferences_window(pref_window.as_weak());
+    ctrl.sync_preferences(pref_window, false, false);
 
     let dispatch_pref = |update: PreferenceUpdate,
                          main_weak: &slint::Weak<MainWindow>,
@@ -8427,14 +8767,38 @@ fn wire_preferences_callbacks(
             }
         });
     }
+
+    {
+        let pref_weak = pref_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.window().on_close_requested(move || {
+            let mut ctrl = controller.borrow_mut();
+            ctrl.shortcut_recording_id = None;
+            if let Some(pref) = pref_weak.upgrade() {
+                ctrl.sync_shortcuts_preferences(&pref);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
 }
 
+#[cfg(test)]
 fn wire_engine_log_callbacks(
     main_window: &MainWindow,
     log_window: &EngineLogWindow,
     controller: Rc<RefCell<UiController>>,
 ) {
-    controller.borrow_mut().set_engine_log_window(log_window);
+    let mut ctrl = controller.borrow_mut();
+    wire_engine_log_callbacks_borrowed(main_window, log_window, &mut ctrl, Rc::clone(&controller));
+}
+
+fn wire_engine_log_callbacks_borrowed(
+    main_window: &MainWindow,
+    log_window: &EngineLogWindow,
+    ctrl: &mut UiController,
+    controller: Rc<RefCell<UiController>>,
+) {
+    ctrl.set_engine_log_window(log_window);
 
     {
         let main_weak = main_window.as_weak();
@@ -8581,14 +8945,28 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
     }
 }
 
+#[cfg(test)]
 fn wire_board_editor_callbacks(
     main_window: &MainWindow,
     editor_window: &BoardEditorWindow,
     controller: Rc<RefCell<UiController>>,
 ) {
-    controller
-        .borrow_mut()
-        .set_board_editor_window(editor_window);
+    let mut ctrl = controller.borrow_mut();
+    wire_board_editor_callbacks_borrowed(
+        main_window,
+        editor_window,
+        &mut ctrl,
+        Rc::clone(&controller),
+    );
+}
+
+fn wire_board_editor_callbacks_borrowed(
+    main_window: &MainWindow,
+    editor_window: &BoardEditorWindow,
+    ctrl: &mut UiController,
+    controller: Rc<RefCell<UiController>>,
+) {
+    ctrl.set_board_editor_window(editor_window);
 
     {
         let editor_weak = editor_window.as_weak();
@@ -9197,6 +9575,7 @@ fn wire_board_editor_callbacks(
             if ctrl.active_vision.as_ref().is_some_and(|v| v.from_editor) {
                 ctrl.active_vision = None;
                 ctrl.vision.cancel();
+                ctrl.sync_background_poll_timer();
             }
             slint::CloseRequestResponse::HideWindow
         });
@@ -9205,28 +9584,17 @@ fn wire_board_editor_callbacks(
 
 fn wire_secondary_window_shutdown(
     main_window: &MainWindow,
-    pref_window: &PreferencesWindow,
-    engine_log_window: &EngineLogWindow,
-    board_editor_window: &BoardEditorWindow,
+    secondary_windows: Rc<RefCell<SecondaryWindows>>,
     controller: Rc<RefCell<UiController>>,
 ) {
     let main_weak = main_window.as_weak();
-    let pref_weak = pref_window.as_weak();
-    let log_weak = engine_log_window.as_weak();
-    let editor_weak = board_editor_window.as_weak();
     main_window.window().on_close_requested(move || {
         if let Some(main_win) = main_weak.upgrade() {
-            controller.borrow_mut().save_window_geometry_now(&main_win);
+            let mut ctrl = controller.borrow_mut();
+            ctrl.save_window_geometry_now(&main_win);
+            ctrl.stop_all_timers();
         }
-        if let Some(pref) = pref_weak.upgrade() {
-            let _ = pref.hide();
-        }
-        if let Some(log_win) = log_weak.upgrade() {
-            let _ = log_win.hide();
-        }
-        if let Some(editor_win) = editor_weak.upgrade() {
-            let _ = editor_win.hide();
-        }
+        secondary_windows.borrow().hide_all();
         slint::CloseRequestResponse::HideWindow
     });
 }
@@ -9254,12 +9622,12 @@ fn main() -> Result<()> {
     let _ = slint::set_xdg_app_id(APP_ID);
     let saved_window_geometry = controller.borrow().config.config().window;
     apply_saved_window_geometry(&window, saved_window_geometry);
-    let pref_window =
-        PreferencesWindow::new().context("failed to create Slint Preferences window")?;
-    let engine_log_window =
-        EngineLogWindow::new().context("failed to create Slint Engine I/O Log window")?;
-    let board_editor_window =
-        BoardEditorWindow::new().context("failed to create Slint Board Editor window")?;
+    // Secondary windows (`PreferencesWindow`, `EngineLogWindow`, `BoardEditorWindow`) are
+    // instantiated lazily on first open so startup stays lean and idle memory stays low.
+    let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
+    controller
+        .borrow_mut()
+        .attach_secondary_windows(Rc::downgrade(&secondary_windows));
     controller.borrow_mut().sync_all(&window);
     let (theme_texture, theme_warn) = apply_board_theme(&window, &theme, None);
     asset_warnings.extend(theme_warn);
@@ -9268,16 +9636,12 @@ fn main() -> Result<()> {
         .set_active_theme(theme, theme_texture);
     show_startup_warnings(&window, &asset_warnings);
 
-    // Keep file I/O and engine drain timers alive for the duration of `window.run()`.
+    // All background, engine, window-resize, and animation timers are started strictly on demand
+    // and stopped when idle for true zero-idle wakeups.
     wire_ui_callbacks(&window, Rc::clone(&controller));
-    wire_preferences_callbacks(&window, &pref_window, Rc::clone(&controller));
-    wire_engine_log_callbacks(&window, &engine_log_window, Rc::clone(&controller));
-    wire_board_editor_callbacks(&window, &board_editor_window, Rc::clone(&controller));
     wire_secondary_window_shutdown(
         &window,
-        &pref_window,
-        &engine_log_window,
-        &board_editor_window,
+        Rc::clone(&secondary_windows),
         Rc::clone(&controller),
     );
     if saved_window_geometry.maximized {
@@ -9288,35 +9652,14 @@ fn main() -> Result<()> {
             }
         });
     }
-    let file_io_timer = Timer::default();
-    {
-        let win_weak = window.as_weak();
-        let controller = Rc::clone(&controller);
-        file_io_timer.start(TimerMode::Repeated, FILE_IO_POLL_INTERVAL, move || {
-            if let Some(win) = win_weak.upgrade() {
-                let mut ctrl = controller.borrow_mut();
-                ctrl.poll_file_io(&win);
-                ctrl.poll_link_import(&win);
-                ctrl.poll_vision(&win);
-                ctrl.poll_engine_probes(&win);
-                ctrl.poll_asset_catalog();
-                ctrl.poll_window_geometry(&win);
-            }
-        });
-    }
-    let engine_timer = Timer::default();
-    {
-        let win_weak = window.as_weak();
-        let controller = Rc::clone(&controller);
-        engine_timer.start(TimerMode::Repeated, ENGINE_DRAIN_INTERVAL, move || {
-            if let Some(win) = win_weak.upgrade() {
-                controller.borrow_mut().poll_engine(&win);
-            }
-        });
-    }
 
     let run_result = window.run().context("Slint event loop exited with error");
-    controller.borrow_mut().save_window_geometry_now(&window);
+    {
+        let mut ctrl = controller.borrow_mut();
+        ctrl.save_window_geometry_now(&window);
+        ctrl.stop_all_timers();
+    }
+    secondary_windows.borrow_mut().clear();
     run_result
 }
 
@@ -16538,6 +16881,351 @@ mod tests {
         assert!(!controller.borrow().is_board_animation_timer_running());
         assert!(hidden_grid_coords(&window).is_empty());
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn init_headless_slint_platform() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct MultiWindowPlatform;
+        impl slint::platform::Platform for MultiWindowPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+    }
+
+    fn make_temp_test_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "luft_{prefix}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn headless_secondary_windows_are_created_lazily_and_wired_on_first_open() {
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("lazy_secondary_windows");
+        let cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        let window = MainWindow::new().expect("create MainWindow");
+        let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            cfg_store,
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        controller
+            .borrow_mut()
+            .attach_secondary_windows(Rc::downgrade(&secondary_windows));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_secondary_window_shutdown(
+            &window,
+            Rc::clone(&secondary_windows),
+            Rc::clone(&controller),
+        );
+        controller.borrow_mut().sync_all(&window);
+
+        // Startup creates zero secondary windows and starts zero idle timers.
+        assert!(secondary_windows.borrow().preferences.is_none());
+        assert!(secondary_windows.borrow().engine_log.is_none());
+        assert!(secondary_windows.borrow().board_editor.is_none());
+        assert!(!controller.borrow().is_background_poll_timer_running());
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_window_geometry_timer_running());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // Opening Preferences lazily creates and wires only PreferencesWindow.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenPreferences);
+        assert!(secondary_windows.borrow().preferences.is_some());
+        assert!(secondary_windows.borrow().engine_log.is_none());
+        assert!(secondary_windows.borrow().board_editor.is_none());
+        let pref = secondary_windows
+            .borrow()
+            .preferences
+            .as_ref()
+            .expect("PreferencesWindow created")
+            .clone_strong();
+        pref.invoke_score_pov_selected(1); // SideToMove
+        assert_eq!(controller.borrow().state.score_pov(), ScorePov::SideToMove);
+        // Opening again reuses the existing window without panic or duplicate state.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenPreferences);
+        assert!(secondary_windows.borrow().preferences.is_some());
+
+        // Opening Engine I/O Log lazily creates and wires only EngineLogWindow.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenEngineIoLog);
+        assert!(secondary_windows.borrow().engine_log.is_some());
+        assert!(secondary_windows.borrow().board_editor.is_none());
+        let log_win = secondary_windows
+            .borrow()
+            .engine_log
+            .as_ref()
+            .expect("EngineLogWindow created")
+            .clone_strong();
+        let before_hide_info = controller.borrow().engine_io_log.hide_info;
+        log_win.invoke_hide_info_toggled();
+        assert_eq!(
+            controller.borrow().engine_io_log.hide_info,
+            !before_hide_info
+        );
+
+        // Opening Board Editor lazily creates and wires BoardEditorWindow.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenBoardEditor);
+        assert!(secondary_windows.borrow().board_editor.is_some());
+        let editor_win = secondary_windows
+            .borrow()
+            .board_editor
+            .as_ref()
+            .expect("BoardEditorWindow created")
+            .clone_strong();
+        editor_win.invoke_clear_board_requested();
+        assert_eq!(
+            controller.borrow().board_editor_state.draft().to_fen(),
+            "8/8/8/8/8/8/8/8 w - - 0 1"
+        );
+
+        controller.borrow_mut().stop_all_timers();
+        secondary_windows.borrow_mut().clear();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_background_and_geometry_timers_run_strictly_on_demand() {
+        struct TrackingFileIo {
+            in_flight: Rc<RefCell<usize>>,
+            events: Rc<RefCell<Vec<FileIoEvent>>>,
+        }
+
+        impl FileIoSink for TrackingFileIo {
+            fn submit(&mut self, _request: FileIoRequest) {
+                *self.in_flight.borrow_mut() += 1;
+            }
+
+            fn drain_events(&mut self) -> Vec<FileIoEvent> {
+                let drained = std::mem::take(&mut *self.events.borrow_mut());
+                let mut count = self.in_flight.borrow_mut();
+                *count = count.saturating_sub(drained.len());
+                drained
+            }
+
+            fn has_pending_work(&self) -> bool {
+                *self.in_flight.borrow() > 0 || !self.events.borrow().is_empty()
+            }
+        }
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("on_demand_background_timers");
+        let cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        let file_in_flight = Rc::new(RefCell::new(0usize));
+        let file_events = Rc::new(RefCell::new(Vec::new()));
+        let link_requests = Rc::new(RefCell::new(Vec::new()));
+        let link_events = Rc::new(RefCell::new(Vec::new()));
+        let vision_requests = Rc::new(RefCell::new(Vec::new()));
+        let vision_events = Rc::new(RefCell::new(Vec::new()));
+        let vision_cancelled = Rc::new(RefCell::new(0usize));
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(TrackingFileIo {
+                    in_flight: Rc::clone(&file_in_flight),
+                    events: Rc::clone(&file_events),
+                }),
+            )
+            .with_link_import(Box::new(RecordingLinkImport::new(
+                Rc::clone(&link_requests),
+                Rc::clone(&link_events),
+            )))
+            .with_vision(Box::new(RecordingVision::new(
+                Rc::clone(&vision_requests),
+                Rc::clone(&vision_events),
+                Rc::clone(&vision_cancelled),
+            ))),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Idle at startup: zero timers running.
+        assert!(!controller.borrow().is_background_poll_timer_running());
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_window_geometry_timer_running());
+        assert!(!controller.borrow().is_board_animation_timer_running());
+
+        // 1. File I/O wakes the background poll timer and stops it once drained.
+        controller.borrow_mut().dispatch(&window, Action::OpenPgn);
+        assert!(controller.borrow().is_background_poll_timer_running());
+        file_events.borrow_mut().push(FileIoEvent::Cancelled);
+        controller.borrow_mut().poll_background(&window);
+        assert!(!controller.borrow().is_background_poll_timer_running());
+
+        // 2. Link import wakes the background poll timer and stops it on cancellation.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::ImportLink("https://lichess.org/abcdefgh".to_owned()),
+        );
+        assert!(controller.borrow().is_background_poll_timer_running());
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::CancelLinkImport);
+        assert!(!controller.borrow().is_background_poll_timer_running());
+
+        // 3. Vision recognition wakes the background poll timer and stops it on cancellation.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::RecognizeImageFile(dir.join("diagram.png")));
+        assert!(controller.borrow().is_background_poll_timer_running());
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::CancelImageRecognition);
+        assert!(!controller.borrow().is_background_poll_timer_running());
+
+        // 4. Window resize schedules a one-shot debounce timer and stops after flushing.
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(1180.0, 760.0));
+        window.invoke_window_geometry_changed();
+        assert!(controller.borrow().is_window_geometry_timer_running());
+        controller
+            .borrow_mut()
+            .flush_window_geometry_debounce(&window);
+        assert!(!controller.borrow().is_window_geometry_timer_running());
+        let saved = controller.borrow().config.config().window;
+        assert_eq!(saved.width, Some(1180));
+        assert_eq!(saved.height, Some(760));
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_engine_poll_timer_stops_when_idle_and_flushes_idle_commands() {
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("on_demand_engine_timer");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/fake/stockfish"),
+                args: Vec::new(),
+                kind: EngineKindOverride::Auto,
+                node_limit: None,
+                nibbler_defaults: false,
+                uci_options: BTreeMap::new(),
+            })
+            .expect("add stockfish profile");
+        cfg_store.set_active_engine("sf").expect("set active");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let launched_for_factory = Rc::clone(&launched);
+        let link_for_factory = link.clone();
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // No engine launched at startup -> timer is stopped.
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+
+        // Start analysis (`Space`) -> timer starts for handshake + active search.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleAnalysis);
+        assert!(controller.borrow().is_engine_poll_timer_running());
+
+        let tx = launched.borrow()[0].clone();
+        tx.send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(controller.borrow().is_engine_poll_timer_running());
+
+        // Stop analysis (`Space`) -> timer stays running while awaiting `bestmove` (`Ending`).
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleAnalysis);
+        assert!(controller.borrow().is_engine_poll_timer_running());
+
+        // Once `bestmove` arrives, engine is `Idle` and timer stops completely.
+        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+
+        // Sending a UCI button while `Idle` schedules a single flush tick, then stops again.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PressEngineButton {
+                profile_id: "sf".to_owned(),
+                name: "Clear Hash".to_owned(),
+            },
+        );
+        assert!(controller.borrow().is_engine_poll_timer_running());
+        controller.borrow_mut().poll_engine(&window);
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+
+        controller.borrow_mut().stop_all_timers();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

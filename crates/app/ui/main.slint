@@ -673,7 +673,15 @@ export component MainWindow inherits Window {
     callback eval-graph-unhovered();
     callback engine-configure-requested();
     callback board-wheel-scrolled(float);
+    callback window-geometry-changed();
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
+
+    changed width => {
+        root.window-geometry-changed();
+    }
+    changed height => {
+        root.window-geometry-changed();
+    }
 
     property <length> board-padding: 16px;
     property <length> content-height: Math.max(0px, key-handler.height);

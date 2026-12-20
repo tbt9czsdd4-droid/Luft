@@ -97,6 +97,7 @@ pub struct FileIoWorker {
     rx: Option<Receiver<WorkerReply>>,
     pending_events: VecDeque<FileIoEvent>,
     dialog_in_flight: bool,
+    in_flight: usize,
 }
 
 impl Default for FileIoWorker {
@@ -113,12 +114,19 @@ impl FileIoWorker {
             rx: None,
             pending_events: VecDeque::new(),
             dialog_in_flight: false,
+            in_flight: 0,
         }
     }
 
     /// True if a native Open/Save dialog is currently open on the worker thread.
     pub const fn is_dialog_in_flight(&self) -> bool {
         self.dialog_in_flight
+    }
+
+    /// True while at least one request is in flight on the worker thread or an undrained event
+    /// is queued locally.
+    pub fn has_pending_work(&self) -> bool {
+        self.in_flight > 0 || !self.pending_events.is_empty()
     }
 
     /// Submit a non-blocking file dialog or disk I/O request.
@@ -147,11 +155,14 @@ impl FileIoWorker {
                 if is_dialog {
                     self.dialog_in_flight = false;
                 }
+                self.in_flight = 0;
                 self.tx = None;
                 self.rx = None;
                 self.pending_events.push_back(FileIoEvent::Failed(
                     "File I/O worker thread stopped unexpectedly".to_string(),
                 ));
+            } else {
+                self.in_flight += 1;
             }
         }
     }
@@ -168,6 +179,7 @@ impl FileIoWorker {
                         if reply.from_dialog {
                             self.dialog_in_flight = false;
                         }
+                        self.in_flight = self.in_flight.saturating_sub(1);
                         events.push(reply.event);
                     }
                     Err(TryRecvError::Empty) => break,
@@ -181,6 +193,7 @@ impl FileIoWorker {
 
         if disconnected {
             self.dialog_in_flight = false;
+            self.in_flight = 0;
             self.tx = None;
             self.rx = None;
         }
@@ -435,6 +448,7 @@ mod tests {
     #[test]
     fn worker_writes_pgn_file_off_ui_thread_and_reports_saved_event() {
         let mut worker = FileIoWorker::new();
+        assert!(!worker.has_pending_work());
         let out_path = unique_temp_path("worker_write.pgn");
         let contents = "1. e4 e5 2. Nf3 Nc6 *\n".to_string();
 
@@ -444,6 +458,7 @@ mod tests {
             revision: 7,
         });
         assert!(!worker.is_dialog_in_flight());
+        assert!(worker.has_pending_work());
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut received = Vec::new();
@@ -454,6 +469,7 @@ mod tests {
             }
         }
 
+        assert!(!worker.has_pending_work());
         assert_eq!(
             received,
             vec![FileIoEvent::Saved {
