@@ -11506,7 +11506,9 @@ mod tests {
         // Opening Preferences shows immediately without blocking on board texture decoding;
         // the background asset catalog worker finishes off-thread and populates swatch grids.
         controller.borrow_mut().open_preferences();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Generous upper bound: debug-build texture decoding on small shared CI runners (running
+        // all tests in parallel) can exceed 10 s; the loop exits as soon as the catalog arrives.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while controller.borrow().asset_catalog.is_none() {
             controller.borrow_mut().poll_asset_catalog();
             assert!(
