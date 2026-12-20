@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use luft_core::{Color, EngineKind, Eval, NodeId, PositionState, Score};
-use luft_engine::{SearchAction, SearchId, VerboseMoveStats, VerboseTarget};
+use luft_engine::{SearchAction, SearchId, SearchKind, VerboseMoveStats, VerboseTarget};
 
 /// One candidate move: an `info ... pv` line and, for MCTS engines, its verbose statistics.
 #[derive(Debug, Clone, PartialEq)]
@@ -157,10 +157,15 @@ impl NodeAnalysis {
 }
 
 /// Analysis of every searched node of the current game, for one engine.
+///
+/// Restricted (`searchmoves`) and null-move threat searches are stored in dedicated transient
+/// slots so they never overwrite or pollute normal per-node cache entries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysisCache {
     kind: EngineKind,
     nodes: HashMap<NodeId, NodeAnalysis>,
+    restricted: Option<(NodeId, NodeAnalysis)>,
+    threat: Option<(NodeId, NodeAnalysis)>,
 }
 
 impl Default for AnalysisCache {
@@ -175,12 +180,27 @@ impl AnalysisCache {
         Self {
             kind: EngineKind::AlphaBeta,
             nodes: HashMap::new(),
+            restricted: None,
+            threat: None,
         }
     }
 
-    /// Forgets everything (new game tree, other engine).
+    /// Forgets everything (new game tree, other engine), including transient restricted and
+    /// threat analyses.
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.restricted = None;
+        self.threat = None;
+    }
+
+    /// Drops the transient `searchmoves`-restricted analysis without affecting normal cache entries.
+    pub fn clear_restricted(&mut self) {
+        self.restricted = None;
+    }
+
+    /// Drops the transient null-move threat analysis without affecting normal cache entries.
+    pub fn clear_threat(&mut self) {
+        self.threat = None;
     }
 
     /// Sets the engine kind for new entries; a different kind clears the cache.
@@ -191,9 +211,28 @@ impl AnalysisCache {
         }
     }
 
+    /// Normal (unrestricted) cached analysis for `node`, if any.
     #[must_use]
     pub fn get(&self, node: NodeId) -> Option<&NodeAnalysis> {
         self.nodes.get(&node)
+    }
+
+    /// Transient `searchmoves`-restricted analysis for `node`, if the latest restricted search
+    /// belongs to `node`.
+    #[must_use]
+    pub fn restricted(&self, node: NodeId) -> Option<&NodeAnalysis> {
+        self.restricted
+            .as_ref()
+            .and_then(|(n, entry)| (*n == node).then_some(entry))
+    }
+
+    /// Transient null-move opponent-threat analysis for `node`, if the latest threat search
+    /// belongs to `node`.
+    #[must_use]
+    pub fn threat(&self, node: NodeId) -> Option<&NodeAnalysis> {
+        self.threat
+            .as_ref()
+            .and_then(|(n, entry)| (*n == node).then_some(entry))
     }
 
     #[must_use]
@@ -208,34 +247,51 @@ impl AnalysisCache {
 
     /// Records one analysis action; returns the node whose analysis changed, if any.
     pub fn apply(&mut self, action: &SearchAction) -> Option<NodeId> {
-        let kind = self.kind;
+        let engine_kind = self.kind;
         match action {
-            SearchAction::Started { search, node } => {
-                let entry = self
-                    .nodes
-                    .entry(*node)
-                    .or_insert_with(|| NodeAnalysis::new(kind));
-                if kind == EngineKind::AlphaBeta {
-                    // Alpha-beta restarts from depth 1 (refilled from the hash at once);
-                    // MCTS engines reuse their tree, so their lines stay valid.
-                    *entry = NodeAnalysis::new(kind);
+            SearchAction::Started { search, node, kind } => {
+                match kind {
+                    SearchKind::Normal => {
+                        let entry = self
+                            .nodes
+                            .entry(*node)
+                            .or_insert_with(|| NodeAnalysis::new(engine_kind));
+                        if engine_kind == EngineKind::AlphaBeta {
+                            // Alpha-beta restarts from depth 1 (refilled from the hash at once);
+                            // MCTS engines reuse their tree, so their lines stay valid.
+                            *entry = NodeAnalysis::new(engine_kind);
+                        }
+                        entry.search = Some(*search);
+                        entry.running = true;
+                    }
+                    SearchKind::Restricted => {
+                        // Restricted searches always start clean so changing `searchmoves`
+                        // never mixes lines from a previous filter (even for MCTS).
+                        let mut entry = NodeAnalysis::new(engine_kind);
+                        entry.search = Some(*search);
+                        entry.running = true;
+                        self.restricted = Some((*node, entry));
+                    }
+                    SearchKind::Threat => {
+                        let mut entry = NodeAnalysis::new(engine_kind);
+                        entry.search = Some(*search);
+                        entry.running = true;
+                        self.threat = Some((*node, entry));
+                    }
                 }
-                entry.search = Some(*search);
-                entry.running = true;
                 Some(*node)
             }
-            SearchAction::Ended { search, node, .. } => {
-                let entry = self.nodes.get_mut(node)?;
-                if entry.search != Some(*search) {
-                    return None;
-                }
+            SearchAction::Ended {
+                search, node, kind, ..
+            } => {
+                let entry = self.current_entry(*node, *search, *kind)?;
                 entry.running = false;
                 Some(*node)
             }
             SearchAction::Info(info) => {
-                let entry = self.current_entry(info.node, info.search)?;
+                let entry = self.current_entry(info.node, info.search, info.kind)?;
                 let raw = &info.info;
-                let headline = kind == EngineKind::Mcts || raw.multipv.unwrap_or(1) == 1;
+                let headline = engine_kind == EngineKind::Mcts || raw.multipv.unwrap_or(1) == 1;
                 if headline {
                     entry.depth = raw.depth.or(entry.depth);
                     entry.seldepth = raw.seldepth.or(entry.seldepth);
@@ -245,7 +301,7 @@ impl AnalysisCache {
                 let Some(first) = raw.pv.first() else {
                     return Some(info.node);
                 };
-                let line = match kind {
+                let line = match engine_kind {
                     EngineKind::AlphaBeta => entry.slot_mut(raw.multipv.unwrap_or(1), first),
                     EngineKind::Mcts => entry.line_mut(first),
                 };
@@ -258,7 +314,7 @@ impl AnalysisCache {
                 Some(info.node)
             }
             SearchAction::VerboseStats(verbose) => {
-                let entry = self.current_entry(verbose.node, verbose.search)?;
+                let entry = self.current_entry(verbose.node, verbose.search, verbose.kind)?;
                 match &verbose.stats.target {
                     VerboseTarget::Node => entry.root_visits = Some(verbose.stats.n),
                     VerboseTarget::Move(uci) => {
@@ -273,11 +329,29 @@ impl AnalysisCache {
         }
     }
 
-    /// The entry of `node`, if `search` is its latest search.
-    fn current_entry(&mut self, node: NodeId, search: SearchId) -> Option<&mut NodeAnalysis> {
-        self.nodes
-            .get_mut(&node)
-            .filter(|entry| entry.search == Some(search))
+    /// The entry of `(node, kind)`, if `search` is its latest search.
+    fn current_entry(
+        &mut self,
+        node: NodeId,
+        search: SearchId,
+        search_kind: SearchKind,
+    ) -> Option<&mut NodeAnalysis> {
+        match search_kind {
+            SearchKind::Normal => self
+                .nodes
+                .get_mut(&node)
+                .filter(|entry| entry.search == Some(search)),
+            SearchKind::Restricted => self
+                .restricted
+                .as_mut()
+                .filter(|(n, entry)| *n == node && entry.search == Some(search))
+                .map(|(_, entry)| entry),
+            SearchKind::Threat => self
+                .threat
+                .as_mut()
+                .filter(|(n, entry)| *n == node && entry.search == Some(search))
+                .map(|(_, entry)| entry),
+        }
     }
 }
 
@@ -513,18 +587,24 @@ mod tests {
     fn started(cache: &mut AnalysisCache) -> (NodeId, SearchId) {
         let node = GameTree::new().root();
         let search = first_search_id();
-        cache.apply(&SearchAction::Started { search, node });
+        cache.apply(&SearchAction::Started {
+            search,
+            node,
+            kind: SearchKind::Normal,
+        });
         (node, search)
     }
 
     fn first_search_id() -> SearchId {
-        // `SearchId` has no public constructor: mint one through a real state machine.
-        let tree = GameTree::new();
+        mint_search_ids(1)[0]
+    }
+
+    fn mint_search_ids(count: usize) -> Vec<SearchId> {
+        // `SearchId` has no public constructor: mint sequential ids through a real state machine.
+        let mut tree = GameTree::new();
+        let mut node = tree.root();
+        let moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.set_desired(
-            SearchRequest::for_node(&tree, tree.root(), luft_engine::SearchLimit::Infinite)
-                .expect("root"),
-        );
         let identity = luft_engine::EngineIdentity {
             pid: 1,
             name: None,
@@ -534,43 +614,82 @@ mod tests {
             show_hidden: false,
             skipped_options: Vec::new(),
         };
-        machine
-            .handle_event(&luft_engine::EngineEvent::Ready {
-                identity,
-                restarts: 0,
-            })
-            .into_iter()
-            .find_map(|a| match a {
-                SearchAction::Started { search, .. } => Some(search),
-                _ => None,
-            })
-            .expect("search started")
+        machine.handle_event(&luft_engine::EngineEvent::Ready {
+            identity,
+            restarts: 0,
+        });
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let req = SearchRequest::for_node(&tree, node, luft_engine::SearchLimit::Infinite)
+                .expect("node");
+            let mut actions = machine.set_desired(req);
+            if i > 0 {
+                actions.extend(
+                    machine
+                        .handle_event(&luft_engine::EngineEvent::Line(parse_line("bestmove g1f3"))),
+                );
+            }
+            let id = actions
+                .into_iter()
+                .find_map(|a| match a {
+                    SearchAction::Started { search, .. } => Some(search),
+                    _ => None,
+                })
+                .expect("search started");
+            ids.push(id);
+            node = tree
+                .add_uci_move(node, moves[i % moves.len()])
+                .expect("shuffle move");
+        }
+        ids
     }
 
-    fn info(node: NodeId, search: SearchId, text: &str) -> SearchAction {
+    fn info_with_kind(
+        node: NodeId,
+        search: SearchId,
+        kind: SearchKind,
+        side: Color,
+        text: &str,
+    ) -> SearchAction {
         let EngineLine::Info(info) = parse_line(text) else {
             panic!("not an info line: {text}");
         };
-        let eval = info.eval().map(|e| e.to_white_pov(Color::White));
+        let eval = info.eval().map(|e| e.to_white_pov(side));
         SearchAction::Info(SearchInfo {
             search,
             node,
+            kind,
             info,
             eval,
         })
     }
 
-    fn verbose(node: NodeId, search: SearchId, text: &str) -> SearchAction {
+    fn info(node: NodeId, search: SearchId, text: &str) -> SearchAction {
+        info_with_kind(node, search, SearchKind::Normal, Color::White, text)
+    }
+
+    fn verbose_with_kind(
+        node: NodeId,
+        search: SearchId,
+        kind: SearchKind,
+        side: Color,
+        text: &str,
+    ) -> SearchAction {
         let EngineLine::VerboseMoveStats(stats) = parse_line(text) else {
             panic!("not a verbose line: {text}");
         };
-        let eval = stats.eval().map(|e| e.to_white_pov(Color::White));
+        let eval = stats.eval().map(|e| e.to_white_pov(side));
         SearchAction::VerboseStats(SearchVerboseStats {
             search,
             node,
+            kind,
             stats,
             eval,
         })
+    }
+
+    fn verbose(node: NodeId, search: SearchId, text: &str) -> SearchAction {
+        verbose_with_kind(node, search, SearchKind::Normal, Color::White, text)
     }
 
     #[test]
@@ -613,10 +732,15 @@ mod tests {
         cache.apply(&SearchAction::Ended {
             search,
             node,
+            kind: SearchKind::Normal,
             end: SearchEnd::Stopped,
         });
         assert!(!cache.get(node).expect("analysis").running);
-        cache.apply(&SearchAction::Started { search, node });
+        cache.apply(&SearchAction::Started {
+            search,
+            node,
+            kind: SearchKind::Normal,
+        });
         assert!(cache.get(node).expect("analysis").lines.is_empty());
     }
 
@@ -668,7 +792,11 @@ mod tests {
             Some(Score::Cp(-2))
         );
         // MCTS engines keep their lines when a search restarts on the node.
-        cache.apply(&SearchAction::Started { search, node });
+        cache.apply(&SearchAction::Started {
+            search,
+            node,
+            kind: SearchKind::Normal,
+        });
         assert_eq!(cache.get(node).expect("analysis").lines.len(), 2);
         // Switching engine kind clears everything.
         cache.set_kind(EngineKind::AlphaBeta);
@@ -807,5 +935,174 @@ mod tests {
             "N 1.2k  P 12.5%  Q +0.060  D 0.500  M 90  U 0.123  S -0.020  V -0.040"
         );
         assert!(format_lc0_stats(&line, Color::White, Color::White).contains("Q +0.060"));
+    }
+
+    #[test]
+    fn restricted_and_threat_results_are_isolated_from_normal_node_cache() {
+        let mut cache = AnalysisCache::new();
+        let mut tree = GameTree::new();
+        let root = tree.root();
+        let e4 = tree.add_uci_move(root, "e2e4").expect("e4");
+        let ids = mint_search_ids(4);
+        let (s_norm, s_rest, s_threat, s_rest2) = (ids[0], ids[1], ids[2], ids[3]);
+
+        // 1. Seed normal analysis on `root`.
+        cache.apply(&SearchAction::Started {
+            search: s_norm,
+            node: root,
+            kind: SearchKind::Normal,
+        });
+        cache.apply(&info(
+            root,
+            s_norm,
+            "info depth 18 multipv 1 score cp 35 pv e2e4 e7e5",
+        ));
+        cache.apply(&info(
+            root,
+            s_norm,
+            "info depth 18 multipv 2 score cp 20 pv d2d4 d7d5",
+        ));
+        cache.apply(&SearchAction::Ended {
+            search: s_norm,
+            node: root,
+            kind: SearchKind::Normal,
+            end: SearchEnd::Stopped,
+        });
+        let normal_snapshot = cache.get(root).expect("normal cached").clone();
+        assert_eq!(normal_snapshot.lines.len(), 2);
+        assert!(!normal_snapshot.running);
+
+        // 2. Run a restricted (`searchmoves`) search on the SAME node `root`.
+        cache.apply(&SearchAction::Started {
+            search: s_rest,
+            node: root,
+            kind: SearchKind::Restricted,
+        });
+        cache.apply(&info_with_kind(
+            root,
+            s_rest,
+            SearchKind::Restricted,
+            Color::White,
+            "info depth 14 multipv 1 score cp 5 pv c2c4 e7e5",
+        ));
+        // Normal cache is completely untouched!
+        assert_eq!(cache.get(root), Some(&normal_snapshot));
+        assert_eq!(cache.len(), 1);
+        let rest = cache.restricted(root).expect("restricted present");
+        assert!(rest.running);
+        assert_eq!(
+            rest.best_line().map(|l| l.first_move.as_str()),
+            Some("c2c4")
+        );
+        assert_eq!(cache.restricted(e4), None);
+
+        // 3. Run a null-move threat search on `root` (Black to move -> +250 cp = -250 White POV).
+        cache.apply(&SearchAction::Started {
+            search: s_threat,
+            node: root,
+            kind: SearchKind::Threat,
+        });
+        cache.apply(&info_with_kind(
+            root,
+            s_threat,
+            SearchKind::Threat,
+            Color::Black,
+            "info depth 10 multipv 1 score cp 250 pv d8h4",
+        ));
+        cache.apply(&SearchAction::Ended {
+            search: s_threat,
+            node: root,
+            kind: SearchKind::Threat,
+            end: SearchEnd::Stopped,
+        });
+        assert_eq!(cache.get(root), Some(&normal_snapshot));
+        let threat = cache.threat(root).expect("threat present");
+        assert!(!threat.running);
+        assert_eq!(
+            threat.best_line().map(|l| l.first_move.as_str()),
+            Some("d8h4")
+        );
+        assert_eq!(
+            threat
+                .best_line()
+                .and_then(AnalysisLine::best_eval)
+                .and_then(|e| e.score),
+            Some(Score::Cp(-250))
+        );
+        assert_eq!(cache.threat(e4), None);
+
+        // 4. Stale restricted search info is ignored once a newer restricted search starts.
+        cache.apply(&SearchAction::Started {
+            search: s_rest2,
+            node: root,
+            kind: SearchKind::Restricted,
+        });
+        assert_eq!(
+            cache.apply(&info_with_kind(
+                root,
+                s_rest,
+                SearchKind::Restricted,
+                Color::White,
+                "info depth 15 multipv 1 score cp 10 pv c2c4",
+            )),
+            None
+        );
+        assert!(cache.restricted(root).expect("fresh").lines.is_empty());
+
+        // 5. Clearing transient slots leaves normal cache intact; clear() clears everything.
+        cache.clear_restricted();
+        cache.clear_threat();
+        assert_eq!(cache.restricted(root), None);
+        assert_eq!(cache.threat(root), None);
+        assert_eq!(cache.get(root), Some(&normal_snapshot));
+
+        cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.get(root), None);
+    }
+
+    #[test]
+    fn mcts_restricted_restart_starts_fresh_without_touching_normal_tree_cache() {
+        let mut cache = AnalysisCache::new();
+        cache.set_kind(EngineKind::Mcts);
+        let root = GameTree::new().root();
+        let ids = mint_search_ids(3);
+        let (s_norm, s_rest1, s_rest2) = (ids[0], ids[1], ids[2]);
+
+        cache.apply(&SearchAction::Started {
+            search: s_norm,
+            node: root,
+            kind: SearchKind::Normal,
+        });
+        cache.apply(&verbose(
+            root,
+            s_norm,
+            "info string e2e4  (322 ) N:     600 (+ 1) (P: 40.0%) (WL: 0.06) (D: 0.552) (M: 184.9) (Q: 0.06) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        let normal_before = cache.get(root).expect("normal").clone();
+
+        cache.apply(&SearchAction::Started {
+            search: s_rest1,
+            node: root,
+            kind: SearchKind::Restricted,
+        });
+        cache.apply(&verbose_with_kind(
+            root,
+            s_rest1,
+            SearchKind::Restricted,
+            Color::White,
+            "info string d2d4  (293 ) N:     300 (+ 1) (P: 30.0%) (WL: 0.05) (D: 0.552) (M: 184.9) (Q: 0.05) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        assert_eq!(cache.get(root), Some(&normal_before));
+        assert_eq!(cache.restricted(root).expect("rest1").lines.len(), 1);
+
+        // Changing restricted search on the same node resets the restricted slot even for MCTS.
+        cache.apply(&SearchAction::Started {
+            search: s_rest2,
+            node: root,
+            kind: SearchKind::Restricted,
+        });
+        assert!(cache.restricted(root).expect("rest2").lines.is_empty());
+        assert_eq!(cache.get(root), Some(&normal_before));
     }
 }

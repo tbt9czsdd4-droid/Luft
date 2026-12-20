@@ -16247,7 +16247,7 @@ mod tests {
     fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
         use luft_engine::{
             EngineEvent, EngineIdentity, EngineLine, SearchAction, SearchConfig, SearchInfo,
-            SearchLimit, SearchMachine, SearchRequest, parse_line,
+            SearchKind, SearchLimit, SearchMachine, SearchRequest, parse_line,
         };
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
@@ -16461,6 +16461,8 @@ mod tests {
                 side_to_move: ctrl.state.current_position().turn(),
                 castling_mode: CastlingMode::Standard,
                 limit: SearchLimit::Infinite,
+                searchmoves: Vec::new(),
+                kind: SearchKind::Normal,
             }));
             let search = machine
                 .handle_event(&EngineEvent::Ready {
@@ -16487,10 +16489,15 @@ mod tests {
             let eval = info
                 .eval()
                 .map(|e| e.to_white_pov(ctrl.state.current_position().turn()));
-            ctrl.analysis.apply(&SearchAction::Started { search, node });
+            ctrl.analysis.apply(&SearchAction::Started {
+                search,
+                node,
+                kind: SearchKind::Normal,
+            });
             ctrl.analysis.apply(&SearchAction::Info(SearchInfo {
                 search,
                 node,
+                kind: SearchKind::Normal,
                 info,
                 eval,
             }));

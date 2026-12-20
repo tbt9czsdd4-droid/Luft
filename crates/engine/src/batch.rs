@@ -28,8 +28,8 @@ use crate::process::{
     EngineError, EngineEvent, EngineIdentity, EngineProcess, EngineSpec, UciLogEntry,
 };
 use crate::search::{
-    SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchLimit, SearchMachine,
-    SearchRequest, SearchVerboseStats,
+    SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchKind, SearchLimit,
+    SearchMachine, SearchRequest, SearchVerboseStats,
 };
 
 /// Polling cadence inside [`BatchRunner`]'s worker thread while awaiting engine output or cancel.
@@ -464,6 +464,8 @@ impl LineSnapshot {
                         side_to_move: entry.turn,
                         castling_mode: self.castling_mode,
                         limit: search_limit,
+                        searchmoves: Vec::new(),
+                        kind: SearchKind::Normal,
                     },
                 });
             }
@@ -1059,7 +1061,7 @@ impl BatchCoordinator {
         out: &mut BatchStepOutput,
     ) {
         match action {
-            SearchAction::Started { search, node } => {
+            SearchAction::Started { search, node, .. } => {
                 if self.state != BatchState::Running {
                     return;
                 }
@@ -1088,7 +1090,9 @@ impl BatchCoordinator {
                     self.tracker.record_verbose(stats);
                 }
             }
-            SearchAction::Ended { search, node, end } => {
+            SearchAction::Ended {
+                search, node, end, ..
+            } => {
                 if self.state == BatchState::Cancelling {
                     if machine.running().is_none() {
                         self.finish_cancelled(out);

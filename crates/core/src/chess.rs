@@ -3,12 +3,23 @@
 use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
 use shakmaty::{
-    CastlingMode, CastlingSide, Chess, Color, EnPassantMode, Move, Outcome, Piece, Position, Rank,
-    Role, Square,
+    CastlingMode, CastlingSide, Chess, Color, EnPassantMode, FromSetup, Move, Outcome, Piece,
+    Position, PositionErrorKinds, Rank, Role, Square,
 };
+use thiserror::Error;
 
 use crate::error::CoreError;
 use crate::fen::{parse_fen, serialize_fen, serialize_fen_with_ep_mode};
+
+/// Why a null-move (opponent-threat) position cannot be constructed from a [`PositionState`].
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum NullMoveError {
+    #[error("cannot analyse opponent threat in a finished position")]
+    GameOver,
+
+    #[error("cannot analyse opponent threat while in check")]
+    InCheck,
+}
 
 /// Canonical Chess960-ready record of a played move.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +182,56 @@ impl PositionState {
     /// All legal moves from this position.
     pub fn legal_moves(&self) -> Vec<Move> {
         self.chess.legal_moves().into_iter().collect()
+    }
+
+    /// All legal moves from this position formatted in UCI notation for its [`CastlingMode`].
+    pub fn legal_uci_moves(&self) -> Vec<String> {
+        self.chess
+            .legal_moves()
+            .into_iter()
+            .map(|mv| UciMove::from_move(mv, self.castling_mode).to_string())
+            .collect()
+    }
+
+    /// Construct the null-move (opponent-threat) position obtained by passing the turn without
+    /// making a move.
+    ///
+    /// Flips the side to move, clears any en passant square, preserves castling rights and
+    /// [`CastlingMode`] (Chess960-safe), resets the halfmove clock to `0` so 50-move draw rules
+    /// do not mask tactical threats, and increments the fullmove number when passing from Black
+    /// to White.
+    ///
+    /// Rejects finished positions ([`NullMoveError::GameOver`]) and positions where the side to
+    /// move is currently in check ([`NullMoveError::InCheck`]).
+    pub fn null_move(&self) -> Result<Self, NullMoveError> {
+        if self.is_game_over() {
+            return Err(NullMoveError::GameOver);
+        }
+        if self.is_check() {
+            return Err(NullMoveError::InCheck);
+        }
+
+        let mut setup = self.chess.to_setup(EnPassantMode::Legal);
+        let prev_turn = setup.turn;
+        setup.turn = !prev_turn;
+        setup.ep_square = None;
+        setup.halfmoves = 0;
+        if prev_turn == Color::Black {
+            setup.fullmoves = setup.fullmoves.checked_add(1).unwrap_or(setup.fullmoves);
+        }
+
+        let chess = Chess::from_setup(setup, self.castling_mode).map_err(|err| {
+            if err.kinds().contains(PositionErrorKinds::OPPOSITE_CHECK) {
+                NullMoveError::InCheck
+            } else {
+                NullMoveError::GameOver
+            }
+        })?;
+
+        Ok(Self {
+            chess,
+            castling_mode: self.castling_mode,
+        })
     }
 
     /// Legal destination squares from `from` (useful for UI legal-move indicators).
@@ -553,5 +614,114 @@ mod tests {
             pos.parse_san("Ke2"),
             Err(CoreError::IllegalSanMove(_))
         ));
+    }
+
+    #[test]
+    fn null_move_flips_turn_clears_ep_preserves_castling_and_clocks() {
+        // White to move with legal en passant target f6 and non-zero halfmove clock.
+        let ep_pos = PositionState::from_fen(
+            "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 4 3",
+            CastlingMode::Standard,
+        )
+        .expect("valid ep fen");
+        let threat = ep_pos.null_move().expect("null move succeeds");
+        assert_eq!(threat.turn(), Color::Black);
+        assert_eq!(threat.halfmoves(), 0);
+        assert_eq!(threat.fullmoves(), 3);
+        assert_eq!(
+            threat.to_fen(),
+            "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3"
+        );
+
+        // Passing from Black to White increments fullmoves.
+        let black_pos = PositionState::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+            CastlingMode::Standard,
+        )
+        .expect("after e4");
+        let white_threat = black_pos.null_move().expect("black null move succeeds");
+        assert_eq!(white_threat.turn(), Color::White);
+        assert_eq!(white_threat.fullmoves(), 2);
+        assert_eq!(
+            white_threat.to_fen(),
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        );
+    }
+
+    #[test]
+    fn null_move_preserves_chess960_mode_and_castling_rights() {
+        // Outer-rook Chess960 position.
+        let outer = PositionState::from_fen(
+            "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("valid outer 960 fen");
+        let outer_null = outer.null_move().expect("outer 960 null move");
+        assert_eq!(outer_null.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(outer_null.turn(), Color::Black);
+        let reparsed = PositionState::from_fen(&outer_null.to_fen(), CastlingMode::Chess960)
+            .expect("round-trip outer 960 null-move FEN");
+        assert_eq!(reparsed, outer_null);
+        // Black can still castle on a8/e8 in Chess960 UCI notation.
+        let legal_uci = reparsed.legal_uci_moves();
+        assert!(legal_uci.contains(&"b8a8".to_owned()), "{legal_uci:?}");
+        assert!(legal_uci.contains(&"b8e8".to_owned()), "{legal_uci:?}");
+
+        // Inner-rook Chess960 position: rooks on a1, c1, h1 (reachable with 7 pawns);
+        // castling rights on c1 and h1 (X-FEN `CH`).
+        let inner = PositionState::from_fen(
+            "r1r1k2r/1ppppppp/8/8/8/8/1PPPPPPP/R1R1K2R w CHch - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("valid inner 960 fen");
+        let inner_null = inner.null_move().expect("inner 960 null move");
+        assert_eq!(inner_null.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(inner_null.turn(), Color::Black);
+        let reparsed_inner = PositionState::from_fen(&inner_null.to_fen(), CastlingMode::Chess960)
+            .expect("round-trip inner 960 null-move FEN");
+        assert_eq!(reparsed_inner, inner_null);
+        let inner_uci = reparsed_inner.legal_uci_moves();
+        assert!(inner_uci.contains(&"e8c8".to_owned()), "{inner_uci:?}");
+        assert!(inner_uci.contains(&"e8h8".to_owned()), "{inner_uci:?}");
+        assert!(!inner_uci.contains(&"e8a8".to_owned()), "{inner_uci:?}");
+    }
+
+    #[test]
+    fn null_move_rejects_in_check_and_game_over_positions() {
+        // In check (not mate): Black king on e8 checked by Qe7, can step to d8/f8.
+        let in_check =
+            PositionState::from_fen("4k3/4Q3/8/8/8/8/8/4K3 b - - 0 1", CastlingMode::Standard)
+                .expect("in check fen");
+        assert_eq!(in_check.null_move(), Err(NullMoveError::InCheck));
+
+        // Checkmate (also in check, reported as GameOver).
+        let checkmate = PositionState::from_fen(
+            "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
+            CastlingMode::Standard,
+        )
+        .expect("fools mate");
+        assert_eq!(checkmate.null_move(), Err(NullMoveError::GameOver));
+
+        // Stalemate.
+        let stalemate =
+            PositionState::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", CastlingMode::Standard)
+                .expect("stalemate");
+        assert_eq!(stalemate.null_move(), Err(NullMoveError::GameOver));
+
+        // Insufficient material.
+        let bare_kings =
+            PositionState::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1", CastlingMode::Standard)
+                .expect("bare kings");
+        assert_eq!(bare_kings.null_move(), Err(NullMoveError::GameOver));
+
+        // White to move is not game over or in check, but passing the turn stalemates Black.
+        let opp_stalemated =
+            PositionState::from_fen("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", CastlingMode::Standard)
+                .expect("opp stalemated");
+        let after_null = opp_stalemated
+            .null_move()
+            .expect("null move yields stalemate");
+        assert!(after_null.is_stalemate());
+        assert!(after_null.is_game_over());
     }
 }

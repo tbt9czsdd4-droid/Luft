@@ -20,7 +20,7 @@ pub use annotate::{
     has_auto_annotations, strip_auto_annotations,
 };
 pub use annotations::{BoardDrawing, CommentCommand, DrawingColor, Nag, NodeAnnotations};
-pub use chess::{MoveRecord, PositionState, standard_castle_king_dest};
+pub use chess::{MoveRecord, NullMoveError, PositionState, standard_castle_king_dest};
 pub use draft::{
     CHESS960_POSITION_COUNT, CastlingOption, DraftError, DraftValidationError, PositionDraft,
     PositionIssue, STANDARD_CHESS960_SP, scharnagl_backrank, scharnagl_sp_from_backrank,

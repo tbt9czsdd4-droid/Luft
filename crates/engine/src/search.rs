@@ -17,9 +17,11 @@
 //! Desired searches are identified by a fresh [`SearchId`], not by their parameters: a search that
 //! was stopped cannot be resumed, so re-requesting the same position after a stop starts anew.
 
-use luft_core::{CastlingMode, Color, CoreError, EngineKind, Eval, GameTree, NodeId, ScoreBound};
+use luft_core::{
+    CastlingMode, Color, CoreError, EngineKind, Eval, GameTree, NodeId, PositionState, ScoreBound,
+};
 
-use crate::parse::{EngineLine, Info, UciOptionKind, VerboseMoveStats};
+use crate::parse::{EngineLine, Info, UciOptionKind, VerboseMoveStats, VerboseTarget};
 use crate::process::{EngineEvent, EngineIdentity, setoption_command};
 
 /// GUI-managed UCI option toggled automatically to match the searched position's castling mode.
@@ -94,9 +96,40 @@ impl SearchLimit {
             Self::MoveTimeMs(ms) => format!("go movetime {ms}"),
         }
     }
+
+    /// The UCI `go` command for this limit, optionally restricted to `searchmoves`.
+    #[must_use]
+    pub fn go_command_with_moves(self, searchmoves: &[String]) -> String {
+        let base = self.go_command();
+        let moves: Vec<&str> = searchmoves
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        if moves.is_empty() {
+            base
+        } else {
+            format!("{base} searchmoves {}", moves.join(" "))
+        }
+    }
 }
 
-/// A search the GUI wants: one game-tree node with its full move history.
+/// Purpose of a [`SearchRequest`], used to isolate transient searches from normal per-node cache
+/// entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SearchKind {
+    /// Normal unrestricted analysis of the position at `node` (cacheable per-node).
+    #[default]
+    Normal,
+    /// Candidate-move-restricted search (`go ... searchmoves ...`) for `node` (transient).
+    Restricted,
+    /// Null-move opponent-threat search for `node` with side-to-move flipped (transient).
+    Threat,
+}
+
+/// A search the GUI wants: one game-tree node with its full move history (or a null-move threat
+/// FEN) and optional `searchmoves` restriction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchRequest {
     /// Node being analysed (key for the caller's analysis cache).
@@ -108,11 +141,16 @@ pub struct SearchRequest {
     /// Standard or Chess960 castling rules; drives automatic `UCI_Chess960` synchronization.
     pub castling_mode: CastlingMode,
     pub limit: SearchLimit,
+    /// Optional restricted root-move list emitted as `go ... searchmoves <moves...>`.
+    /// Empty means unrestricted (search all legal moves).
+    pub searchmoves: Vec<String>,
+    /// Purpose of this search (`Normal`, `Restricted`, or `Threat`).
+    pub kind: SearchKind,
 }
 
 impl SearchRequest {
-    /// Builds the request for `node`, or `Ok(None)` if the position is game over
-    /// (checkmate, stalemate, insufficient material), which is never searched.
+    /// Builds the normal unrestricted request for `node`, or `Ok(None)` if the position is game
+    /// over (checkmate, stalemate, insufficient material), which is never searched.
     pub fn for_node(
         tree: &GameTree,
         node: NodeId,
@@ -131,7 +169,147 @@ impl SearchRequest {
             side_to_move: state.turn(),
             castling_mode: tree.castling_mode(),
             limit,
+            searchmoves: Vec::new(),
+            kind: SearchKind::Normal,
         }))
+    }
+
+    /// Builds a `searchmoves`-restricted request for `node`, validating each candidate move
+    /// against the node's legal moves and canonicalizing into the tree's [`CastlingMode`].
+    ///
+    /// Returns `Ok(None)` if the position is game over or if none of `allowed_moves` are legal.
+    pub fn for_node_with_searchmoves<I, S>(
+        tree: &GameTree,
+        node: NodeId,
+        limit: SearchLimit,
+        allowed_moves: I,
+    ) -> Result<Option<Self>, CoreError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let Some(base) = Self::for_node(tree, node, limit)? else {
+            return Ok(None);
+        };
+        let Some(state) = tree.node(node).map(luft_core::GameNode::position) else {
+            return Err(CoreError::InvalidNodeId(node));
+        };
+        let mut legal_filtered = Vec::new();
+        for raw in allowed_moves {
+            if let Ok(mv) = state.parse_uci(raw.as_ref())
+                && let Ok((_, rec)) = state.play(mv)
+            {
+                legal_filtered.push(rec.uci);
+            }
+        }
+        legal_filtered.sort();
+        legal_filtered.dedup();
+        if legal_filtered.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            searchmoves: legal_filtered,
+            kind: SearchKind::Restricted,
+            ..base
+        }))
+    }
+
+    /// Builds a transient null-move opponent-threat request for `node` from an already-constructed
+    /// null-move [`PositionState`], or `None` if the opponent has no legal moves (game over).
+    #[must_use]
+    pub fn for_threat_position(
+        node: NodeId,
+        threat_pos: &PositionState,
+        limit: SearchLimit,
+    ) -> Option<Self> {
+        if threat_pos.is_game_over() {
+            return None;
+        }
+        Some(Self {
+            node,
+            position: format!("position fen {}", threat_pos.to_fen()),
+            side_to_move: threat_pos.turn(),
+            castling_mode: threat_pos.castling_mode(),
+            limit,
+            searchmoves: Vec::new(),
+            kind: SearchKind::Threat,
+        })
+    }
+
+    /// Builds a transient null-move opponent-threat request for `node`, or `Ok(None)` if the
+    /// position cannot be threat-searched (game over, side to move in check, or opponent has no
+    /// legal moves after passing the turn).
+    pub fn for_threat(
+        tree: &GameTree,
+        node: NodeId,
+        limit: SearchLimit,
+    ) -> Result<Option<Self>, CoreError> {
+        let Some(state) = tree.node(node).map(luft_core::GameNode::position) else {
+            return Err(CoreError::InvalidNodeId(node));
+        };
+        let Ok(threat_pos) = state.null_move() else {
+            return Ok(None);
+        };
+        Ok(Self::for_threat_position(node, &threat_pos, limit))
+    }
+
+    /// Returns a copy of this request with `searchmoves` trimmed, sorted, and deduplicated.
+    ///
+    /// Non-threat requests automatically update `kind` to [`SearchKind::Restricted`] when
+    /// `searchmoves` is non-empty, or [`SearchKind::Normal`] when empty.
+    #[must_use]
+    pub fn with_searchmoves<I, S>(mut self, moves: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut normalized: Vec<String> = moves
+            .into_iter()
+            .map(Into::into)
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+            .collect();
+        normalized.sort();
+        normalized.dedup();
+        self.searchmoves = normalized;
+        if self.kind != SearchKind::Threat {
+            self.kind = if self.searchmoves.is_empty() {
+                SearchKind::Normal
+            } else {
+                SearchKind::Restricted
+            };
+        }
+        self
+    }
+
+    /// Effective [`SearchKind`]: any request with non-empty `searchmoves` is never
+    /// [`SearchKind::Normal`], preventing restricted results from polluting per-node cache entries.
+    #[must_use]
+    pub fn effective_kind(&self) -> SearchKind {
+        match self.kind {
+            SearchKind::Threat => SearchKind::Threat,
+            SearchKind::Restricted => SearchKind::Restricted,
+            SearchKind::Normal if self.has_searchmoves() => SearchKind::Restricted,
+            SearchKind::Normal => SearchKind::Normal,
+        }
+    }
+
+    /// The UCI `go` command to send for this request (including `searchmoves` when set).
+    #[must_use]
+    pub fn go_command(&self) -> String {
+        self.limit.go_command_with_moves(&self.searchmoves)
+    }
+
+    fn has_searchmoves(&self) -> bool {
+        self.searchmoves.iter().any(|m| !m.trim().is_empty())
+    }
+
+    fn allows_move(&self, uci: &str) -> bool {
+        !self.has_searchmoves()
+            || self
+                .searchmoves
+                .iter()
+                .any(|allowed| allowed.trim().eq_ignore_ascii_case(uci))
     }
 }
 
@@ -163,6 +341,7 @@ pub enum SearchEnd {
 pub struct SearchInfo {
     pub search: SearchId,
     pub node: NodeId,
+    pub kind: SearchKind,
     /// Raw parsed line (scores in side-to-move point of view).
     pub info: Info,
     /// Score/WDL of the line converted to White's point of view, if present.
@@ -174,6 +353,7 @@ pub struct SearchInfo {
 pub struct SearchVerboseStats {
     pub search: SearchId,
     pub node: NodeId,
+    pub kind: SearchKind,
     /// Raw parsed line (values in root side-to-move point of view).
     pub stats: VerboseMoveStats,
     /// WDL / Q of the line converted to White's point of view, if present.
@@ -189,6 +369,7 @@ pub enum SearchAction {
     Started {
         search: SearchId,
         node: NodeId,
+        kind: SearchKind,
     },
     /// Analysis for the running search.
     Info(SearchInfo),
@@ -197,6 +378,7 @@ pub enum SearchAction {
     Ended {
         search: SearchId,
         node: NodeId,
+        kind: SearchKind,
         end: SearchEnd,
     },
     /// An engine `info string ERROR ...` message (text after `info string`).
@@ -444,10 +626,11 @@ impl SearchMachine {
         }
         if let Some(search) = self.desired.clone() {
             actions.push(SearchAction::Send(search.request.position.clone()));
-            actions.push(SearchAction::Send(search.request.limit.go_command()));
+            actions.push(SearchAction::Send(search.request.go_command()));
             actions.push(SearchAction::Started {
                 search: search.id,
                 node: search.request.node,
+                kind: search.request.effective_kind(),
             });
             self.running = Some(search);
         }
@@ -499,6 +682,7 @@ impl SearchMachine {
         vec![SearchAction::Ended {
             search: running.id,
             node: running.request.node,
+            kind: running.request.effective_kind(),
             end: SearchEnd::Lost,
         }]
     }
@@ -522,6 +706,7 @@ impl SearchMachine {
         let mut actions = vec![SearchAction::Ended {
             search: completed.id,
             node: completed.request.node,
+            kind: completed.request.effective_kind(),
             end,
         }];
         actions.extend(self.flush_and_start());
@@ -547,10 +732,16 @@ impl SearchMachine {
         {
             return None;
         }
+        if let Some(first_move) = info.pv.first()
+            && !search.request.allows_move(first_move)
+        {
+            return None;
+        }
         let side = search.request.side_to_move;
         Some(SearchAction::Info(SearchInfo {
             search: search.id,
             node: search.request.node,
+            kind: search.request.effective_kind(),
             info: info.clone(),
             eval: info.eval().map(|eval| eval.to_white_pov(side)),
         }))
@@ -558,10 +749,16 @@ impl SearchMachine {
 
     fn on_verbose(&self, stats: &VerboseMoveStats) -> Option<SearchAction> {
         let search = self.current_for_output()?;
+        if let VerboseTarget::Move(uci) = &stats.target
+            && !search.request.allows_move(uci)
+        {
+            return None;
+        }
         let side = search.request.side_to_move;
         Some(SearchAction::VerboseStats(SearchVerboseStats {
             search: search.id,
             node: search.request.node,
+            kind: search.request.effective_kind(),
             stats: stats.clone(),
             eval: stats.eval().map(|eval| eval.to_white_pov(side)),
         }))
@@ -902,6 +1099,7 @@ mod tests {
             SearchAction::Ended {
                 search: first,
                 node: tree_node(1),
+                kind: SearchKind::Normal,
                 end: SearchEnd::Stopped
             }
         );
@@ -925,6 +1123,7 @@ mod tests {
             [SearchAction::Ended {
                 search: first,
                 node: tree_node(1),
+                kind: SearchKind::Normal,
                 end: SearchEnd::Stopped
             }]
         );
@@ -959,6 +1158,7 @@ mod tests {
             [SearchAction::Ended {
                 search: first,
                 node: tree_node(1),
+                kind: SearchKind::Normal,
                 end: SearchEnd::Completed {
                     best: Some("c7c5".to_owned()),
                     ponder: Some("g1f3".to_owned())
@@ -1123,6 +1323,7 @@ mod tests {
             [SearchAction::Ended {
                 search: first,
                 node: tree_node(1),
+                kind: SearchKind::Normal,
                 end: SearchEnd::Lost
             }]
         );
@@ -1406,5 +1607,288 @@ mod tests {
             .expect("not terminal");
         let actions2 = machine2.set_desired(Some(req960.clone()));
         assert_eq!(sends(&actions2), [&req960.position, "go infinite"]);
+    }
+
+    #[test]
+    fn searchmoves_formats_go_commands_and_coalesces_equal_sets() {
+        assert_eq!(
+            SearchLimit::Infinite.go_command_with_moves(&[]),
+            "go infinite"
+        );
+        assert_eq!(
+            SearchLimit::Infinite.go_command_with_moves(&["e2e4".into(), "d2d4".into()]),
+            "go infinite searchmoves e2e4 d2d4"
+        );
+        assert_eq!(
+            SearchLimit::Nodes(50_000).go_command_with_moves(&["  g1f3 ".into(), String::new()]),
+            "go nodes 50000 searchmoves g1f3"
+        );
+        assert_eq!(
+            SearchLimit::Depth(18).go_command_with_moves(&["e2e4".into()]),
+            "go depth 18 searchmoves e2e4"
+        );
+        assert_eq!(
+            SearchLimit::MoveTimeMs(750).go_command_with_moves(&["c2c4".into(), "d2d4".into()]),
+            "go movetime 750 searchmoves c2c4 d2d4"
+        );
+
+        let tree = GameTree::new();
+        let req_a = SearchRequest::for_node_with_searchmoves(
+            &tree,
+            tree.root(),
+            SearchLimit::Infinite,
+            ["e2e4", "d2d4", "e2e4", "notamove", "e2e5"],
+        )
+        .expect("valid node")
+        .expect("has legal moves");
+        assert_eq!(req_a.searchmoves, ["d2d4", "e2e4"]);
+        assert_eq!(req_a.kind, SearchKind::Restricted);
+        assert_eq!(req_a.effective_kind(), SearchKind::Restricted);
+        assert_eq!(req_a.go_command(), "go infinite searchmoves d2d4 e2e4");
+
+        // Reordered duplicates normalize identically so set_desired is a no-op.
+        let req_b = SearchRequest::for_node(&tree, tree.root(), SearchLimit::Infinite)
+            .expect("valid")
+            .expect("searchable")
+            .with_searchmoves([" d2d4 ", "e2e4", "d2d4", ""]);
+        assert_eq!(req_a, req_b);
+
+        // Empty or all-illegal searchmoves yields None.
+        assert_eq!(
+            SearchRequest::for_node_with_searchmoves(
+                &tree,
+                tree.root(),
+                SearchLimit::Infinite,
+                ["e2e5", "a1a8"],
+            )
+            .expect("valid"),
+            None
+        );
+        assert_eq!(
+            SearchRequest::for_node_with_searchmoves(
+                &tree,
+                tree.root(),
+                SearchLimit::Infinite,
+                std::iter::empty::<&str>(),
+            )
+            .expect("valid"),
+            None
+        );
+
+        // Manually setting searchmoves on a Normal request still yields Restricted effective_kind.
+        let mut manual = SearchRequest::for_node(&tree, tree.root(), SearchLimit::Infinite)
+            .expect("valid")
+            .expect("searchable");
+        manual.searchmoves = vec!["g1f3".to_owned()];
+        assert_eq!(manual.effective_kind(), SearchKind::Restricted);
+    }
+
+    #[test]
+    fn searchmoves_emits_go_clause_and_filters_output_for_alphabeta_and_mcts() {
+        let tree = GameTree::new();
+        let req = SearchRequest::for_node_with_searchmoves(
+            &tree,
+            tree.root(),
+            SearchLimit::Infinite,
+            ["e2e4", "d2d4"],
+        )
+        .expect("valid")
+        .expect("searchable");
+
+        // Alpha-beta (Stockfish)
+        let mut sf = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        sf.handle_event(&ready(stockfish(), 0));
+        let actions = sf.set_desired(Some(req.clone()));
+        assert_eq!(
+            sends(&actions),
+            ["position startpos", "go infinite searchmoves d2d4 e2e4"]
+        );
+        assert!(matches!(
+            actions.last(),
+            Some(SearchAction::Started {
+                kind: SearchKind::Restricted,
+                ..
+            })
+        ));
+        // Equal restricted request is a no-op.
+        assert!(sf.set_desired(Some(req.clone())).is_empty());
+        // Allowed PV passes with SearchKind::Restricted; unrequested PV is dropped; currmove passes.
+        let accepted = sf.handle_event(&line("info depth 12 multipv 1 score cp 25 pv e2e4 e7e5"));
+        assert!(matches!(
+            accepted.as_slice(),
+            [SearchAction::Info(i)] if i.kind == SearchKind::Restricted
+        ));
+        assert!(
+            sf.handle_event(&line("info depth 12 multipv 2 score cp 10 pv c2c4 e7e5"))
+                .is_empty()
+        );
+        assert_eq!(
+            sf.handle_event(&line("info depth 12 currmove e2e4 currmovenumber 1"))
+                .len(),
+            1
+        );
+
+        // Changing searchmoves on the same node stops and restarts with the updated list.
+        let req2 = req.clone().with_searchmoves(["g1f3"]);
+        assert_eq!(sends(&sf.set_desired(Some(req2))), ["stop"]);
+        let restarted = sf.handle_event(&line("bestmove e2e4"));
+        assert!(matches!(
+            &restarted[0],
+            SearchAction::Ended {
+                kind: SearchKind::Restricted,
+                end: SearchEnd::Stopped,
+                ..
+            }
+        ));
+        assert_eq!(
+            sends(&restarted),
+            ["position startpos", "go infinite searchmoves g1f3"]
+        );
+
+        // Crash + restart preserves searchmoves and SearchKind::Restricted.
+        sf.handle_event(&EngineEvent::Crashed {
+            exit_code: Some(1),
+            restarting: true,
+        });
+        let after_crash = sf.handle_event(&ready(stockfish(), 1));
+        assert_eq!(
+            sends(&after_crash),
+            ["position startpos", "go infinite searchmoves g1f3"]
+        );
+        assert!(matches!(
+            after_crash.last(),
+            Some(SearchAction::Started {
+                kind: SearchKind::Restricted,
+                ..
+            })
+        ));
+
+        // MCTS (Lc0): emits `go nodes ... searchmoves ...`, keeps `node` line and allowed moves,
+        // and drops unrequested `VerboseMoveStats` moves (e.g. 0-visit reused-tree children).
+        let mut lc0_req = req;
+        lc0_req.limit = SearchLimit::Nodes(5000);
+        let mut lc0_machine = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        lc0_machine.handle_event(&ready(lc0(), 0));
+        let lc0_start = lc0_machine.set_desired(Some(lc0_req));
+        assert_eq!(
+            sends(&lc0_start),
+            ["position startpos", "go nodes 5000 searchmoves d2d4 e2e4"]
+        );
+        let kept_move = lc0_machine.handle_event(&line(
+            "info string e2e4  (322 ) N:     600 (+ 1) (P: 40.0%) (WL: 0.06) (D: 0.552) (M: 184.9) (Q: 0.06) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        assert!(matches!(
+            kept_move.as_slice(),
+            [SearchAction::VerboseStats(v)] if v.kind == SearchKind::Restricted
+        ));
+        let dropped_move = lc0_machine.handle_event(&line(
+            "info string c2c4  (200 ) N:       0 (+ 0) (P:  8.5%) (WL: 0.02) (D: 0.552) (M: 184.9) (Q: 0.02) (U: 0.2) (S: 0.01) (V: 0.04) ",
+        ));
+        assert!(dropped_move.is_empty());
+        let kept_node = lc0_machine.handle_event(&line(
+            "info string node  (  20) N:    1542 (+139) (P: 99.99%) (WL: 0.05) (D: 0.640) (M: 195.8) (Q: 0.05) (V: 0.04) ",
+        ));
+        assert!(matches!(
+            kept_node.as_slice(),
+            [SearchAction::VerboseStats(v)] if v.kind == SearchKind::Restricted
+        ));
+    }
+
+    #[test]
+    fn threat_request_flips_pov_syncs_chess960_and_skips_unsearchable_positions() {
+        // White to move with en passant f6: threat request is Black to move with EP cleared.
+        let ep_fen = "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3";
+        let ep_tree = GameTree::from_fen(ep_fen, CastlingMode::Standard).expect("ep tree");
+        let threat_req = SearchRequest::for_threat(&ep_tree, ep_tree.root(), SearchLimit::Infinite)
+            .expect("valid node")
+            .expect("threat searchable");
+        assert_eq!(threat_req.kind, SearchKind::Threat);
+        assert_eq!(threat_req.side_to_move, Color::Black);
+        assert_eq!(
+            threat_req.position,
+            "position fen rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3"
+        );
+
+        // Alpha-beta score from Black's turn (+250 cp for Black) converts to -250 cp White POV.
+        let mut sf = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        sf.handle_event(&ready(stockfish(), 0));
+        let start = sf.set_desired(Some(threat_req));
+        assert!(matches!(
+            start.last(),
+            Some(SearchAction::Started {
+                kind: SearchKind::Threat,
+                ..
+            })
+        ));
+        let info_actions = sf.handle_event(&line("info depth 10 multipv 1 score cp 250 pv d8h4"));
+        let [SearchAction::Info(info)] = info_actions.as_slice() else {
+            panic!("expected threat info, got {info_actions:?}");
+        };
+        assert_eq!(info.kind, SearchKind::Threat);
+        assert_eq!(info.eval.and_then(|e| e.score), Some(Score::Cp(-250)));
+
+        // Chess960 threat request keeps CastlingMode::Chess960 and triggers UCI_Chess960=true.
+        let fen960 = "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1";
+        let tree960 = GameTree::from_fen(fen960, CastlingMode::Chess960).expect("960 tree");
+        let threat960 =
+            SearchRequest::for_threat(&tree960, tree960.root(), SearchLimit::Nodes(500))
+                .expect("valid")
+                .expect("960 threat searchable");
+        assert_eq!(threat960.castling_mode, CastlingMode::Chess960);
+        assert_eq!(threat960.side_to_move, Color::Black);
+        assert_eq!(threat960.kind, SearchKind::Threat);
+        let mut sf960 = SearchMachine::new(SearchConfig {
+            analysis_defaults: false,
+            ..SearchConfig::default()
+        });
+        sf960.handle_event(&ready(stockfish(), 0));
+        let actions960 = sf960.set_desired(Some(threat960.clone()));
+        assert_eq!(
+            sends(&actions960),
+            [
+                "setoption name UCI_Chess960 value true",
+                &threat960.position,
+                "go nodes 500",
+            ]
+        );
+
+        // In-check, game-over, and opponent-stalemated positions return Ok(None).
+        let in_check =
+            GameTree::from_fen("4k3/4Q3/8/8/8/8/8/4K3 b - - 0 1", CastlingMode::Standard)
+                .expect("in check");
+        assert_eq!(
+            SearchRequest::for_threat(&in_check, in_check.root(), SearchLimit::Infinite)
+                .expect("valid"),
+            None
+        );
+        let stalemate =
+            GameTree::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", CastlingMode::Standard)
+                .expect("stalemate");
+        assert_eq!(
+            SearchRequest::for_threat(&stalemate, stalemate.root(), SearchLimit::Infinite)
+                .expect("valid"),
+            None
+        );
+        let opp_stalemated =
+            GameTree::from_fen("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", CastlingMode::Standard)
+                .expect("opp stalemated");
+        assert_eq!(
+            SearchRequest::for_threat(
+                &opp_stalemated,
+                opp_stalemated.root(),
+                SearchLimit::Infinite
+            )
+            .expect("valid"),
+            None
+        );
     }
 }

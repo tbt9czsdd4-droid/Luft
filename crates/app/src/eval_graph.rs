@@ -713,7 +713,7 @@ mod tests {
     use luft_core::{CastlingMode, EngineKind, Score, Wdl};
     use luft_engine::{
         EngineEvent, EngineIdentity, EngineLine, SearchAction, SearchConfig, SearchId, SearchInfo,
-        SearchLimit, SearchMachine, SearchRequest, parse_line,
+        SearchKind, SearchLimit, SearchMachine, SearchRequest, parse_line,
     };
 
     fn mint_search_id() -> SearchId {
@@ -755,10 +755,15 @@ mod tests {
         else {
             panic!("info parse failed");
         };
-        cache.apply(&SearchAction::Started { search, node });
+        cache.apply(&SearchAction::Started {
+            search,
+            node,
+            kind: SearchKind::Normal,
+        });
         cache.apply(&SearchAction::Info(SearchInfo {
             search,
             node,
+            kind: SearchKind::Normal,
             info,
             eval: Some(eval),
         }));

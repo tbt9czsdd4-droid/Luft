@@ -763,6 +763,104 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_isolates_searchmoves_and_threat_results_from_normal_cache() {
+        let (mut session, link, tx) = session();
+        let mut cache = AnalysisCache::new();
+        let tree = GameTree::new();
+        let root = tree.root();
+
+        tx.send(EngineEvent::Ready {
+            identity: identity(),
+            restarts: 0,
+        })
+        .expect("ready");
+        session.drain(&mut cache);
+        let _ = link.take();
+
+        // 1. Normal search populates cache.get(root).
+        let normal_req =
+            SearchRequest::for_node(&tree, root, SearchLimit::Infinite).expect("normal");
+        session.set_desired(normal_req, &mut cache);
+        assert_eq!(link.take(), ["position startpos", "go infinite"]);
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 15 multipv 1 score cp 35 pv e2e4 e7e5",
+        )))
+        .expect("normal info");
+        session.drain(&mut cache);
+        let normal_before = cache.get(root).expect("normal cached").clone();
+        assert_eq!(
+            normal_before.best_line().map(|l| l.first_move.as_str()),
+            Some("e2e4")
+        );
+
+        // 2. Switch to restricted search (`searchmoves c2c4`): normal cache stays intact.
+        let rest_req =
+            SearchRequest::for_node_with_searchmoves(&tree, root, SearchLimit::Infinite, ["c2c4"])
+                .expect("valid");
+        session.set_desired(rest_req, &mut cache);
+        assert_eq!(link.take(), ["stop"]);
+        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
+            .expect("stop normal");
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 12 multipv 1 score cp 10 pv c2c4 e7e5",
+        )))
+        .expect("restricted info");
+        let r_rest = session.drain(&mut cache);
+        assert!(r_rest.analysis_changed);
+        assert_eq!(
+            link.take(),
+            ["position startpos", "go infinite searchmoves c2c4"]
+        );
+        // Normal cache lines untouched (only running flipped to false).
+        assert_eq!(
+            cache.get(root).and_then(|a| a.best_line()),
+            normal_before.best_line()
+        );
+        assert_eq!(
+            cache
+                .restricted(root)
+                .and_then(|a| a.best_line())
+                .map(|l| l.first_move.as_str()),
+            Some("c2c4")
+        );
+
+        // 3. Switch to threat search: sends null-move FEN, converts Black POV -> White POV,
+        //    leaves normal cache untouched.
+        let threat_req =
+            SearchRequest::for_threat(&tree, root, SearchLimit::Infinite).expect("threat");
+        session.set_desired(threat_req, &mut cache);
+        assert_eq!(link.take(), ["stop"]);
+        tx.send(EngineEvent::Line(parse_line("bestmove c2c4")))
+            .expect("stop restricted");
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 10 multipv 1 score cp 40 pv e7e5 g1f3",
+        )))
+        .expect("threat info");
+        let r_threat = session.drain(&mut cache);
+        assert!(r_threat.analysis_changed);
+        assert_eq!(
+            link.take(),
+            [
+                "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+                "go infinite"
+            ]
+        );
+        assert_eq!(
+            cache.get(root).and_then(|a| a.best_line()),
+            normal_before.best_line()
+        );
+        let threat_line = cache
+            .threat(root)
+            .and_then(|a| a.best_line())
+            .expect("threat line");
+        assert_eq!(threat_line.first_move, "e7e5");
+        assert_eq!(
+            threat_line.best_eval().and_then(|e| e.score),
+            Some(luft_core::Score::Cp(-40))
+        );
+    }
+
     /// Live check of the whole pipeline (opt-in via `--ignored`; `LUFT_TEST_STOCKFISH`).
     #[test]
     #[ignore = "requires a local Stockfish binary"]
