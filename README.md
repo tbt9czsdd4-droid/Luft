@@ -11,6 +11,7 @@ It runs any UCI chess engine continuously on the displayed position — supporti
 - **Continuous UCI analysis (alpha-beta & MCTS):** Runs any UCI engine on a background thread with search coalescing, full move history, per-node caching, quick engine switching, `MultiPV` stepper (`+`/`-`), automatic `UCI_Chess960` sync, and first-class Lc0/MCTS support (`VerboseMoveStats`, visit ranking, `--show-hidden`, optional `P`/`Q`/`D`/`M`/`U`/`S`/`V` stats).
 - **Offline Image-to-FEN Smart Paste (`Ctrl+V`):** Paste a 2D chessboard screenshot, local image, or stream frame — or use **File → Import Position from Image…** — to detect the board and classify all 64 squares locally (~100 ms end-to-end in pure Rust, no cloud or external runtime) straight into the Board Editor with confidence highlights, **Rotate 180°**, and **Adjust Crop** fallback.
 - **Configurable arrows, eval bar & PV preview:** Unified expected-score (`E`) evaluation bar and loss-coloured arrows (**Minimal**, **Nibbler**, or **Classic** styles; **Straight** or **90° Elbow** knights) with optional arrowhead labels, click-to-play arrowheads, `F1`–`F4` top lines, and hover-to-preview variations.
+- **Search controls — Focus / Exclude & Show Threat:** Steer the engine per position with UCI `searchmoves`: use an analysis line's inline buttons or right-click menu to **Focus** on chosen candidates or **Exclude** them, press `X` to exclude the current top move, and `Shift+X` (or the pill's **Clear**, or `Esc`) to drop the filter. Press `T` to show the opponent's best threat (a null-move search) as a crimson arrow with a header readout; it is unavailable while in check. Both work with Stockfish and Lc0, reset on navigation, and never change the game or its cached evaluations.
 - **Standalone Board Editor & Chess960 (`Ctrl+E`):** Edit Standard or Chess960 positions without interrupting the main board or search — drag/stamp palettes, `Random 960` & `SP 0–959`, dynamic castling rights, live legality checks, bidirectional FEN bar, and dual **Load Position** (engine paused) / **Load & Analyze** buttons.
 - **Whole-game analysis & eval graph (`Ctrl+Shift+A`):** Batch-analyse by time, depth, or nodes with live board following, `?!`/`?`/`??` move classification, `[%eval]` tags, best-line variations, and a clickable evaluation graph.
 - **Lossless PGN/FEN, drawings & link import:** Single- and multi-game PGN files, nested variations, NAGs (`Alt+1`–`Alt+6`, `Alt+0`), node comments, four-colour right-click/drag drawings (`[%cal]`/`[%csl]`), and Smart Paste for FEN, PGN, or Lichess (games & studies) / Chess.com URLs.
@@ -112,6 +113,8 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | Promote variation one level / to main line | `Ctrl+Up`, `Ctrl+L` |
 | Delete move and following line | `Ctrl+Backspace` |
 | Play engine 1st–4th line | `F1`–`F4` |
+| Show / hide opponent threat | `T` |
+| Exclude top engine move / clear move filter | `X`, `Shift+X` |
 | Flip board / toggle arrows / toggle eval bar | `F`, `A`, `B` |
 | Clear board drawings (plain left-click also clears) | `C` |
 | Set move NAG (`!`, `?`, `!!`, `??`, `!?`, `?!`) / clear | `Alt+1`–`Alt+6`, `Alt+0` |

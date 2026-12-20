@@ -676,9 +676,6 @@ mod tests {
                     | MenuCommand::RemoveAutoAnnotations
                     | MenuCommand::ToggleEngineIoLog
                     | MenuCommand::OpenEngineIoLog
-                    | MenuCommand::ExcludeTopSearchMove
-                    | MenuCommand::ClearSearchFocus
-                    | MenuCommand::ShowThreat
                     | MenuCommand::About
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);

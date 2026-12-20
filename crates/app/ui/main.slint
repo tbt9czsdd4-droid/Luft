@@ -192,6 +192,9 @@ export struct MenuShortcuts {
     play-engine-line-2: MenuShortcut,
     play-engine-line-3: MenuShortcut,
     play-engine-line-4: MenuShortcut,
+    exclude-top-search-move: MenuShortcut,
+    clear-search-focus: MenuShortcut,
+    show-threat: MenuShortcut,
     first-move: MenuShortcut,
     prev-move: MenuShortcut,
     next-move: MenuShortcut,
@@ -1115,6 +1118,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Exclude Top Move";
                 enabled: !root.modal-open && root.menu-can-exclude-top-move;
+                shortcut: (root.modal-open || (root.menu-shortcuts.exclude-top-search-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.exclude-top-search-move.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("exclude-top-search-move");
@@ -1124,6 +1128,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Clear Move Filter";
                 enabled: !root.modal-open && root.menu-has-search-focus;
+                shortcut: (root.modal-open || (root.menu-shortcuts.clear-search-focus.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.clear-search-focus.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("clear-search-focus");
@@ -1135,6 +1140,7 @@ export component MainWindow inherits Window {
                 enabled: !root.modal-open;
                 checkable: true;
                 checked <=> root.menu-show-threat;
+                shortcut: (root.modal-open || (root.menu-shortcuts.show-threat.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-threat.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-threat");

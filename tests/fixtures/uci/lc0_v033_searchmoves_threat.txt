@@ -1,0 +1,142 @@
+id name Lc0 v0.33.0-rc0
+info depth 1 seldepth 2 time 7 nodes 2 score cp 14 wdl 240 584 176 nps 400 tbhits 0 multipv 1 pv g7g6 h5f3
+info depth 1 seldepth 2 time 7 nodes 2 score cp 13 wdl 234 589 177 nps 400 tbhits 0 multipv 2 pv d8e7
+info depth 1 seldepth 2 time 7 nodes 2 score cp 13 wdl 234 589 177 nps 400 tbhits 0 multipv 3 pv g8h6
+info depth 2 seldepth 3 time 13 nodes 3 score cp 12 wdl 232 589 179 nps 272 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6
+info depth 2 seldepth 3 time 13 nodes 3 score cp 12 wdl 231 590 179 nps 272 tbhits 0 multipv 2 pv d8e7
+info depth 2 seldepth 3 time 13 nodes 3 score cp 12 wdl 231 590 179 nps 272 tbhits 0 multipv 3 pv g8h6
+info depth 2 seldepth 4 time 19 nodes 4 score cp 13 wdl 235 587 178 nps 250 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2
+info depth 2 seldepth 4 time 19 nodes 4 score cp 12 wdl 234 588 178 nps 250 tbhits 0 multipv 2 pv d8e7
+info depth 2 seldepth 4 time 19 nodes 4 score cp 12 wdl 234 588 178 nps 250 tbhits 0 multipv 3 pv g8h6
+info depth 3 seldepth 5 time 24 nodes 5 score cp 13 wdl 234 589 177 nps 227 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6
+info depth 3 seldepth 5 time 24 nodes 5 score cp 12 wdl 233 590 177 nps 227 tbhits 0 multipv 2 pv d8e7
+info depth 3 seldepth 5 time 24 nodes 5 score cp 12 wdl 233 590 177 nps 227 tbhits 0 multipv 3 pv g8h6
+info depth 3 seldepth 6 time 26 nodes 6 score cp 13 wdl 237 587 176 nps 250 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3
+info depth 3 seldepth 6 time 26 nodes 6 score cp 13 wdl 235 589 176 nps 250 tbhits 0 multipv 2 pv d8e7
+info depth 3 seldepth 6 time 26 nodes 6 score cp 13 wdl 235 589 176 nps 250 tbhits 0 multipv 3 pv g8h6
+info depth 4 seldepth 7 time 28 nodes 7 score cp 14 wdl 237 588 175 nps 269 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4
+info depth 4 seldepth 7 time 28 nodes 7 score cp 13 wdl 236 588 176 nps 269 tbhits 0 multipv 2 pv d8e7
+info depth 4 seldepth 7 time 28 nodes 7 score cp 13 wdl 236 588 176 nps 269 tbhits 0 multipv 3 pv g8h6
+info depth 5 seldepth 8 time 37 nodes 18 score cp 14 wdl 235 592 173 nps 529 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3
+info depth 5 seldepth 8 time 37 nodes 18 score cp -2 wdl 197 597 206 nps 529 tbhits 0 multipv 2 pv d8e7 d2d3
+info depth 5 seldepth 8 time 37 nodes 18 score cp 13 wdl 233 591 176 nps 529 tbhits 0 multipv 3 pv g8h6
+info depth 5 seldepth 9 time 42 nodes 30 score cp 14 wdl 236 592 172 nps 750 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3g3 g4e2
+info depth 5 seldepth 9 time 42 nodes 30 score cp -1 wdl 199 593 208 nps 750 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6
+info depth 5 seldepth 9 time 42 nodes 30 score cp 12 wdl 232 592 176 nps 750 tbhits 0 multipv 3 pv g8h6
+info depth 5 seldepth 10 time 48 nodes 40 score cp 14 wdl 236 591 173 nps 869 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3 f8g7 d2d3
+info depth 5 seldepth 10 time 48 nodes 40 score cp -1 wdl 199 593 208 nps 869 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6
+info depth 5 seldepth 10 time 48 nodes 40 score cp 12 wdl 233 591 176 nps 869 tbhits 0 multipv 3 pv g8h6
+info depth 6 seldepth 10 time 51 nodes 54 score cp 14 wdl 236 591 173 nps 1102 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3 f8g7 d2d3
+info depth 6 seldepth 10 time 51 nodes 54 score cp 0 wdl 201 597 202 nps 1102 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1
+info depth 6 seldepth 10 time 51 nodes 54 score cp 12 wdl 232 592 176 nps 1102 tbhits 0 multipv 3 pv g8h6
+info depth 6 seldepth 11 time 54 nodes 64 score cp 14 wdl 236 590 174 nps 1230 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3 f8g7 d2d3
+info depth 6 seldepth 11 time 54 nodes 64 score cp 0 wdl 201 595 204 nps 1230 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1
+info depth 6 seldepth 11 time 54 nodes 64 score cp 12 wdl 233 590 177 nps 1230 tbhits 0 multipv 3 pv g8h6
+info depth 7 seldepth 12 time 65 nodes 97 score cp 14 wdl 237 590 173 nps 1539 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3 f8g7 d2d3 e8g8
+info depth 7 seldepth 12 time 65 nodes 97 score cp 0 wdl 200 597 203 nps 1539 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1 c6a5
+info depth 7 seldepth 12 time 65 nodes 97 score cp 13 wdl 233 591 176 nps 1539 tbhits 0 multipv 3 pv g8h6
+info depth 7 seldepth 13 time 75 nodes 143 score cp 14 wdl 238 588 174 nps 1958 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 c8g4 f3e3 f8g7 d2d3 e8g8 e1g1
+info depth 7 seldepth 13 time 75 nodes 143 score cp -1 wdl 197 600 203 nps 1958 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1 c6a5 c4b3
+info depth 7 seldepth 13 time 75 nodes 143 score cp 13 wdl 234 589 177 nps 1958 tbhits 0 multipv 3 pv g8h6
+info depth 8 seldepth 13 time 92 nodes 284 score cp 15 wdl 241 586 173 nps 3191 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 f8g7 d2d3 e8g8 a2a3 h7h6 c1d2 g8h7
+info depth 8 seldepth 13 time 92 nodes 284 score cp 0 wdl 199 599 202 nps 3191 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1 c6a5 c4b3 a5b3
+info depth 8 seldepth 13 time 92 nodes 284 score cp -23 wdl 167 564 269 nps 3191 tbhits 0 multipv 3 pv g8h6 d2d3
+info depth 8 seldepth 14 time 99 nodes 358 score cp 16 wdl 246 581 173 nps 3729 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 f8g7 d2d3 e8g8 a2a3 h7h6 c1d2 g8h7 h2h3
+info depth 8 seldepth 14 time 99 nodes 358 score cp -2 wdl 195 599 206 nps 3729 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1 c6a5 b1c3 a5c4
+info depth 8 seldepth 14 time 99 nodes 358 score cp -23 wdl 167 564 269 nps 3729 tbhits 0 multipv 3 pv g8h6 d2d3
+info depth 8 seldepth 14 time 100 nodes 402 score cp 17 wdl 248 579 173 nps 4102 tbhits 0 multipv 1 pv g7g6 h5f3 g8f6 g1e2 d7d6 b1c3 f8g7 d2d3 h7h6 c1d2 e8g8 a2a3 g8h7 h2h3
+info depth 8 seldepth 14 time 100 nodes 402 score cp -2 wdl 195 599 206 nps 4102 tbhits 0 multipv 2 pv d8e7 d2d3 g8f6 h5d1 c6a5 b1c3 a5c4
+info depth 8 seldepth 14 time 100 nodes 402 score cp -23 wdl 167 564 269 nps 4102 tbhits 0 multipv 3 pv g8h6 d2d3
+info string f8c5  (139 ) N:       0 (+ 0) (P:  0.60%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.21250) (S: -0.00078) (V: -0.9964) 
+info string f8a3  (143 ) N:       0 (+ 0) (P:  0.62%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.22298) (S:  0.00971) (V: -0.9997) 
+info string f8d6  (134 ) N:       0 (+ 0) (P:  0.66%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.23503) (S:  0.02176) (V: -0.9995) 
+info string f8b4  (141 ) N:       0 (+ 0) (P:  0.66%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.23606) (S:  0.02278) (V: -0.9995) 
+info string d7d5  (293 ) N:       0 (+ 0) (P:  0.67%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.23919) (S:  0.02591) (V: -0.7008) 
+info string g7g5  (378 ) N:       0 (+ 0) (P:  0.70%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.24920) (S:  0.03592) (V: -0.9998) 
+info string f8e7  (130 ) N:       0 (+ 0) (P:  0.73%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.26118) (S:  0.04791) (V: -0.9997) 
+info string b7b5  (234 ) N:       0 (+ 0) (P:  0.73%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.26193) (S:  0.04866) (V: -0.9996) 
+info string a7a6  (204 ) N:       0 (+ 0) (P:  0.76%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.27289) (S:  0.05962) (V: -0.9996) 
+info string a8b8  (0   ) N:       0 (+ 0) (P:  0.80%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.28419) (S:  0.07092) (V: -0.9998) 
+info string a7a5  (207 ) N:       0 (+ 0) (P:  0.80%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.28705) (S:  0.07378) (V: -0.9987) 
+info string b7b6  (230 ) N:       0 (+ 0) (P:  0.84%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.29849) (S:  0.08522) (V: -0.9998) 
+info string h7h6  (400 ) N:       0 (+ 0) (P:  0.84%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.30026) (S:  0.08699) (V: -0.9998) 
+info string c6b8  (467 ) N:       0 (+ 0) (P:  0.87%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.31129) (S:  0.09802) (V: -0.9994) 
+info string c6a5  (483 ) N:       0 (+ 0) (P:  0.88%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.31483) (S:  0.10156) (V: -0.9990) 
+info string c6d4  (491 ) N:       0 (+ 0) (P:  0.88%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.31524) (S:  0.10197) (V: -0.9995) 
+info string d8g5  (91  ) N:       0 (+ 0) (P:  0.89%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.31701) (S:  0.10374) (V: -0.9990) 
+info string d8h4  (93  ) N:       0 (+ 0) (P:  0.92%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.32899) (S:  0.11572) (V: -0.9988) 
+info string d7d6  (288 ) N:       0 (+ 0) (P:  0.92%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.32940) (S:  0.11613) (V: -0.9992) 
+info string c6b4  (489 ) N:       0 (+ 0) (P:  0.93%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.33036) (S:  0.11708) (V: -0.9997) 
+info string e8e7  (106 ) N:       0 (+ 0) (P:  1.10%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.39422) (S:  0.18095) (V: -0.9759) 
+info string g8f6  (159 ) N:       0 (+ 0) (P:  1.19%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.42486) (S:  0.21159) (V: -0.9511) 
+info string c6e7  (475 ) N:       0 (+ 0) (P:  1.45%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.51637) (S:  0.30310) (V: -0.9999) 
+info string g8e7  (154 ) N:       0 (+ 0) (P:  1.47%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.52331) (S:  0.31004) (V: -0.9998) 
+info string d8f6  (88  ) N:       0 (+ 0) (P:  3.31%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 1.18089) (S:  0.96762) (V: -0.1230) 
+info string g8h6  (161 ) N:       1 (+ 0) (P:  1.58%) (WL: -0.10191) (D: 0.564) (M: 181.8) (Q: -0.10191) (U: 0.28229) (S:  0.18000) (V: -0.1023) 
+info string d8e7  (82  ) N:      23 (+ 4) (P: 10.01%) (WL: -0.01195) (D: 0.599) (M: 186.5) (Q: -0.01195) (U: 0.12761) (S:  0.11437) (V: -0.0107) 
+info string g7g6  (374 ) N:     377 (+172) (P: 64.18%) (WL:  0.07493) (D: 0.579) (M: 180.1) (Q:  0.07493) (U: 0.04166) (S:  0.11828) (V:  0.0660) 
+info string node  (  28) N:     402 (+176) (P: 74.19%) (WL:  0.06907) (D: 0.580) (M: 181.4) (Q:  0.06907) (V:  0.0535) 
+bestmove g7g6 ponder h5f3
+info depth 1 seldepth 2 time 7 nodes 9 score mate 1 wdl 1000 0 0 nps 1800 tbhits 0 multipv 1 pv h5f7
+info depth 1 seldepth 2 time 7 nodes 9 score cp 568 wdl 959 34 7 nps 1800 tbhits 0 multipv 2 pv c4f7 e8e7
+info depth 1 seldepth 2 time 7 nodes 9 score cp 3766 wdl 995 4 1 nps 1800 tbhits 0 multipv 3 pv h5g6
+info depth 2 seldepth 3 time 9 nodes 14 score mate 1 wdl 1000 0 0 nps 2000 tbhits 0 multipv 1 pv h5f7
+info depth 2 seldepth 3 time 9 nodes 14 score cp 434 wdl 946 45 9 nps 2000 tbhits 0 multipv 2 pv c4f7 e8e7 f7g8
+info depth 2 seldepth 3 time 9 nodes 14 score cp 2534 wdl 992 7 1 nps 2000 tbhits 0 multipv 3 pv h5g6
+info depth 2 seldepth 4 time 15 nodes 30 score mate 1 wdl 1000 0 0 nps 2307 tbhits 0 multipv 1 pv h5f7
+info depth 2 seldepth 4 time 15 nodes 30 score cp 483 wdl 952 39 9 nps 2307 tbhits 0 multipv 2 pv c4f7 e8e7 f7g8 h8g8
+info depth 2 seldepth 4 time 15 nodes 30 score cp 3629 wdl 995 4 1 nps 2307 tbhits 0 multipv 3 pv h5g6
+info depth 2 seldepth 5 time 18 nodes 31 score mate 1 wdl 1000 0 0 nps 1937 tbhits 0 multipv 1 pv h5f7
+info depth 2 seldepth 5 time 18 nodes 31 score cp 543 wdl 957 35 8 nps 1937 tbhits 0 multipv 2 pv c4f7 e8e7 f7g8 h8g8 d2d4
+info depth 2 seldepth 5 time 18 nodes 31 score cp 3277 wdl 994 5 1 nps 1937 tbhits 0 multipv 3 pv h5g6
+info depth 2 seldepth 6 time 20 nodes 64 score mate 1 wdl 1000 0 0 nps 3555 tbhits 0 multipv 1 pv h5f7
+info depth 2 seldepth 6 time 20 nodes 64 score cp 510 wdl 954 38 8 nps 3555 tbhits 0 multipv 2 pv c4f7 e8e7 f7g8 h8g8 d2d4 h7h6
+info depth 2 seldepth 6 time 20 nodes 64 score cp 4436 wdl 996 3 1 nps 3555 tbhits 0 multipv 3 pv h5g6
+info depth 2 seldepth 6 time 22 nodes 104 score mate 1 wdl 1000 0 0 nps 5200 tbhits 0 multipv 1 pv h5f7
+info depth 2 seldepth 6 time 22 nodes 104 score cp 410 wdl 942 48 10 nps 5200 tbhits 0 multipv 2 pv c4f7 e8e7 f7g8 h8g8 b1c3 g7g6
+info depth 2 seldepth 6 time 22 nodes 104 score cp 4236 wdl 996 3 1 nps 5200 tbhits 0 multipv 3 pv h5g6
+info string c4b3  (714 ) N:       0 (+ 0) (P:  0.39%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.06897) (S:  0.77001) (V:  -.----) 
+info string c4d3  (716 ) N:       0 (+ 0) (P:  0.39%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.06987) (S:  0.77091) (V:  -.----) 
+info string c4e2  (712 ) N:       0 (+ 0) (P:  0.40%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07082) (S:  0.77186) (V:  -.----) 
+info string c4d5  (728 ) N:       0 (+ 0) (P:  0.40%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07143) (S:  0.77247) (V:  -.----) 
+info string c4a6  (730 ) N:       0 (+ 0) (P:  0.42%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07524) (S:  0.77628) (V:  -.----) 
+info string c4b5  (726 ) N:       0 (+ 0) (P:  0.43%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07734) (S:  0.77838) (V:  -.----) 
+info string c4e6  (734 ) N:       0 (+ 0) (P:  0.44%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07857) (S:  0.77961) (V:  -.----) 
+info string d2d3  (288 ) N:       0 (+ 0) (P:  0.45%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.07959) (S:  0.78063) (V:  -.----) 
+info string d2d4  (293 ) N:       0 (+ 0) (P:  0.45%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08071) (S:  0.78175) (V:  -.----) 
+info string c4f1  (707 ) N:       0 (+ 0) (P:  0.45%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08084) (S:  0.78188) (V:  -.----) 
+info string e1e2  (106 ) N:       0 (+ 0) (P:  0.46%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08162) (S:  0.78266) (V: -0.9870) 
+info string e1d1  (100 ) N:       0 (+ 0) (P:  0.47%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08397) (S:  0.78501) (V: -0.4476) 
+info string h2h4  (403 ) N:       0 (+ 0) (P:  0.48%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08505) (S:  0.78609) (V: -0.0908) 
+info string h2h3  (400 ) N:       0 (+ 0) (P:  0.48%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08590) (S:  0.78694) (V:  0.0156) 
+info string a2a3  (204 ) N:       0 (+ 0) (P:  0.49%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08736) (S:  0.78840) (V:  0.0093) 
+info string f2f3  (346 ) N:       0 (+ 0) (P:  0.49%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08747) (S:  0.78851) (V: -0.9802) 
+info string a2a4  (207 ) N:       0 (+ 0) (P:  0.49%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08747) (S:  0.78851) (V:  0.0420) 
+info string b2b3  (230 ) N:       0 (+ 0) (P:  0.49%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08760) (S:  0.78864) (V: -0.2417) 
+info string b1c3  (36  ) N:       0 (+ 0) (P:  0.49%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08808) (S:  0.78912) (V:  0.0580) 
+info string c2c3  (259 ) N:       0 (+ 0) (P:  0.50%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08835) (S:  0.78939) (V:  0.0366) 
+info string g2g4  (378 ) N:       0 (+ 0) (P:  0.50%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08906) (S:  0.79010) (V: -0.7747) 
+info string f2f4  (351 ) N:       0 (+ 0) (P:  0.51%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.08995) (S:  0.79099) (V: -0.1857) 
+info string e1f1  (101 ) N:       0 (+ 0) (P:  0.51%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09008) (S:  0.79112) (V: -0.2882) 
+info string g2g3  (374 ) N:       0 (+ 0) (P:  0.51%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09018) (S:  0.79122) (V: -0.3668) 
+info string h5e2  (1117) N:       0 (+ 0) (P:  0.51%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09069) (S:  0.79173) (V: -0.1834) 
+info string g1e2  (154 ) N:       0 (+ 0) (P:  0.51%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09120) (S:  0.79224) (V:  0.0789) 
+info string b2b4  (234 ) N:       0 (+ 0) (P:  0.52%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09246) (S:  0.79350) (V: -0.4267) 
+info string h5h7  (1137) N:       0 (+ 0) (P:  0.53%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09351) (S:  0.79455) (V: -0.9948) 
+info string b1a3  (34  ) N:       0 (+ 0) (P:  0.53%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09416) (S:  0.79520) (V: -0.2052) 
+info string h5h6  (1134) N:       0 (+ 0) (P:  0.53%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09429) (S:  0.79533) (V: -0.9961) 
+info string g1f3  (159 ) N:       0 (+ 0) (P:  0.54%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09535) (S:  0.79639) (V: -0.0602) 
+info string h5f3  (1119) N:       0 (+ 0) (P:  0.54%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09630) (S:  0.79734) (V: -0.0097) 
+info string h5d1  (1115) N:       0 (+ 0) (P:  0.55%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09725) (S:  0.79829) (V: -0.0700) 
+info string h5e5  (1129) N:       0 (+ 0) (P:  0.55%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09725) (S:  0.79829) (V: -0.9981) 
+info string h5h4  (1124) N:       0 (+ 0) (P:  0.55%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09837) (S:  0.79941) (V: -0.9973) 
+info string h5g5  (1131) N:       0 (+ 0) (P:  0.55%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09864) (S:  0.79968) (V: -0.9974) 
+info string g1h3  (161 ) N:       0 (+ 0) (P:  0.55%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.09878) (S:  0.79982) (V: -0.1958) 
+info string h5h3  (1121) N:       0 (+ 0) (P:  0.56%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.10007) (S:  0.80111) (V: -0.9944) 
+info string h5g4  (1123) N:       0 (+ 0) (P:  0.58%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.10282) (S:  0.80386) (V: -0.9940) 
+info string h5f5  (1130) N:       0 (+ 0) (P:  0.60%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.10676) (S:  0.80780) (V: -0.9970) 
+info string h5g6  (1133) N:       0 (+ 0) (P:  0.61%) (WL:  0.00000) (D: 0.000) (M:  0.0) (Q:  0.00000) (U: 0.10802) (S:  0.80906) (V: -0.9973) 
+info string c4f7  (736 ) N:       7 (+ 1) (P: 14.78%) (WL:  0.93262) (D: 0.048) (M: 114.6) (Q:  0.93262) (U: 0.29251) (S:  1.19730) (V:  0.9518) 
+info string h5f7  (1135) N:      96 (+ 0) (P: 64.82%) (WL:  1.00000) (D: 0.000) (M:  0.0) (Q:  1.00000) (U: 0.11900) (S:  1.14268) (V:  1.0000) (T) 
+info string node  (  43) N:     104 (+ 1) (P: 79.60%) (WL:  0.99547) (D: 0.003) (M:  8.8) (Q:  0.99547) (V:  0.9995) 
+bestmove h5f7

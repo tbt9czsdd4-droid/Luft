@@ -19,3 +19,11 @@ Raw engine stdout (GUI commands not included), recorded 2026-12-16 for the parse
   default path was replaced with `/path/to/nets/`.
   `VerboseMoveStats` values (WL, Q, V, ...) are from the root side-to-move's point of view,
   including the `node` line (e.g. Black's `g7g5` shows `WL -0.71551`).
+- `stockfish19_searchmoves_threat.txt` / `lc0_v033_searchmoves_threat.txt`: recorded 2026-12-20
+  for the M15 replay test in `crates/app/src/main.rs`; `id name` plus the output of two searches
+  (handshake trimmed). Both start in `position startpos moves e2e4 e7e5 d1h5 b8c6 f1c4` (Black to
+  move) restricted with `searchmoves g7g6 d8e7 g8h6`, then search the null-move threat position
+  `position fen r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 0 4` (`h5f7` mate 1).
+  Stockfish: `UCI_ShowWDL true`, `MultiPV 3`, `go depth 12` / `go depth 8`. Lc0 (BT4 net, CUDA):
+  `VerboseMoveStats`, `UCI_ShowWDL` = true, `MultiPV 3`, `SmartPruningFactor 0`, `go nodes 400` /
+  `go nodes 100`; its verbose stats still list the unfocused moves with `N: 0`.

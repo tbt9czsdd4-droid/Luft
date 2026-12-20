@@ -569,6 +569,30 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             default_chord: Some(KeyChord::unmodified(Key::F(4))),
             editable: true,
         },
+        ShortcutSpec {
+            id: "toggle_threat",
+            category: Engine,
+            label: "Show / hide opponent threat",
+            action: ToggleThreat,
+            default_chord: Some(KeyChord::unmodified(Key::char('t'))),
+            editable: true,
+        },
+        ShortcutSpec {
+            id: "exclude_top_search_move",
+            category: Engine,
+            label: "Exclude top engine move",
+            action: ExcludeTopSearchMove,
+            default_chord: Some(KeyChord::unmodified(Key::char('x'))),
+            editable: true,
+        },
+        ShortcutSpec {
+            id: "clear_search_focus",
+            category: Engine,
+            label: "Clear move filter (Focus / Exclude)",
+            action: ClearSearchFocus,
+            default_chord: Some(KeyChord::shift(Key::char('x'))),
+            editable: true,
+        },
         // Board & View
         ShortcutSpec {
             id: "flip_board",
@@ -1084,6 +1108,12 @@ mod tests {
             (KeyChord::unmodified(Key::F(2)), Action::PlayEngineLine(1)),
             (KeyChord::unmodified(Key::F(3)), Action::PlayEngineLine(2)),
             (KeyChord::unmodified(Key::F(4)), Action::PlayEngineLine(3)),
+            (KeyChord::unmodified(Key::char('t')), Action::ToggleThreat),
+            (
+                KeyChord::unmodified(Key::char('x')),
+                Action::ExcludeTopSearchMove,
+            ),
+            (KeyChord::shift(Key::char('x')), Action::ClearSearchFocus),
             (
                 KeyChord::alt(Key::char('1')),
                 Action::SetMoveNag(Some(Nag::GOOD)),
@@ -1120,6 +1150,22 @@ mod tests {
         assert_eq!(
             keymap.lookup(KeyChord::new(Modifiers::SHIFT, Key::char('?')), false),
             Some(&Action::ToggleShortcutHelp)
+        );
+
+        // Shift+X arrives as an uppercase glyph and still resolves to "Clear move filter",
+        // while plain X keeps excluding the top move.
+        assert_eq!(
+            keymap.lookup(KeyChord::new(Modifiers::SHIFT, Key::char('X')), false),
+            Some(&Action::ClearSearchFocus)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::unmodified(Key::char('X')), false),
+            Some(&Action::ExcludeTopSearchMove)
+        );
+        // Single-key search controls never steal input from focused text fields.
+        assert_eq!(
+            keymap.lookup(KeyChord::unmodified(Key::char('t')), true),
+            None
         );
     }
 
