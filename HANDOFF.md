@@ -1,8 +1,8 @@
-# Handoff: 2026-12-20, after M15.4
+# Handoff: 2026-12-20, after M15.4 (M15 complete, v0.1.9)
 
 ## State
-- Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)**. **All tasks `M15.1`–`M15.4` are ticked.** The **milestone gate** is now open: the user must visually verify M15.4 and review M15 before M16 (or any next milestone) starts.
-- Release baseline: **v0.1.8**.
+- Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)**: **complete** (`M15.1`–`M15.4`). The user passed every visual check and the milestone gate review.
+- Release baseline: **v0.1.9** (tagged and pushed; installed locally with `scripts/install-linux.sh` to `~/.local`).
 - Build and tests: green (`./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, which fails `bundled_app_icon_assets_and_desktop_targets_are_valid`. Run `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`, or ask the user to refresh or remove that install. It is not a code bug.
 
 ## What landed in M15.4
@@ -12,11 +12,11 @@
 - **Live engines:** both recordings were made against `/usr/bin/stockfish` (SF 19) and the local Lc0 v0.33 + BT4 net. Both honour `searchmoves` and find `h5f7` mate 1 in the threat position.
 - **Docs:** README feature bullet + shortcut rows; ROADMAP shortcut table; AGENTS Decisions log (M15 entry), with the M12 entry trimmed.
 
-## Pending visual check (M15.4)
-`cargo run --release`, then: play `1.e4 e5 2.Qh5 Nc6 3.Bc4` and press `Space`. Press `X` twice: the pill reads `Exclude: …` with two moves and the arrows skip them. Press `Shift+X` to clear the pill. Press `T`: a crimson Qxf7 arrow and a `Threat: 4. Qxf7# · #1` pill appear. Press `T` again to hide them. The Engine menu shows `X` / `Shift+X` / `T` hints, and `?` and Preferences → Shortcuts list all three. Repeat with Lc0.
+## Visual check (M15.4)
+- **Passed with the user**: `X`/`Shift+X`/`T` on 1.e4 e5 2.Qh5 Nc6 3.Bc4 with Stockfish and Lc0, the Engine menu hints, the `?` cheat sheet and Preferences → Shortcuts.
 
 ## Next
-- Visual check above, then the **M15 milestone gate review** with the user. After approval, pick the next milestone in `ROADMAP.md` (none is defined after M15 yet, so ask the user).
+- No milestone after M15 is defined in `ROADMAP.md`: decide the next milestone with the user before coding.
 
 ## Open issues and gotchas
 - AGENTS.md is ~1,230 words, slightly over the ~1,200 target.
