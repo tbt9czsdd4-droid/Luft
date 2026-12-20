@@ -4,7 +4,7 @@
 - Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)**. **`M15.1`–`M15.3` complete**; the next task is **`M15.4`** (the final M15 task, so the milestone gate follows it).
 - Release baseline: **v0.1.8**.
 - Build and tests: green (`./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, which fails `bundled_app_icon_assets_and_desktop_targets_are_valid`. Run `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`, or ask the user to refresh or remove that install. It is not a code bug.
-- M15.3 visual check: **pending with the user** (see below).
+- M15.3 visual check: **passed with the user** (crimson `#DC143C` approved).
 
 ## What landed in M15.3
 - **State/actions:** `Action::{ToggleThreat, ClearThreat}`, `Effect::SyncThreat`, and `AppState::show_threat()` in `crates/app/src/state.rs`/`action.rs`. All 11 former `search_focus.clear()` auto-reset sites now call `reset_transient_search()`, which clears the filter and the threat. `Esc` clears the selection first, then the threat, then the filter. `SetAnalysis` (`Space`) always ends the threat. Refused toggles emit `ShowStatus` notes (in check, game over, opponent has no legal moves).
@@ -14,11 +14,8 @@
 - **UI** (`main.slint`): checkable `Engine → Show Threat` item, `threat-active`/`threat-label` properties, `threat-clear-clicked` callback, pill row below the filter pill.
 - **Tests:** unit tests in `analysis.rs`, `arrows.rs`, `state.rs`, and a headless engine-backed `MainWindow` test in `main.rs`.
 
-## Pending visual check (ask the user)
-`cargo run --release`, load `r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3`, then `Engine → Show Threat`. Expect a crimson h5→f7 arrow, the pill `Threat: 4. Qxf7# …`, and **Hide** removes both. Check all 3 arrow styles and the flipped board. Navigating, `Esc`, or `Space` clears the threat. An in-check position shows the status note. Confirm the crimson shade with the user.
-
 ## Next
-- **`M15.4`:** confirm the shortcut defaults with the user (`T` for `ToggleThreat`, plus quick exclude/clear), register them in `Keymap` (they are currently menu-only and listed in the menu-only branch of `menu_command_ids_round_trip_and_match_keymap_actions`), Preferences → Shortcuts, and the `?` cheat sheet. Document both features in `README.md`. Verify with Stockfish and Lc0 (see memory `local-engines`). Then run the milestone gate.
+- **`M15.4`:** register **`T` → `ToggleThreat` (confirmed by the user)**, confirm the quick exclude/clear defaults with the user, register them in `Keymap` (they are currently menu-only and listed in the menu-only branch of `menu_command_ids_round_trip_and_match_keymap_actions`), Preferences → Shortcuts, and the `?` cheat sheet. Document both features in `README.md`. Verify with Stockfish and Lc0 (see memory `local-engines`). Then run the milestone gate.
 
 ## Open issues and gotchas
 - AGENTS.md is at ~1,230 words, slightly over the ~1,200 target; compact the Decisions log when convenient.
