@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use luft_core::{Color, EngineKind, Eval, NodeId, PositionState, Score};
+use luft_core::{Color, EngineKind, Eval, NodeId, NullMoveError, PositionState, Score};
 use luft_engine::{SearchAction, SearchId, SearchKind, VerboseMoveStats, VerboseTarget};
 
 /// One candidate move: an `info ... pv` line and, for MCTS engines, its verbose statistics.
@@ -840,10 +840,74 @@ impl SearchFocus {
     }
 }
 
+/// Plies of the opponent's threat line shown in the analysis-header threat readout.
+pub const THREAT_PV_PLIES: usize = 3;
+
+/// The null-move position searched by "Show Threat" (opponent to move, en passant cleared), or
+/// `None` when `position` is in check, finished, or leaves the opponent without legal moves.
+#[must_use]
+pub fn threat_position(position: &PositionState) -> Option<PositionState> {
+    position
+        .null_move()
+        .ok()
+        .filter(|null| !null.is_game_over())
+}
+
+/// Short non-fatal status note explaining why "Show Threat" cannot run on `position`, or `None`
+/// when a null-move threat search is possible.
+#[must_use]
+pub fn threat_unavailable_reason(position: &PositionState) -> Option<&'static str> {
+    match position.null_move() {
+        Err(NullMoveError::InCheck) => Some("Show Threat is unavailable while in check."),
+        Err(NullMoveError::GameOver) => Some("Show Threat is unavailable: the game is over."),
+        Ok(null) if null.is_game_over() => {
+            Some("Show Threat is unavailable: the opponent has no legal moves.")
+        }
+        Ok(_) => None,
+    }
+}
+
+/// Compact analysis-header threat readout for the displayed `position` (the real position, not
+/// the null-move one): `Threat: 12... Nxf2 13. Rxf2 Qxf2 · -1.35 · depth 18`, `Threat: searching…`
+/// before the first line arrives. Scores are formatted from `pov`'s point of view.
+#[must_use]
+pub fn threat_banner_label(
+    threat: Option<&NodeAnalysis>,
+    position: &PositionState,
+    pov: Color,
+) -> String {
+    let Some(null) = threat_position(position) else {
+        return "Threat: unavailable".to_owned();
+    };
+    let Some((analysis, line)) =
+        threat.and_then(|a| a.ranked_lines().first().copied().map(|line| (a, line)))
+    else {
+        return "Threat: searching…".to_owned();
+    };
+    let mut parts = vec![format_san_line(&null, &line.pv, THREAT_PV_PLIES)];
+    if let Some(score) = line
+        .best_eval()
+        .as_ref()
+        .and_then(|e| format_score_for(e, pov))
+    {
+        parts.push(score);
+    }
+    let progress = format_progress(analysis);
+    if !progress.is_empty() {
+        parts.push(progress);
+    }
+    parts.retain(|p| !p.is_empty());
+    if parts.is_empty() {
+        "Threat: searching…".to_owned()
+    } else {
+        format!("Threat: {}", parts.join(" · "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luft_core::{GameTree, ScoreBound, UciEval, UciScore, Wdl};
+    use luft_core::{CastlingMode, GameTree, ScoreBound, UciEval, UciScore, Wdl};
     use luft_engine::{EngineLine, SearchConfig, SearchMachine, SearchRequest};
     use luft_engine::{SearchEnd, SearchInfo, SearchVerboseStats, parse_line};
 
@@ -1462,5 +1526,78 @@ mod tests {
         assert_eq!(c960_focus.moves(), &["e1h1".to_owned()]);
         assert_eq!(c960_focus.banner_label(&c960), "Focus: O-O");
         assert_eq!(format_uci_san(&c960, "e1h1"), "O-O");
+    }
+
+    #[test]
+    fn threat_readout_formats_the_opponents_line_from_the_display_pov() {
+        // Black to move after 1. e4 e5 2. Qh5 Nc6 3. Bc4: passing allows Qxf7#.
+        let tree = GameTree::from_fen(
+            "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3",
+            CastlingMode::Standard,
+        )
+        .expect("fen");
+        let root = tree.root();
+        let position = tree.node(root).expect("root").position().clone();
+        assert_eq!(threat_unavailable_reason(&position), None);
+        let null = threat_position(&position).expect("threat position");
+        assert_eq!(null.turn(), Color::White);
+
+        let mut cache = AnalysisCache::new();
+        assert_eq!(
+            threat_banner_label(cache.threat(root), &position, Color::White),
+            "Threat: searching…"
+        );
+        let search = mint_search_ids(1)[0];
+        cache.apply(&SearchAction::Started {
+            search,
+            node: root,
+            kind: SearchKind::Threat,
+        });
+        assert_eq!(
+            threat_banner_label(cache.threat(root), &position, Color::White),
+            "Threat: searching…"
+        );
+        cache.apply(&info_with_kind(
+            root,
+            search,
+            SearchKind::Threat,
+            Color::White,
+            "info depth 12 seldepth 4 multipv 1 score mate 1 pv h5f7",
+        ));
+        assert_eq!(
+            threat_banner_label(cache.threat(root), &position, Color::White),
+            "Threat: 4. Qxf7# · #1 · depth 12/4"
+        );
+        // Side-to-move POV (Black) shows the threat as bad for the side to move.
+        assert_eq!(
+            threat_banner_label(cache.threat(root), &position, Color::Black),
+            "Threat: 4. Qxf7# · #-1 · depth 12/4"
+        );
+        // The normal per-node cache entry is never created by the threat search.
+        assert!(cache.get(root).is_none());
+
+        // Longer lines are capped at `THREAT_PV_PLIES`.
+        cache.apply(&info_with_kind(
+            root,
+            search,
+            SearchKind::Threat,
+            Color::White,
+            "info depth 13 multipv 1 score cp 180 pv c4f7 e8e7 h5g5 g8f6",
+        ));
+        assert_eq!(
+            threat_banner_label(cache.threat(root), &position, Color::White),
+            "Threat: 4. Bxf7+ Ke7 5. Qg5+ · +1.80 · depth 13/4"
+        );
+
+        // In-check positions are unavailable.
+        let in_check =
+            PositionState::from_fen("4k3/8/8/8/8/8/4r3/4K3 w - - 0 1", CastlingMode::Standard)
+                .expect("fen");
+        assert!(threat_position(&in_check).is_none());
+        assert_eq!(
+            threat_banner_label(None, &in_check, Color::White),
+            "Threat: unavailable"
+        );
+        assert!(threat_unavailable_reason(&in_check).is_some());
     }
 }

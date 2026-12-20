@@ -36,9 +36,10 @@ pub mod vision_worker;
 pub use action::Action;
 pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, SearchFocus,
-    SearchFocusBannerKind, canonicalize_legal_uci, format_count, format_lc0_stats, format_progress,
-    format_san_line, format_score, format_score_for, format_uci_san, project_analysis_rows,
-    san_line_moves,
+    SearchFocusBannerKind, THREAT_PV_PLIES, canonicalize_legal_uci, format_count, format_lc0_stats,
+    format_progress, format_san_line, format_score, format_score_for, format_uci_san,
+    project_analysis_rows, san_line_moves, threat_banner_label, threat_position,
+    threat_unavailable_reason,
 };
 pub use animation::{
     AnimatedPiece, AnimatedSpriteView, AnimationChange, AnimationPolicy, AnimationTick,
@@ -48,8 +49,8 @@ pub use animation::{
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
     ArrowOptions, ArrowShape, ArrowStyle, EngineArrow, HeadLabel, KnightArrowStyle,
-    StyledArrowPath, arrow_layer, arrow_layer_styled, arrow_shape, arrow_shape_styled,
-    engine_arrows, is_knight_move, preview_arrow_layer,
+    StyledArrowPath, THREAT_RGB, arrow_layer, arrow_layer_styled, arrow_shape, arrow_shape_styled,
+    engine_arrows, is_knight_move, preview_arrow_layer, threat_arrow_path,
 };
 pub use batch_analysis::{
     BatchAnnotationTracker, BatchAnnotationUpdate, BatchLimitKind, DEPTH_PRESETS, GameAnalysisForm,

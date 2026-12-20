@@ -518,6 +518,7 @@ export component MainWindow inherits Window {
     in property <bool> menu-can-delete-from-here: false;
     in-out property <bool> menu-analysis-enabled: false;
     in property <bool> menu-has-search-focus: false;
+    in-out property <bool> menu-show-threat: false;
     in property <bool> menu-can-exclude-top-move: false;
     in-out property <bool> menu-engine-io-logging: false;
     in property <[EngineMenuItem]> engine-profiles;
@@ -540,6 +541,9 @@ export component MainWindow inherits Window {
     // 0 = none, 1 = Focus, 2 = Exclude, 3 = AllExcluded
     in property <int> search-focus-kind: 0;
     in property <string> search-focus-label: "";
+    // "Show Threat" crimson readout pill (opponent's null-move threat line, score, progress).
+    in property <bool> threat-active: false;
+    in property <string> threat-label: "";
     in property <string> analysis-empty-text: "No analysis for this position";
     in property <bool> engine-multipv-visible: false;
     in property <int> engine-multipv-value: 3;
@@ -558,6 +562,7 @@ export component MainWindow inherits Window {
     callback analysis-context-menu-prepare(/* row */ int);
     callback analysis-context-action(/* uci */ string, /* command */ string);
     callback search-focus-clear-clicked();
+    callback threat-clear-clicked();
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
@@ -1122,6 +1127,17 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("clear-search-focus");
+                }
+            }
+
+            MenuItem {
+                title: "Show Threat";
+                enabled: !root.modal-open;
+                checkable: true;
+                checked <=> root.menu-show-threat;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-threat");
                 }
             }
 
@@ -2179,7 +2195,8 @@ export component MainWindow inherits Window {
                 if root.engine-visible : analysis-panel := Rectangle {
                     property <length> row-height: root.menu-show-engine-stats ? 36px : 22px;
                     property <int> visible-rows: Math.max(1, Math.min(root.analysis-rows.length, 6));
-                    property <length> list-y: root.search-focus-active ? 54px : 28px;
+                    property <length> threat-y: root.search-focus-active ? 53px : 27px;
+                    property <length> list-y: 28px + (root.search-focus-active ? 26px : 0px) + (root.threat-active ? 26px : 0px);
                     height: list-y + visible-rows * row-height + 6px;
                     background: #1a1e24;
 
@@ -2333,6 +2350,64 @@ export component MainWindow inherits Window {
                                     clicked => {
                                         key-handler.focus();
                                         root.search-focus-clear-clicked();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // "Show Threat" crimson readout pill with one-click Hide.
+                    if root.threat-active : Rectangle {
+                        x: 10px;
+                        y: threat-y;
+                        width: parent.width - 20px;
+                        height: 22px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        background: #3a1219;
+                        border-color: #a3213a;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.threat-label;
+                                color: #ffd5dc;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                y: 3px;
+                                height: 16px;
+                                width: hide-threat-text.preferred-width + 12px;
+                                border-radius: 3px;
+                                background: hide-threat-touch.has-hover ? #6e1a2b : transparent;
+                                border-width: 1px;
+                                border-color: #c22a45;
+
+                                hide-threat-text := Text {
+                                    text: "Hide";
+                                    color: #f1f5f9;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                hide-threat-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.threat-clear-clicked();
                                     }
                                 }
                             }

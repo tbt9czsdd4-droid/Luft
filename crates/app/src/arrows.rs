@@ -51,6 +51,9 @@ pub const ARROW_UNKNOWN_LOSS_WIDTH: f32 = 6.0;
 pub const ARROW_WIDTH_LOSS_RANGE: f64 = 0.10;
 /// Alpha of every engine arrow fill in [`ArrowStyle::Classic`] (70%).
 pub const ARROW_ALPHA: u8 = 179;
+/// Crimson fill (`0xRRGGBB`) of the "Show Threat" arrow, distinct from the softer red of
+/// [`ArrowClass::Terrible`] engine arrows.
+pub const THREAT_RGB: u32 = 0xdc_14_3c;
 /// Classic pointed head minimums.
 const HEAD_MIN_LENGTH: f32 = 24.0;
 const HEAD_MIN_HALF_BASE: f32 = 13.0;
@@ -119,6 +122,7 @@ impl ArrowStyle {
                 ArrowClass::Bad => 0xf5_9f_00,
                 ArrowClass::Terrible => 0xe8_59_59,
                 ArrowClass::NextMove => 0xd9_8b_4e,
+                ArrowClass::Threat => THREAT_RGB,
             },
         }
     }
@@ -127,13 +131,17 @@ impl ArrowStyle {
     #[must_use]
     pub const fn fill_alpha(self, class: ArrowClass) -> u8 {
         match self {
-            Self::Classic => ARROW_ALPHA,
+            Self::Classic => match class {
+                ArrowClass::Threat => 224,
+                _ => ARROW_ALPHA,
+            },
             Self::Nibbler => match class {
                 ArrowClass::Best => 232,
                 ArrowClass::Good => 204,
                 ArrowClass::Bad => 176,
                 ArrowClass::Terrible => 148,
                 ArrowClass::NextMove => 196,
+                ArrowClass::Threat => 236,
             },
             Self::Minimal => match class {
                 ArrowClass::Best => 218,
@@ -141,6 +149,7 @@ impl ArrowStyle {
                 ArrowClass::Bad => 124,
                 ArrowClass::Terrible => 92,
                 ArrowClass::NextMove => 160,
+                ArrowClass::Threat => 230,
             },
         }
     }
@@ -219,7 +228,7 @@ impl ArrowStyle {
     #[must_use]
     pub fn shaft_width(self, arrow: &EngineArrow) -> f32 {
         let (best, max_w, min_w, unknown) = self.width_band();
-        if arrow.class == ArrowClass::Best {
+        if matches!(arrow.class, ArrowClass::Best | ArrowClass::Threat) {
             return best;
         }
         match arrow.loss {
@@ -281,6 +290,8 @@ pub enum ArrowClass {
     Terrible,
     /// The move played next in the game, shown although it is not one of the engine arrows.
     NextMove,
+    /// The opponent's top null-move threat ("Show Threat"), drawn in crimson above all others.
+    Threat,
 }
 
 impl ArrowClass {
@@ -293,6 +304,7 @@ impl ArrowClass {
             Self::Bad => 0xcc_cc_66,
             Self::Terrible => 0xcc_66_66,
             Self::NextMove => 0xcc_99_66,
+            Self::Threat => THREAT_RGB,
         }
     }
 }
@@ -523,7 +535,7 @@ impl EngineArrow {
     /// Shaft width in viewbox units: the best arrow is widest, others thin with their loss.
     #[must_use]
     pub fn width(&self) -> f32 {
-        if self.class == ArrowClass::Best {
+        if matches!(self.class, ArrowClass::Best | ArrowClass::Threat) {
             return ARROW_BEST_WIDTH;
         }
         match self.loss {
@@ -1093,6 +1105,35 @@ pub fn arrow_layer_styled(
         }
     }
     layer
+}
+
+/// Crimson "Show Threat" arrow for the opponent's top move in the null-move `threat` analysis of
+/// `threat_position`, shaped like a best-move arrow of `style`. It carries no head label and no
+/// click target (the move is not legal for the side to move); `None` without a legal top line.
+#[must_use]
+pub fn threat_arrow_path(
+    threat: &NodeAnalysis,
+    threat_position: &PositionState,
+    style: ArrowStyle,
+    knight_style: KnightArrowStyle,
+    flipped: bool,
+) -> Option<StyledArrowPath> {
+    let line = threat.ranked_lines().into_iter().next()?;
+    let mv = threat_position.parse_uci(&line.first_move).ok()?;
+    if !threat_position.legal_moves().contains(&mv) {
+        return None;
+    }
+    let mut threat_arrow = arrow(mv, line.first_move.clone(), None, ArrowClass::Threat, None);
+    threat_arrow.has_head = true;
+    threat_arrow.loss = Some(0.0);
+    let shape = arrow_shape_styled(&threat_arrow, style, knight_style, flipped)?;
+    Some(StyledArrowPath {
+        commands: shape.path,
+        class: ArrowClass::Threat,
+        fill_argb: style.fill_argb(ArrowClass::Threat),
+        stroke_argb: style.stroke_argb(ArrowClass::Threat),
+        stroke_width: style.stroke_width(),
+    })
 }
 
 /// Sample 4x4 bottom-right (`e4..h1`) arrow layer for the live preview in Preferences -> Analysis.
@@ -1993,6 +2034,82 @@ mod tests {
             )
             .labels
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn threat_arrow_is_crimson_unlabelled_and_drawn_only_for_a_legal_top_line() {
+        // Null-move position of 1. e4 e5 2. Qh5 Nc6 3. Bc4: White to move threatens Qxf7#.
+        let null = position("r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 3 4");
+        let threat = analysis(
+            EngineKind::AlphaBeta,
+            vec![
+                line("h5f7", 1, Some(30_000), None),
+                line("c4f7", 2, Some(150), None),
+            ],
+        );
+        for style in ArrowStyle::ALL {
+            let path = threat_arrow_path(&threat, &null, style, KnightArrowStyle::Straight, false)
+                .expect("threat arrow");
+            assert_eq!(path.class, ArrowClass::Threat);
+            assert_eq!(path.fill_argb & 0x00ff_ffff, THREAT_RGB);
+            assert!(
+                path.fill_argb >> 24 >= 224,
+                "threat arrow stays nearly opaque"
+            );
+            assert_eq!(path.stroke_argb, style.stroke_argb(ArrowClass::Threat));
+            assert_path_bounds(&path.commands, 0.0, ARROW_VIEWBOX_SIZE);
+            // Flipping mirrors the geometry.
+            let flipped =
+                threat_arrow_path(&threat, &null, style, KnightArrowStyle::Straight, true)
+                    .expect("flipped threat arrow");
+            assert_ne!(flipped.commands, path.commands);
+        }
+        // Distinct from every engine-arrow colour in every style.
+        for style in ArrowStyle::ALL {
+            for class in [
+                ArrowClass::Best,
+                ArrowClass::Good,
+                ArrowClass::Bad,
+                ArrowClass::Terrible,
+                ArrowClass::NextMove,
+            ] {
+                assert_ne!(style.class_rgb(class), THREAT_RGB);
+            }
+        }
+        // Threat arrows are as wide as best-move arrows.
+        let mut probe = arrow(
+            null.parse_uci("h5f7").expect("legal"),
+            "h5f7".to_owned(),
+            None,
+            ArrowClass::Threat,
+            None,
+        );
+        probe.has_head = true;
+        assert!((probe.width() - ARROW_BEST_WIDTH).abs() < 1e-6);
+
+        // No lines, or an illegal top move (stale output), draws nothing.
+        let empty = analysis(EngineKind::AlphaBeta, Vec::new());
+        assert!(
+            threat_arrow_path(
+                &empty,
+                &null,
+                ArrowStyle::Minimal,
+                KnightArrowStyle::Straight,
+                false
+            )
+            .is_none()
+        );
+        let stale = analysis(EngineKind::AlphaBeta, vec![line("e7e5", 1, Some(0), None)]);
+        assert!(
+            threat_arrow_path(
+                &stale,
+                &null,
+                ArrowStyle::Minimal,
+                KnightArrowStyle::Straight,
+                false
+            )
+            .is_none()
         );
     }
 }

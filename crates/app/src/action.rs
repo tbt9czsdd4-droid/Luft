@@ -208,6 +208,11 @@ pub enum Action {
     ExcludeTopSearchMove,
     /// Clear any active `searchmoves` Focus/Exclude filter on the current position.
     ClearSearchFocus,
+    /// Show or hide the opponent's top threat (transient null-move search) on the displayed
+    /// position; a non-fatal status note explains in-check or game-over positions.
+    ToggleThreat,
+    /// Hide the "Show Threat" readout and arrow (analysis-header pill button).
+    ClearThreat,
     /// Increase `MultiPV` on the active alpha-beta engine by 1 (`+`).
     IncreaseMultiPv,
     /// Decrease `MultiPV` on the active alpha-beta engine by 1 (`-`).

@@ -43,6 +43,7 @@ use luft::{
     project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
     project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
     resolve_piece_set, sides_from_index, sides_to_index, square_to_grid, step_hash_mb_bounded,
+    threat_arrow_path, threat_banner_label, threat_position,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId, Square,
@@ -1624,6 +1625,7 @@ impl UiController {
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
         window.set_menu_has_search_focus(menu.has_search_focus);
+        window.set_menu_show_threat(menu.show_threat);
         window.set_menu_engine_io_logging(menu.engine_io_logging);
         window.set_menu_show_engine_stats(menu.show_engine_stats);
         window.set_menu_show_engine_arrows(menu.show_engine_arrows);
@@ -1745,12 +1747,22 @@ impl UiController {
         let banner_kind = focus.banner_kind(position);
         let banner_label = focus.banner_label(position);
         let displayed_analysis = self.current_node_analysis().cloned();
+        let threat_active = self.state.show_threat();
+        let threat_label = if threat_active {
+            threat_banner_label(
+                self.analysis.threat(self.state.current_node_id()),
+                position,
+                self.state.display_score_color(),
+            )
+        } else {
+            String::new()
+        };
 
         let header_status = if let Some(session) = &self.engine {
-            let state_label = if all_excluded {
-                "paused"
-            } else {
-                session.state_label()
+            let state_label = match session.state_label() {
+                "analysing" if threat_active => "threat search",
+                _ if all_excluded && !threat_active => "paused",
+                label => label,
             };
             Some(format!("{} · {state_label}", session.display_name()))
         } else if let Some(batch) = &self.active_batch {
@@ -1772,6 +1784,8 @@ impl UiController {
 
         let Some(mut status) = header_status else {
             window.set_engine_visible(false);
+            window.set_threat_active(false);
+            window.set_threat_label(SharedString::new());
             window.set_search_focus_active(false);
             window.set_search_focus_kind(SearchFocusBannerKind::None.code());
             window.set_search_focus_label(SharedString::new());
@@ -1786,10 +1800,14 @@ impl UiController {
             return;
         };
         window.set_engine_visible(true);
+        window.set_threat_active(threat_active);
+        window.set_threat_label(SharedString::from(threat_label));
         window.set_search_focus_active(focus_active);
         window.set_search_focus_kind(banner_kind.code());
         window.set_search_focus_label(SharedString::from(banner_label));
-        let empty_text = if all_excluded {
+        let empty_text = if threat_active && !self.state.analysis_enabled() {
+            "Showing the opponent's threat — press Space to analyse"
+        } else if all_excluded {
             "All legal moves are excluded — click Clear to resume"
         } else if focus_active && !self.state.analysis_enabled() {
             "Move filter active — press Space to analyse"
@@ -1820,7 +1838,12 @@ impl UiController {
             .map_or(MAX_ANALYSIS_ROWS, |n| MAX_ANALYSIS_ROWS.max(n));
         self.analysis_rows.clear();
         if let Some(analysis) = &displayed_analysis {
-            let progress = format_progress(analysis);
+            // While the threat search runs, the threat pill carries the live progress instead.
+            let progress = if threat_active {
+                String::new()
+            } else {
+                format_progress(analysis)
+            };
             if !progress.is_empty() {
                 status.push_str(" · ");
                 status.push_str(&progress);
@@ -2006,11 +2029,15 @@ impl UiController {
                 )
             })
             .unwrap_or_default();
-        let paths: Vec<BoardArrow> = layer
+        let mut paths: Vec<BoardArrow> = layer
             .paths
             .into_iter()
             .map(Self::styled_arrow_to_slint)
             .collect();
+        // The crimson threat arrow is drawn above the engine arrows, even when those are hidden.
+        if let Some(threat) = self.current_threat_arrow() {
+            paths.push(Self::styled_arrow_to_slint(threat));
+        }
         let labels: Vec<ArrowHeadLabel> = layer
             .labels
             .into_iter()
@@ -2019,6 +2046,22 @@ impl UiController {
         update_model_in_place(&self.engine_arrows_model, paths);
         update_model_in_place(&self.engine_arrow_labels_model, labels);
         self.head_moves = layer.head_moves;
+    }
+
+    /// Crimson "Show Threat" arrow for the displayed position (none during a line preview).
+    fn current_threat_arrow(&self) -> Option<StyledArrowPath> {
+        if !self.state.show_threat() || self.preview.is_some() {
+            return None;
+        }
+        let threat = self.analysis.threat(self.state.current_node_id())?;
+        let null = threat_position(self.state.current_position())?;
+        threat_arrow_path(
+            threat,
+            &null,
+            self.state.arrow_style(),
+            self.state.knight_arrow_style(),
+            self.state.board_flipped(),
+        )
     }
 
     /// Evaluation bar of the current node's displayed analysis (neutral without one).
@@ -2138,6 +2181,16 @@ impl UiController {
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).
     fn sync_engine(&mut self, window: &MainWindow) {
         if self.active_batch.is_some() {
+            if self.state.show_threat() {
+                self.state.apply(Action::ClearThreat);
+                self.analysis.clear_threat();
+                self.sync_menu(window);
+                Self::set_status_banner(
+                    window,
+                    "Whole-game analysis is running — cancel it first to show threats.",
+                    false,
+                );
+            }
             if self.state.analysis_enabled() {
                 self.state.apply(Action::SetAnalysis(false));
                 self.sync_menu(window);
@@ -2153,10 +2206,12 @@ impl UiController {
             self.sync_eval_graph(window);
             return;
         }
-        if self.state.analysis_enabled() && self.engine.is_none() {
+        // "Show Threat" runs the engine on its own, even while continuous analysis is off.
+        let wants_search = self.state.analysis_enabled() || self.state.show_threat();
+        if wants_search && self.engine.is_none() {
             self.start_engine(window);
         }
-        let request = if self.state.analysis_enabled() {
+        let request = if wants_search {
             self.search_request()
         } else {
             None
@@ -2208,8 +2263,10 @@ impl UiController {
         }
     }
 
-    /// Search for the displayed node with the session profile's effective node limit and active
-    /// `searchmoves` Focus/Exclude filter (`None` if game over or all legal moves are excluded).
+    /// Search for the displayed node with the session profile's effective node limit: the
+    /// transient null-move threat search while "Show Threat" is on, otherwise the normal search
+    /// with the active `searchmoves` Focus/Exclude filter (`None` if game over, all legal moves
+    /// are excluded, or the threat cannot be searched).
     fn search_request(&self) -> Option<SearchRequest> {
         let session = self.engine.as_ref()?;
         let config = self.config.config();
@@ -2219,13 +2276,19 @@ impl UiController {
         let tree = self.state.tree();
         let node = self.state.current_node_id();
         let limit = SearchLimit::from_node_limit(node_limit);
-        let result = match self
-            .state
-            .search_focus()
-            .allowed_moves(self.state.current_position())
-        {
-            None => SearchRequest::for_node(tree, node, limit),
-            Some(allowed) => SearchRequest::for_node_with_searchmoves(tree, node, limit, allowed),
+        let result = if self.state.show_threat() {
+            SearchRequest::for_threat(tree, node, limit)
+        } else {
+            match self
+                .state
+                .search_focus()
+                .allowed_moves(self.state.current_position())
+            {
+                None => SearchRequest::for_node(tree, node, limit),
+                Some(allowed) => {
+                    SearchRequest::for_node_with_searchmoves(tree, node, limit, allowed)
+                }
+            }
         };
         result.unwrap_or_else(|err| {
             eprintln!("luft: cannot analyse this node: {err}");
@@ -2600,7 +2663,9 @@ impl UiController {
         // Close dialog and pause any active interactive analysis / move filters.
         self.state.apply(Action::CloseGameAnalysis);
         self.state.apply(Action::ClearSearchFocus);
+        self.state.apply(Action::ClearThreat);
         self.analysis.clear_restricted();
+        self.analysis.clear_threat();
         self.sync_game_analysis_dialog(window, false);
         if self.state.analysis_enabled() {
             self.state.apply(Action::SetAnalysis(false));
@@ -5892,8 +5957,9 @@ impl UiController {
                         batch.follow_board = false;
                         self.sync_batch_progress(window);
                     }
-                    // The board shows the new position, not a preview or restricted search from the old one.
+                    // The board shows the new position, not a preview, restricted, or threat search from the old one.
                     self.analysis.clear_restricted();
+                    self.analysis.clear_threat();
                     self.line_hover = None;
                     self.preview = None;
                     needs_board = true;
@@ -5913,6 +5979,11 @@ impl UiController {
                     needs_analysis_view = true;
                 }
                 Effect::ExcludeTopSearchMove => exclude_top_move = true,
+                Effect::SyncThreat => {
+                    self.analysis.clear_threat();
+                    needs_engine = true;
+                    needs_analysis_view = true;
+                }
                 Effect::SwitchEngine(id) => switch_engine = Some(id),
                 Effect::SyncAnalysisView => needs_analysis_view = true,
                 Effect::SyncEngineIoLog => self.sync_engine_io_logging(window),
@@ -6619,7 +6690,13 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
                 return;
             };
             if let Some(cmd) = MenuCommand::from_id(command_id.as_str()) {
-                controller.borrow_mut().dispatch(&win, cmd.to_action());
+                let mut ctrl = controller.borrow_mut();
+                ctrl.dispatch(&win, cmd.to_action());
+                if cmd == MenuCommand::ShowThreat {
+                    // A refused toggle (in check, game over) only shows a status note: undo the
+                    // checkable item's local check mark.
+                    ctrl.sync_menu(&win);
+                }
             } else if let Some(id) = command_id.strip_prefix(ENGINE_MENU_PREFIX) {
                 controller
                     .borrow_mut()
@@ -6761,6 +6838,20 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
             let mut ctrl = controller.borrow_mut();
             if !ctrl.state.modal_open() {
                 ctrl.dispatch(&win, Action::ClearSearchFocus);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_threat_clear_clicked(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let mut ctrl = controller.borrow_mut();
+            if !ctrl.state.modal_open() {
+                ctrl.dispatch(&win, Action::ClearThreat);
             }
         });
     }
@@ -17846,6 +17937,194 @@ mod tests {
         assert!(controller.borrow().is_engine_poll_timer_running());
         let sent = link.take();
         assert!(sent.iter().any(|l| l == "go infinite"));
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("show_threat_workflow");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/fake/stockfish"),
+                args: Vec::new(),
+                kind: EngineKindOverride::Auto,
+                node_limit: None,
+                nibbler_defaults: false,
+                uci_options: BTreeMap::new(),
+            })
+            .expect("add stockfish profile");
+        cfg_store.set_active_engine("sf").expect("set active");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let launched_for_factory = Rc::clone(&launched);
+        let link_for_factory = link.clone();
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+
+        // Black to move after 1. e4 e5 2. Qh5 Nc6 3. Bc4: White threatens Qxf7#.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+        );
+        let node = controller.borrow().state.current_node_id();
+        let tree_len = controller.borrow().state.tree().len();
+        assert!(!controller.borrow().state.analysis_enabled());
+        assert!(!window.get_threat_active());
+        assert!(!window.get_menu_show_threat());
+
+        // Engine -> Show Threat starts the engine even though continuous analysis is off.
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowThreat.as_id()));
+        assert!(controller.borrow().state.show_threat());
+        assert!(window.get_menu_show_threat());
+        assert_eq!(launched.borrow().len(), 1);
+        let tx = launched.borrow()[0].clone();
+        tx.send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+        controller.borrow_mut().poll_engine(&window);
+        let sent = link.take();
+        assert!(
+            sent.iter().any(|l| l
+                == "position fen r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 0 4"),
+            "null-move position not sent: {sent:?}"
+        );
+        assert!(sent.iter().any(|l| l == "go infinite"));
+        assert!(window.get_engine_visible());
+        assert!(window.get_threat_active());
+        assert_eq!(window.get_threat_label().as_str(), "Threat: searching…");
+        assert!(
+            window
+                .get_engine_status()
+                .as_str()
+                .contains("threat search")
+        );
+        assert!(
+            window
+                .get_analysis_empty_text()
+                .as_str()
+                .contains("opponent's threat")
+        );
+
+        // The threat line becomes a crimson arrow + header readout; nothing else is touched.
+        tx.send(EngineEvent::Line(parse_line(
+            "info depth 9 seldepth 3 multipv 1 score mate 1 pv h5f7",
+        )))
+        .expect("send info");
+        controller.borrow_mut().poll_engine(&window);
+        let label = window.get_threat_label().to_string();
+        assert!(label.starts_with("Threat: 4. Qxf7#"), "label: {label}");
+        assert!(label.contains("#1"), "White-POV score: {label}");
+        assert!(label.contains("depth 9/3"), "progress: {label}");
+        let arrows = window.get_engine_arrows();
+        assert_eq!(arrows.row_count(), 1);
+        let threat_arrow = arrows.row_data(0).expect("threat arrow");
+        assert_eq!(
+            threat_arrow.fill.as_argb_encoded() & 0x00ff_ffff,
+            luft::THREAT_RGB
+        );
+        assert!(controller.borrow().head_moves.is_empty());
+        assert!(controller.borrow().analysis.get(node).is_none());
+        assert!(controller.borrow().analysis.threat(node).is_some());
+        assert_eq!(controller.borrow().state.tree().len(), tree_len);
+        assert_eq!(controller.borrow().state.current_node_id(), node);
+        assert!(!controller.borrow().state.is_dirty());
+
+        // Hide stops the threat search; with analysis off no new search starts.
+        window.invoke_threat_clear_clicked();
+        assert!(!window.get_threat_active());
+        assert!(!window.get_menu_show_threat());
+        assert_eq!(window.get_engine_arrows().row_count(), 0);
+        assert!(link.take().iter().any(|l| l == "stop"));
+        tx.send(EngineEvent::Line(parse_line("bestmove h5f7")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(!link.take().iter().any(|l| l.starts_with("go")));
+        assert!(controller.borrow().analysis.threat(node).is_none());
+
+        // Toggling again then playing a move auto-clears the threat.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::ToggleThreat);
+        assert!(window.get_threat_active());
+        assert!(link.take().iter().any(|l| l == "go infinite"));
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlayUciLine(vec!["g7g6".to_owned()]));
+        assert!(!controller.borrow().state.show_threat());
+        assert!(!window.get_threat_active());
+        assert!(link.take().iter().any(|l| l == "stop"));
+        tx.send(EngineEvent::Line(parse_line("bestmove h5f7")))
+            .expect("send bestmove");
+        controller.borrow_mut().poll_engine(&window);
+        assert!(!link.take().iter().any(|l| l.starts_with("go")));
+
+        // In check: a non-fatal status note, no threat search.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+        );
+        let _ = link.take();
+        // The checkable menu item flips its own check mark before the action is refused.
+        window.set_menu_show_threat(true);
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowThreat.as_id()));
+        assert!(!window.get_menu_show_threat());
+        assert!(!controller.borrow().state.show_threat());
+        assert!(!window.get_threat_active());
+        assert_eq!(
+            window.get_status_banner_text().as_str(),
+            "Show Threat is unavailable while in check."
+        );
+        assert!(!window.get_status_banner_is_error());
+        assert!(!link.take().iter().any(|l| l.starts_with("go")));
 
         controller.borrow_mut().stop_all_timers();
         let _ = std::fs::remove_dir_all(dir);

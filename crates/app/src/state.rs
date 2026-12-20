@@ -15,7 +15,7 @@ use luft_engine::BatchPositionResult;
 use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
 
 use crate::action::Action;
-use crate::analysis::SearchFocus;
+use crate::analysis::{SearchFocus, threat_unavailable_reason};
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
 use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, ScorePov};
@@ -125,6 +125,9 @@ pub enum Effect {
     /// Exclude the top ranked move of the currently displayed analysis; the UI shell resolves the
     /// top move against its analysis cache and applies [`Action::ExcludeSearchMove`].
     ExcludeTopSearchMove,
+    /// "Show Threat" was toggled; drop the transient threat analysis, re-sync the engine search
+    /// (null-move threat vs normal), the crimson threat arrow, and the analysis-header readout.
+    SyncThreat,
     /// Step `MultiPV` by `delta` (`+1` or `-1`) on the active alpha-beta engine and persist it.
     StepMultiPv(i64),
     /// Analysis display options changed; re-render the analysis panel only.
@@ -180,6 +183,7 @@ pub struct AppState {
     fast_image_paste: bool,
     analysis_enabled: bool,
     search_focus: SearchFocus,
+    show_threat: bool,
     engine_io_logging: bool,
     show_engine_stats: bool,
     game_picker_open: bool,
@@ -229,6 +233,7 @@ impl AppState {
             fast_image_paste: false,
             analysis_enabled: false,
             search_focus: SearchFocus::All,
+            show_threat: false,
             engine_io_logging: false,
             show_engine_stats: false,
             game_picker_open: false,
@@ -350,7 +355,7 @@ impl AppState {
             } else {
                 self.tree().root()
             };
-            self.search_focus.clear();
+            self.reset_transient_search();
             self.clear_interaction_state();
         }
         if update.tree_changed {
@@ -371,7 +376,7 @@ impl AppState {
             return cleared;
         }
         self.current = target;
-        self.search_focus.clear();
+        self.reset_transient_search();
         true
     }
 
@@ -515,6 +520,19 @@ impl AppState {
     /// Transient per-position `searchmoves` Focus/Exclude filter for the displayed position.
     pub const fn search_focus(&self) -> &SearchFocus {
         &self.search_focus
+    }
+
+    /// Whether the transient null-move "Show Threat" search is shown for the displayed position.
+    pub const fn show_threat(&self) -> bool {
+        self.show_threat
+    }
+
+    /// Drops every per-position transient search control (`searchmoves` filter and "Show
+    /// Threat") after the displayed position changed; returns `true` if anything was active.
+    fn reset_transient_search(&mut self) -> bool {
+        let focus_cleared = self.search_focus.clear();
+        let threat_cleared = std::mem::take(&mut self.show_threat);
+        focus_cleared || threat_cleared
     }
 
     /// True when the current position has legal moves and the active filter excludes all of them.
@@ -904,11 +922,17 @@ impl AppState {
             }
             Action::ToggleAnalysis => self.apply(Action::SetAnalysis(!self.analysis_enabled)),
             Action::SetAnalysis(enabled) => {
-                if self.analysis_enabled == enabled {
-                    return Vec::new();
+                // Explicitly starting or stopping analysis always ends a running threat search.
+                let threat_cleared = std::mem::take(&mut self.show_threat);
+                let mut effects = Vec::new();
+                if self.analysis_enabled != enabled {
+                    self.analysis_enabled = enabled;
+                    effects.push(Effect::SyncAnalysis);
                 }
-                self.analysis_enabled = enabled;
-                vec![Effect::SyncAnalysis]
+                if threat_cleared {
+                    effects.push(Effect::SyncThreat);
+                }
+                effects
             }
             Action::SelectEngine(id) => vec![Effect::SwitchEngine(id)],
             Action::PlayEngineLine(rank) => vec![Effect::PlayEngineLine(rank)],
@@ -937,6 +961,23 @@ impl AppState {
                 }
             }
             Action::ExcludeTopSearchMove => vec![Effect::ExcludeTopSearchMove],
+            Action::ToggleThreat => {
+                if std::mem::take(&mut self.show_threat) {
+                    return vec![Effect::SyncThreat];
+                }
+                if let Some(reason) = threat_unavailable_reason(self.current_position()) {
+                    return vec![Effect::ShowStatus(reason.to_owned())];
+                }
+                self.show_threat = true;
+                vec![Effect::SyncThreat]
+            }
+            Action::ClearThreat => {
+                if std::mem::take(&mut self.show_threat) {
+                    vec![Effect::SyncThreat]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::ClearSearchFocus => {
                 if self.search_focus.clear() {
                     vec![Effect::SyncSearchFocus]
@@ -1179,6 +1220,8 @@ impl AppState {
         }
         if self.clear_interaction_state() {
             vec![Effect::SyncBoard]
+        } else if std::mem::take(&mut self.show_threat) {
+            vec![Effect::SyncThreat]
         } else if self.search_focus.clear() {
             vec![Effect::SyncSearchFocus]
         } else {
@@ -1204,7 +1247,7 @@ impl AppState {
             } else {
                 self.tree().root()
             };
-            self.search_focus.clear();
+            self.reset_transient_search();
             self.clear_interaction_state();
             effects.push(Effect::PositionChanged(self.current));
             effects.push(Effect::SyncBoard);
@@ -1221,7 +1264,7 @@ impl AppState {
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
         self.store = PgnStore::from_tree(tree);
         self.current = self.store.active_game().root();
-        self.search_focus.clear();
+        self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
@@ -1246,7 +1289,7 @@ impl AppState {
         let count = store.len();
         self.store = store;
         self.current = self.store.active_game().root();
-        self.search_focus.clear();
+        self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = multi;
@@ -1311,7 +1354,7 @@ impl AppState {
 
         self.store.select_game(index);
         self.current = self.store.active_game().root();
-        self.search_focus.clear();
+        self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = false;
@@ -1375,7 +1418,7 @@ impl AppState {
                 let count = store.len();
                 self.store = store;
                 self.current = self.store.active_game().root();
-                self.search_focus.clear();
+                self.reset_transient_search();
                 self.selected_square = None;
                 self.pending_promotion = None;
                 self.game_picker_open = multi;
@@ -1455,7 +1498,7 @@ impl AppState {
 
         self.store = store;
         self.current = self.store.active_game().root();
-        self.search_focus.clear();
+        self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
         self.game_picker_open = open_picker;
@@ -1504,7 +1547,7 @@ impl AppState {
         }
 
         self.current = target;
-        self.search_focus.clear();
+        self.reset_transient_search();
         vec![
             Effect::PositionChanged(target),
             Effect::SyncBoard,
@@ -1682,7 +1725,7 @@ impl AppState {
             self.mark_dirty();
         }
         self.current = next_id;
-        self.search_focus.clear();
+        self.reset_transient_search();
         vec![
             Effect::PositionChanged(next_id),
             Effect::SyncBoard,
@@ -1699,7 +1742,7 @@ impl AppState {
             Ok(parent_id) => {
                 self.clear_interaction_state();
                 self.current = parent_id;
-                self.search_focus.clear();
+                self.reset_transient_search();
                 self.mark_dirty();
                 vec![
                     Effect::PositionChanged(parent_id),
@@ -3336,5 +3379,104 @@ mod tests {
         assert!(state.search_focus().is_focus());
         state.apply(Action::NewGame);
         assert!(!state.search_focus().is_active());
+    }
+
+    #[test]
+    fn show_threat_toggles_explains_unavailable_positions_and_auto_resets() {
+        let mut state = AppState::new();
+        assert!(!state.show_threat());
+        assert!(state.apply(Action::ClearThreat).is_empty());
+
+        // Toggle on / off from the start position.
+        assert_eq!(state.apply(Action::ToggleThreat), vec![Effect::SyncThreat]);
+        assert!(state.show_threat());
+        assert_eq!(state.apply(Action::ToggleThreat), vec![Effect::SyncThreat]);
+        assert!(!state.show_threat());
+
+        // Hide button clears it; the game tree is never touched.
+        let len = state.tree().len();
+        state.apply(Action::ToggleThreat);
+        assert_eq!(state.apply(Action::ClearThreat), vec![Effect::SyncThreat]);
+        assert!(!state.show_threat());
+        assert_eq!(state.tree().len(), len);
+        assert!(!state.is_dirty());
+
+        // Navigation and move play auto-clear the threat.
+        state.apply(Action::ToggleThreat);
+        state.apply(Action::PlaySanMove("e4".to_owned()));
+        assert!(!state.show_threat());
+        state.apply(Action::ToggleThreat);
+        state.apply(Action::PrevMove);
+        assert!(!state.show_threat());
+
+        // Esc: selection first, then the threat, then the move filter.
+        state.apply(Action::ExcludeSearchMove("e2e4".to_owned()));
+        state.apply(Action::ToggleThreat);
+        assert!(state.search_focus().is_active() && state.show_threat());
+        state.apply(Action::ClickSquare(Square::D2));
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncBoard]
+        );
+        assert!(state.show_threat());
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncThreat]
+        );
+        assert!(!state.show_threat());
+        assert!(state.search_focus().is_active());
+        assert_eq!(
+            state.apply(Action::CancelInteraction),
+            vec![Effect::SyncSearchFocus]
+        );
+
+        // Starting or stopping continuous analysis ends the threat search.
+        state.apply(Action::ToggleThreat);
+        assert_eq!(
+            state.apply(Action::ToggleAnalysis),
+            vec![Effect::SyncAnalysis, Effect::SyncThreat]
+        );
+        assert!(!state.show_threat());
+        state.apply(Action::ToggleThreat);
+        assert_eq!(
+            state.apply(Action::SetAnalysis(true)),
+            vec![Effect::SyncThreat]
+        );
+        assert!(state.apply(Action::SetAnalysis(true)).is_empty());
+
+        // Game replacement (board editor / FEN load) clears it.
+        state.apply(Action::ToggleThreat);
+        state.apply(Action::LoadFen {
+            fen: "4k3/8/8/8/8/8/8/4K2R w K - 0 1".to_owned(),
+            castling_mode: CastlingMode::Standard,
+        });
+        assert!(!state.show_threat());
+
+        // In check, checkmate, and opponent-stalemated positions emit a non-fatal status note.
+        for (fen, note) in [
+            (
+                "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1",
+                "Show Threat is unavailable while in check.",
+            ),
+            (
+                "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
+                "Show Threat is unavailable: the game is over.",
+            ),
+            (
+                "k7/2Q5/1K6/8/8/8/8/8 w - - 0 1",
+                "Show Threat is unavailable: the opponent has no legal moves.",
+            ),
+        ] {
+            state.apply(Action::LoadFen {
+                fen: fen.to_owned(),
+                castling_mode: CastlingMode::Standard,
+            });
+            assert_eq!(
+                state.apply(Action::ToggleThreat),
+                vec![Effect::ShowStatus(note.to_owned())],
+                "{fen}"
+            );
+            assert!(!state.show_threat());
+        }
     }
 }

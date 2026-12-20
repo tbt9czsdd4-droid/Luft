@@ -51,6 +51,8 @@ pub enum MenuCommand {
     ExcludeTopSearchMove,
     /// Clear any active per-position `searchmoves` Focus/Exclude filter.
     ClearSearchFocus,
+    /// Toggle the transient null-move opponent threat search ("Show Threat").
+    ShowThreat,
     // Navigate
     FirstMove,
     PrevMove,
@@ -71,7 +73,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -112,6 +114,7 @@ impl MenuCommand {
         Self::PlayEngineLine(3),
         Self::ExcludeTopSearchMove,
         Self::ClearSearchFocus,
+        Self::ShowThreat,
         Self::FirstMove,
         Self::PrevMove,
         Self::NextMove,
@@ -178,6 +181,7 @@ impl MenuCommand {
             },
             Self::ExcludeTopSearchMove => "exclude-top-search-move",
             Self::ClearSearchFocus => "clear-search-focus",
+            Self::ShowThreat => "show-threat",
             Self::FirstMove => "first-move",
             Self::PrevMove => "prev-move",
             Self::NextMove => "next-move",
@@ -237,6 +241,7 @@ impl MenuCommand {
             "play-engine-line-4" => Some(Self::PlayEngineLine(3)),
             "exclude-top-search-move" => Some(Self::ExcludeTopSearchMove),
             "clear-search-focus" => Some(Self::ClearSearchFocus),
+            "show-threat" => Some(Self::ShowThreat),
             "first-move" => Some(Self::FirstMove),
             "prev-move" => Some(Self::PrevMove),
             "next-move" => Some(Self::NextMove),
@@ -286,6 +291,7 @@ impl MenuCommand {
             Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
             Self::ExcludeTopSearchMove => Action::ExcludeTopSearchMove,
             Self::ClearSearchFocus => Action::ClearSearchFocus,
+            Self::ShowThreat => Action::ToggleThreat,
             Self::FirstMove => Action::FirstMove,
             Self::PrevMove => Action::PrevMove,
             Self::NextMove => Action::NextMove,
@@ -339,6 +345,7 @@ impl MenuCommand {
             },
             Self::ExcludeTopSearchMove => "Exclude Top Move",
             Self::ClearSearchFocus => "Clear Move Filter",
+            Self::ShowThreat => "Show Threat",
             Self::FirstMove => "First Move",
             Self::PrevMove => "Previous Move",
             Self::NextMove => "Next Move",
@@ -391,6 +398,7 @@ impl MenuCommand {
             | Self::OpenEngineIoLog
             | Self::PlayEngineLine(_)
             | Self::ExcludeTopSearchMove
+            | Self::ShowThreat
             | Self::ShortcutHelp
             | Self::About => true,
             Self::ClearSearchFocus => menu_state.has_search_focus,
@@ -582,6 +590,7 @@ pub struct MenuState {
     pub has_auto_annotations: bool,
     pub analysis_enabled: bool,
     pub has_search_focus: bool,
+    pub show_threat: bool,
     pub engine_io_logging: bool,
     pub show_engine_arrows: bool,
     pub show_next_move_arrow: bool,
@@ -611,6 +620,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),
         has_search_focus: state.search_focus().is_active(),
+        show_threat: state.show_threat(),
         engine_io_logging: state.engine_io_logging(),
         show_engine_arrows: state.show_engine_arrows(),
         show_next_move_arrow: state.show_next_move_arrow(),
@@ -668,6 +678,7 @@ mod tests {
                     | MenuCommand::OpenEngineIoLog
                     | MenuCommand::ExcludeTopSearchMove
                     | MenuCommand::ClearSearchFocus
+                    | MenuCommand::ShowThreat
                     | MenuCommand::About
             ) {
                 assert_eq!(cmd.shortcut_label(&keymap, false), None);

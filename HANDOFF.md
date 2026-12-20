@@ -1,23 +1,29 @@
-# Handoff: 2026-12-20, after M15.2
+# Handoff: 2026-12-20, after M15.3
 
 ## State
-- Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)** — **`M15.1` and `M15.2` complete**, next task is **`M15.3`**.
-- Release baseline: **v0.1.8** (`M14.1`, `M15.1`, and `M15.2` landed on top of v0.1.8).
-- Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`); M15.2 visual verification passed with the user.
+- Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)**. **`M15.1`–`M15.3` complete**; the next task is **`M15.4`** (the final M15 task, so the milestone gate follows it).
+- Release baseline: **v0.1.8**.
+- Build and tests: green (`./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, which fails `bundled_app_icon_assets_and_desktop_targets_are_valid`. Run `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`, or ask the user to refresh or remove that install. It is not a code bug.
+- M15.3 visual check: **pending with the user** (see below).
 
-## What landed in M15.2
-- **Per-position `SearchFocus` state (`crates/app`):** Added `SearchFocus` (`All`, `Focus(Vec<String>)`, `Exclude(Vec<String>)`), `SearchFocusBannerKind`, `canonicalize_legal_uci`, and `format_uci_san` in [crates/app/src/analysis.rs](file:///home/patrick/projects/Luft/crates/app/src/analysis.rs) (re-exported in [crates/app/src/lib.rs](file:///home/patrick/projects/Luft/crates/app/src/lib.rs)). Handles Standard & Chess960 canonical UCI moves, SAN pill formatting (with `+N` overflow past 4 moves), and `all_legal_moves_excluded()` detection.
-- **Unified actions, auto-reset & menu commands:** Added `FocusSearchMove`, `AddFocusSearchMove`, `ExcludeSearchMove`, `ExcludeTopSearchMove`, and `ClearSearchFocus` in [crates/app/src/action.rs](file:///home/patrick/projects/Luft/crates/app/src/action.rs); `Effect::SyncSearchFocus` / `Effect::ExcludeTopSearchMove` and automatic `search_focus.clear()` on navigation, move play, deletion, batch following, game replacement, and `Esc` (after modals/selection) in [crates/app/src/state.rs](file:///home/patrick/projects/Luft/crates/app/src/state.rs); `MenuCommand::{ExcludeTopSearchMove, ClearSearchFocus}` and `AnalysisContextCommand` in [crates/app/src/menu.rs](file:///home/patrick/projects/Luft/crates/app/src/menu.rs).
-- **Analysis panel UI & controller wiring:** Updated [crates/app/ui/main.slint](file:///home/patrick/projects/Luft/crates/app/ui/main.slint) and [crates/app/src/main.rs](file:///home/patrick/projects/Luft/crates/app/src/main.rs) with a colour-coded active-filter pill banner + one-click **Clear**, inline per-row Focus (target ring, toggles off when already sole focus) and Exclude (`×`) buttons, right-click `ContextMenu` on analysis rows (`Focus only on <SAN>`, `Exclude <SAN>`, `Play <SAN>`, `Clear Move Filter`), and `Engine` menu items (`Exclude Top Move`, `Clear Move Filter`). `UiController::current_node_analysis()` isolates restricted analysis, arrows, eval bar, and `F1`–`F4` from the normal cache, and gracefully pauses the engine (`paused` status + hint) when all legal moves are excluded while resuming immediately on **Clear**.
-- **Tests:** Added unit and headless Slint `MainWindow` tests in `crates/app/src/analysis.rs`, `state.rs`, `menu.rs`, and `main.rs`.
+## What landed in M15.3
+- **State/actions:** `Action::{ToggleThreat, ClearThreat}`, `Effect::SyncThreat`, and `AppState::show_threat()` in `crates/app/src/state.rs`/`action.rs`. All 11 former `search_focus.clear()` auto-reset sites now call `reset_transient_search()`, which clears the filter and the threat. `Esc` clears the selection first, then the threat, then the filter. `SetAnalysis` (`Space`) always ends the threat. Refused toggles emit `ShowStatus` notes (in check, game over, opponent has no legal moves).
+- **Pure helpers** (`analysis.rs`): `threat_position`, `threat_unavailable_reason`, `threat_banner_label` (`Threat: 4. Qxf7# · #1 · depth 12/4`, capped at `THREAT_PV_PLIES = 3`, formatted from the display POV).
+- **Arrow** (`arrows.rs`): `ArrowClass::Threat`, `THREAT_RGB = 0xDC143C`, and `threat_arrow_path`: best-arrow width, nearly opaque, no label or click target, legal top line only.
+- **Controller** (`main.rs`): `search_request()` uses `SearchRequest::for_threat` while the threat is on. `sync_engine` starts the engine for the threat even with analysis off. The threat slot is cleared on `PositionChanged`/`SyncThreat`. The threat arrow is drawn on top, even when engine arrows are hidden (not during a line preview). The header shows `threat search` and a crimson pill with **Hide**. Whole-game analysis clears or refuses the threat. The menu re-syncs after a refused toggle.
+- **UI** (`main.slint`): checkable `Engine → Show Threat` item, `threat-active`/`threat-label` properties, `threat-clear-clicked` callback, pill row below the filter pill.
+- **Tests:** unit tests in `analysis.rs`, `arrows.rs`, `state.rs`, and a headless engine-backed `MainWindow` test in `main.rs`.
+
+## Pending visual check (ask the user)
+`cargo run --release`, load `r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3`, then `Engine → Show Threat`. Expect a crimson h5→f7 arrow, the pill `Threat: 4. Qxf7# …`, and **Hide** removes both. Check all 3 arrow styles and the flipped board. Navigating, `Esc`, or `Space` clears the threat. An in-check position shows the status note. Confirm the crimson shade with the user.
 
 ## Next
-- Start **`M15.3`**: One-key "Show Threat" (`T`) null-move analysis (`crates/app`, `ui/main.slint`). Note: `SearchRequest::for_threat` / `PositionState::null_move` and `AnalysisCache::threat(node)` from M15.1 are ready to wire; default shortcut confirmation (`T`, quick exclude/clear) and `Keymap` registration happen in `M15.4` (or `T` menu/action wiring in `M15.3`, shortcut confirmation in `M15.4`).
+- **`M15.4`:** confirm the shortcut defaults with the user (`T` for `ToggleThreat`, plus quick exclude/clear), register them in `Keymap` (they are currently menu-only and listed in the menu-only branch of `menu_command_ids_round_trip_and_match_keymap_actions`), Preferences → Shortcuts, and the `?` cheat sheet. Document both features in `README.md`. Verify with Stockfish and Lc0 (see memory `local-engines`). Then run the milestone gate.
 
 ## Open issues and gotchas
-- `PositionState::null_move()` can succeed with a stalemate position if the opponent has zero legal moves after passing the turn; `SearchRequest::for_threat` returns `None` in that case (emit a clean non-fatal status note in M15.3).
-- Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D physical-board homography, scoresheet text OCR, CLI file arg, unsaved-changes close guard, undo/redo.
+- AGENTS.md is at ~1,230 words, slightly over the ~1,200 target; compact the Decisions log when convenient.
+- Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, CLI file arg, unsaved-changes close guard, undo/redo.
 
 ## How to run
-- `./scripts/check.sh`
+- `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`
 - `cargo run --release`
