@@ -3,7 +3,7 @@
 ## State
 - Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)** — **`M15.1` and `M15.2` complete**, next task is **`M15.3`**.
 - Release baseline: **v0.1.8** (`M14.1`, `M15.1`, and `M15.2` landed on top of v0.1.8).
-- Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`).
+- Build and tests: green (`./scripts/check.sh` passes across `luft`, `luft-core`, `luft-engine`, and `luft-vision`); M15.2 visual verification passed with the user.
 
 ## What landed in M15.2
 - **Per-position `SearchFocus` state (`crates/app`):** Added `SearchFocus` (`All`, `Focus(Vec<String>)`, `Exclude(Vec<String>)`), `SearchFocusBannerKind`, `canonicalize_legal_uci`, and `format_uci_san` in [crates/app/src/analysis.rs](file:///home/patrick/projects/Luft/crates/app/src/analysis.rs) (re-exported in [crates/app/src/lib.rs](file:///home/patrick/projects/Luft/crates/app/src/lib.rs)). Handles Standard & Chess960 canonical UCI moves, SAN pill formatting (with `+N` overflow past 4 moves), and `all_legal_moves_excluded()` detection.
