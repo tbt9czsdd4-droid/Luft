@@ -15,14 +15,13 @@
 
 ## Verification
 - Automated: headless tests in `tree.rs`, `state.rs`, and the whole-game analysis window test in `main.rs`.
-- **Pending: the user's manual check** (`cargo run --release`): undo/redo moves, a deletion, a drawing and a comment with `Ctrl+Z`/`Ctrl+Y` and the Edit menu; `Ctrl+Z` inside the comment box must only undo text; the title's `*` must vanish when undoing back to the saved state.
+- The user passed the manual M17.2 check on 2026-12-21 (undo/redo order, comment-box `Ctrl+Z`, title `*`, greyed-out Edit menu items).
 
 ## Next
-- **M17.3** (undo game replacement and close guard), after the manual check. `install_store` currently clears the history. When undo restores a retained store, restore its `store_id`, `saved_revision`, path and active game too (not `install_store`'s fresh id), so a save still in flight is matched. A late save for a retained, not displayed store should update that store's path and saved revision.
+- **M17.3** (undo game replacement and close guard). No open blockers. `install_store` currently clears the history. When undo restores a retained store, restore its `store_id`, `saved_revision`, path and active game too (not `install_store`'s fresh id), so a save still in flight is matched. A late save for a retained, not displayed store should update that store's path and saved revision.
 
 ## Open issues and gotchas
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread. It failed once, before any M17.2 change.
-- `AGENTS.md` is slightly over its ~1,200-word target.
 - Deferred post-v1 ideas: Polyglot `.bin` book explorer, M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
 
 ## How to run
