@@ -13,11 +13,7 @@
 
 ## Verification
 - Automated: headless tests in `state.rs` (each replacement kind, late saves, limits, all prompt outcomes) and `headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window` in `main.rs`. Prompt layout checked in rendered snapshots.
-- **Manual check still open** (real window manager and native dialogs), `cargo run --release`:
-  1. Play `e4`, press `Ctrl+N`, then `Ctrl+Z`: `e4` is back and the title shows `*`.
-  2. Close the window: the prompt appears; `Esc` stays.
-  3. Close, `Enter`, dismiss the Save dialog: the window stays open. Repeat and save: Luft exits.
-  4. Restart, play a move, `Ctrl+N`, close: **Go Back** returns to the game; closing again with **Discard** exits.
+- The user passed the manual M17.3 check on 2026-12-21 (undo of New Game, close prompt with `Esc`/`Enter`, dismissed and completed Save dialog, Go Back, Discard).
 
 ## Next
 - **M17.4** (event-driven engine wakeups). No open blockers.
