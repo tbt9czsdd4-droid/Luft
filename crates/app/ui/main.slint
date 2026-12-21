@@ -177,6 +177,8 @@ export struct MenuShortcuts {
     import-image: MenuShortcut,
     save-pgn: MenuShortcut,
     save-pgn-as: MenuShortcut,
+    undo: MenuShortcut,
+    redo: MenuShortcut,
     copy-fen: MenuShortcut,
     copy-pgn: MenuShortcut,
     smart-paste: MenuShortcut,
@@ -568,6 +570,8 @@ export component MainWindow inherits Window {
     // Menu bar state projected from Rust `MenuState`.
     in property <bool> menu-has-multiple-games: false;
     in-out property <bool> menu-board-flipped: false;
+    in property <bool> menu-can-undo: false;
+    in property <bool> menu-can-redo: false;
     in property <bool> menu-has-drawings: false;
     in property <bool> menu-has-auto-annotations: false;
     in property <bool> menu-can-go-back: false;
@@ -931,6 +935,28 @@ export component MainWindow inherits Window {
 
         Menu {
             title: "Edit";
+
+            MenuItem {
+                title: "Undo";
+                enabled: !root.modal-open && root.menu-can-undo;
+                shortcut: (root.modal-open || (root.menu-shortcuts.undo.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.undo.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("undo");
+                }
+            }
+
+            MenuItem {
+                title: "Redo";
+                enabled: !root.modal-open && root.menu-can-redo;
+                shortcut: (root.modal-open || (root.menu-shortcuts.redo.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.redo.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("redo");
+                }
+            }
+
+            MenuSeparator {}
 
             MenuItem {
                 title: "Copy FEN";

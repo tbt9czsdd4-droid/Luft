@@ -700,6 +700,22 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "undo",
+            category: FileAndEdit,
+            label: "Undo game edit",
+            action: Undo,
+            default_chord: Some(KeyChord::primary(Key::char('z'))),
+            editable: true,
+        },
+        ShortcutSpec {
+            id: "redo",
+            category: FileAndEdit,
+            label: "Redo game edit",
+            action: Redo,
+            default_chord: Some(KeyChord::primary(Key::char('y'))),
+            editable: true,
+        },
+        ShortcutSpec {
             id: "copy_fen",
             category: FileAndEdit,
             label: "Copy FEN",

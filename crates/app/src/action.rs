@@ -156,6 +156,10 @@ pub enum Action {
     SelectNode(NodeId),
 
     // --- Variation & tree edits ---
+    /// Undo the latest edit of the loaded game or games (`Ctrl+Z`).
+    Undo,
+    /// Redo the latest undone edit (`Ctrl+Y`).
+    Redo,
     /// Promote the current variation up by one sibling slot (`Ctrl+Up`).
     PromoteVariation,
     /// Promote the current line all the way to the game's main line (`Ctrl+L`).

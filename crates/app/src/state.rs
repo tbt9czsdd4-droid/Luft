@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
+use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry};
 use crate::link_fetch::FetchedLink;
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
@@ -38,6 +39,13 @@ pub struct PendingPromotion {
     pub from: Square,
     pub to: Square,
     pub color: Color,
+}
+
+/// Direction of a step through the edit history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryStep {
+    Undo,
+    Redo,
 }
 
 /// Side effects emitted by [`AppState::apply`] for the UI shell and background workers to perform.
@@ -195,8 +203,15 @@ pub struct AppState {
     link_import_open: bool,
     shortcut_help_open: bool,
     about_open: bool,
-    dirty: bool,
+    /// Identifies the store's current content; undo and redo restore the matching earlier value.
     edit_revision: u64,
+    /// Content revision last loaded or saved; the game has unsaved edits when they differ.
+    saved_revision: u64,
+    /// Highest revision handed out so far. Revisions never repeat within a session.
+    last_revision: u64,
+    history: EditHistory,
+    /// Id of the whole-game analysis run currently writing annotations, if any.
+    batch_run: Option<u64>,
     /// Identity of `store` for matching background save completions (see [`Self::install_store`]).
     store_id: u64,
 }
@@ -249,8 +264,11 @@ impl AppState {
             link_import_open: false,
             shortcut_help_open: false,
             about_open: false,
-            dirty: false,
             edit_revision: 0,
+            saved_revision: 0,
+            last_revision: 0,
+            history: EditHistory::default(),
+            batch_run: None,
             store_id: 0,
         }
     }
@@ -355,6 +373,7 @@ impl AppState {
         tracker: &mut BatchAnnotationTracker,
         result: &BatchPositionResult,
     ) -> BatchAnnotationUpdate {
+        let before = self.edit_snapshot();
         let fallback = self
             .tree()
             .main_line_ancestor(self.current)
@@ -370,9 +389,31 @@ impl AppState {
             self.clear_interaction_state();
         }
         if update.tree_changed {
-            self.mark_dirty();
+            let run = self.batch_run.unwrap_or_default();
+            self.record_edit(EditKind::GameAnalysis(run), before);
         }
         update
+    }
+
+    /// Note that a whole-game analysis starts writing annotations: they form one undo step, and
+    /// undo/redo stay unavailable until [`Self::end_batch_run`].
+    pub fn begin_batch_run(&mut self) {
+        self.batch_run = Some(self.next_revision());
+    }
+
+    /// Note that the whole-game analysis finished, failed, or was cancelled.
+    pub const fn end_batch_run(&mut self) {
+        self.batch_run = None;
+    }
+
+    /// Whether [`Action::Undo`] would currently change the game.
+    pub fn can_undo(&self) -> bool {
+        self.batch_run.is_none() && self.history.can_undo()
+    }
+
+    /// Whether [`Action::Redo`] would currently change the game.
+    pub const fn can_redo(&self) -> bool {
+        self.batch_run.is_none() && self.history.can_redo()
     }
 
     /// Move the displayed board cursor to `target` while following an active batch analysis.
@@ -391,14 +432,14 @@ impl AppState {
         true
     }
 
-    /// Monotonic edit revision incremented on every tree/store mutation.
+    /// Identifier of the current content: new after every edit, restored by undo and redo.
     pub const fn edit_revision(&self) -> u64 {
         self.edit_revision
     }
 
     /// Formatted window title reflecting the current file, game index, and dirty marker.
     pub fn window_title(&self) -> String {
-        self.store.window_title(self.dirty)
+        self.store.window_title(self.is_dirty())
     }
 
     /// Stable `NodeId` of the currently displayed node.
@@ -569,7 +610,7 @@ impl AppState {
 
     /// True if the current game has unsaved edits since creation/load.
     pub const fn is_dirty(&self) -> bool {
-        self.dirty
+        self.edit_revision != self.saved_revision
     }
 
     /// Legal destination squares for the currently selected square (for UI legal-move dots).
@@ -595,6 +636,9 @@ impl AppState {
 
     /// Apply a single [`Action`] to `self` and return the resulting ordered [`Effect`]s.
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
+        if !matches!(action, Action::SetComment(_)) {
+            self.history.end_comment_group();
+        }
         match action {
             Action::NewGame => self.replace_game(GameTree::new()),
             Action::OpenPgn => vec![Effect::OpenPgnDialog {
@@ -839,46 +883,54 @@ impl AppState {
                 }
             }
 
+            Action::Undo => self.step_history(HistoryStep::Undo),
+            Action::Redo => self.step_history(HistoryStep::Redo),
             Action::PromoteVariation => {
+                let before = self.edit_snapshot();
                 match self.store.active_game_mut().promote_variation(self.current) {
                     Ok(true) => {
-                        self.mark_dirty();
+                        self.record_edit(EditKind::PromoteVariation, before);
                         vec![Effect::SyncMoveList]
                     }
                     Ok(false) => Vec::new(),
                     Err(err) => vec![Effect::ShowError(err.to_string())],
                 }
             }
-            Action::PromoteToMainLine => match self
-                .store
-                .active_game_mut()
-                .promote_to_main_line(self.current)
-            {
-                Ok(true) => {
-                    self.mark_dirty();
-                    vec![Effect::SyncMoveList]
+            Action::PromoteToMainLine => {
+                let before = self.edit_snapshot();
+                match self
+                    .store
+                    .active_game_mut()
+                    .promote_to_main_line(self.current)
+                {
+                    Ok(true) => {
+                        self.record_edit(EditKind::PromoteVariation, before);
+                        vec![Effect::SyncMoveList]
+                    }
+                    Ok(false) => Vec::new(),
+                    Err(err) => vec![Effect::ShowError(err.to_string())],
                 }
-                Ok(false) => Vec::new(),
-                Err(err) => vec![Effect::ShowError(err.to_string())],
-            },
+            }
             Action::DeleteFromHere => self.delete_from_here(),
 
             Action::ToggleDrawing(drawing) => {
+                let before = self.edit_snapshot();
                 if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                 {
                     annotations.toggle_drawing(drawing);
-                    self.mark_dirty();
+                    self.record_edit(EditKind::Drawings, before);
                     vec![Effect::SyncBoard]
                 } else {
                     Vec::new()
                 }
             }
             Action::ClearDrawings => {
+                let before = self.edit_snapshot();
                 if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                     && !annotations.drawings.is_empty()
                 {
                     annotations.clear_drawings();
-                    self.mark_dirty();
+                    self.record_edit(EditKind::Drawings, before);
                     vec![Effect::SyncBoard]
                 } else {
                     Vec::new()
@@ -888,23 +940,25 @@ impl AppState {
                 if self.current == self.tree().root() {
                     return Vec::new();
                 }
+                let before = self.edit_snapshot();
                 if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                 {
-                    let before = annotations.nags.clone();
+                    let previous = annotations.nags.clone();
                     annotations.set_move_nag(nag, true);
-                    if annotations.nags != before {
-                        self.mark_dirty();
+                    if annotations.nags != previous {
+                        self.record_edit(EditKind::MoveNag, before);
                         return vec![Effect::SyncMoveList];
                     }
                 }
                 Vec::new()
             }
             Action::SetComment(comment) => {
+                let before = self.edit_snapshot();
                 if let Ok(annotations) = self.store.active_game_mut().annotations_mut(self.current)
                     && annotations.comment != comment
                 {
                     annotations.set_comment(comment);
-                    self.mark_dirty();
+                    self.record_edit(EditKind::Comment(self.current), before);
                     return vec![Effect::SyncMoveList];
                 }
                 Vec::new()
@@ -1197,19 +1251,127 @@ impl AppState {
             .map(Path::to_path_buf)
     }
 
-    fn mark_dirty(&mut self) {
-        self.dirty = true;
-        self.edit_revision = self.edit_revision.wrapping_add(1);
+    const fn next_revision(&mut self) -> u64 {
+        self.last_revision = self.last_revision.wrapping_add(1);
+        self.last_revision
     }
 
-    /// Replace the loaded store with a clean one under a new identity.
+    /// Capture the active game before an edit, to be passed to [`Self::record_edit`].
+    fn edit_snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            game_index: self.store.active_index(),
+            tree: self.tree().clone(),
+            node: self.current,
+            revision: self.edit_revision,
+        }
+    }
+
+    /// Mark the active game as edited and make the change from `before` undoable.
     ///
-    /// The bumped `edit_revision` never repeats, so it doubles as the unique store identity.
+    /// Call this after `current` points at the node displayed after the edit.
+    fn record_edit(&mut self, kind: EditKind, before: EditSnapshot) {
+        self.edit_revision = self.next_revision();
+        self.history.record(kind, before, self.current);
+    }
+
+    fn step_history(&mut self, step: HistoryStep) -> Vec<Effect> {
+        if self.batch_run.is_some() {
+            return vec![Effect::ShowStatus(
+                "Stop the whole-game analysis before using undo or redo.".to_owned(),
+            )];
+        }
+        let popped = match step {
+            HistoryStep::Undo => self.history.pop_undo(),
+            HistoryStep::Redo => self.history.pop_redo(),
+        };
+        let Some(HistoryEntry {
+            kind,
+            target,
+            origin_node,
+        }) = popped
+        else {
+            return vec![Effect::ShowStatus(
+                match step {
+                    HistoryStep::Undo => "Nothing to undo.",
+                    HistoryStep::Redo => "Nothing to redo.",
+                }
+                .to_owned(),
+            )];
+        };
+
+        let game_changed = target.game_index != self.store.active_index();
+        if game_changed {
+            self.store.select_game(target.game_index);
+        }
+        let replaced = self.store.active_game_mut().restore(target.tree);
+        let reverse = HistoryEntry {
+            kind,
+            target: EditSnapshot {
+                game_index: target.game_index,
+                tree: replaced,
+                node: origin_node,
+                revision: self.edit_revision,
+            },
+            origin_node: target.node,
+        };
+        match step {
+            HistoryStep::Undo => self.history.push_redo(reverse),
+            HistoryStep::Redo => self.history.push_undo(reverse),
+        }
+        self.edit_revision = target.revision;
+
+        // A whole-game analysis has no single place in the game, so stay where the user is.
+        let stay = !game_changed
+            && matches!(kind, EditKind::GameAnalysis(_))
+            && self.tree().contains(self.current);
+        let node = if stay { self.current } else { target.node };
+        let position_changed = game_changed || node != self.current;
+        self.current = node;
+        self.clear_interaction_state();
+
+        let mut effects = Vec::new();
+        if game_changed {
+            self.game_picker_open = false;
+            effects.push(Effect::GameReplaced);
+        }
+        if position_changed {
+            self.reset_transient_search();
+            effects.push(Effect::PositionChanged(node));
+        }
+        effects.extend([
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncWindowTitle,
+        ]);
+        let verb = match step {
+            HistoryStep::Undo => "Undid",
+            HistoryStep::Redo => "Redid",
+        };
+        let label = kind.label();
+        if game_changed {
+            effects.push(Effect::ShowStatus(format!(
+                "{verb} {label} in game {}",
+                target.game_index + 1
+            )));
+        } else if matches!(
+            kind,
+            EditKind::GameAnalysis(_) | EditKind::RemoveAutoAnnotations
+        ) {
+            effects.push(Effect::ShowStatus(format!("{verb} {label}")));
+        }
+        effects
+    }
+
+    /// Replace the loaded store with a clean one under a new identity and an empty history.
+    ///
+    /// Revisions never repeat, so the new one doubles as the unique store identity.
     fn install_store(&mut self, store: PgnStore) {
         self.store = store;
-        self.dirty = false;
-        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.edit_revision = self.next_revision();
+        self.saved_revision = self.edit_revision;
         self.store_id = self.edit_revision;
+        self.history = EditHistory::default();
+        self.batch_run = None;
     }
 
     const fn save_token(&self) -> SaveToken {
@@ -1289,6 +1451,7 @@ impl AppState {
                 "No auto-annotations to remove.".to_owned(),
             )];
         }
+        let before = self.edit_snapshot();
         let fallback = self
             .tree()
             .main_line_ancestor(self.current)
@@ -1307,7 +1470,7 @@ impl AppState {
             effects.push(Effect::SyncBoard);
         }
         if !summary.is_empty() {
-            self.mark_dirty();
+            self.record_edit(EditKind::RemoveAutoAnnotations, before);
         }
         effects.push(Effect::SyncMoveList);
         effects.push(Effect::SyncWindowTitle);
@@ -1384,9 +1547,7 @@ impl AppState {
             ))];
         }
         self.store.set_file_path(Some(path));
-        if self.edit_revision == token.revision {
-            self.dirty = false;
-        }
+        self.saved_revision = token.revision;
         vec![
             Effect::SyncWindowTitle,
             Effect::ShowStatus(format!("Saved {filename}")),
@@ -1649,9 +1810,9 @@ impl AppState {
         // in both Standard and Chess960 modes.
         if let Ok(mv) = position.resolve_ui_move(from, square, None) {
             self.selected_square = None;
-            let len_before = self.tree().len();
+            let before = self.edit_snapshot();
             return match self.store.active_game_mut().add_move(self.current, mv) {
-                Ok(next_id) => self.finish_move(next_id, len_before),
+                Ok(next_id) => self.finish_move(next_id, before),
                 Err(err) => vec![Effect::SyncBoard, Effect::ShowError(err.to_string())],
             };
         }
@@ -1680,13 +1841,13 @@ impl AppState {
             return vec![Effect::SyncBoard];
         }
 
-        let len_before = self.tree().len();
+        let before = self.edit_snapshot();
         match self
             .store
             .active_game_mut()
             .add_move_from_ui(self.current, from, to, promotion)
         {
-            Ok(next_id) => self.finish_move(next_id, len_before),
+            Ok(next_id) => self.finish_move(next_id, before),
             Err(err) => {
                 let mut effects = Vec::new();
                 if had_interaction {
@@ -1704,23 +1865,23 @@ impl AppState {
         };
         self.selected_square = None;
 
-        let len_before = self.tree().len();
+        let before = self.edit_snapshot();
         match self.store.active_game_mut().add_move_from_ui(
             self.current,
             pending.from,
             pending.to,
             Some(role),
         ) {
-            Ok(next_id) => self.finish_move(next_id, len_before),
+            Ok(next_id) => self.finish_move(next_id, before),
             Err(err) => vec![Effect::SyncBoard, Effect::ShowError(err.to_string())],
         }
     }
 
     fn play_uci_move(&mut self, uci: &str) -> Vec<Effect> {
         let had_interaction = self.clear_interaction_state();
-        let len_before = self.tree().len();
+        let before = self.edit_snapshot();
         match self.store.active_game_mut().add_uci_move(self.current, uci) {
-            Ok(next_id) => self.finish_move(next_id, len_before),
+            Ok(next_id) => self.finish_move(next_id, before),
             Err(err) => {
                 let mut effects = Vec::new();
                 if had_interaction {
@@ -1734,7 +1895,7 @@ impl AppState {
 
     fn play_uci_line(&mut self, moves: &[String]) -> Vec<Effect> {
         let had_interaction = self.clear_interaction_state();
-        let len_before = self.tree().len();
+        let before = self.edit_snapshot();
         let mut node = self.current;
         let mut error = None;
         for uci in moves {
@@ -1747,7 +1908,7 @@ impl AppState {
             }
         }
         let mut effects = if node != self.current {
-            self.finish_move(node, len_before)
+            self.finish_move(node, before)
         } else if had_interaction {
             vec![Effect::SyncBoard]
         } else {
@@ -1759,9 +1920,9 @@ impl AppState {
 
     fn play_san_move(&mut self, san: &str) -> Vec<Effect> {
         let had_interaction = self.clear_interaction_state();
-        let len_before = self.tree().len();
+        let before = self.edit_snapshot();
         match self.store.active_game_mut().add_san_move(self.current, san) {
-            Ok(next_id) => self.finish_move(next_id, len_before),
+            Ok(next_id) => self.finish_move(next_id, before),
             Err(err) => {
                 let mut effects = Vec::new();
                 if had_interaction {
@@ -1773,11 +1934,11 @@ impl AppState {
         }
     }
 
-    fn finish_move(&mut self, next_id: NodeId, len_before: usize) -> Vec<Effect> {
-        if self.tree().len() > len_before {
-            self.mark_dirty();
-        }
+    fn finish_move(&mut self, next_id: NodeId, before: EditSnapshot) -> Vec<Effect> {
         self.current = next_id;
+        if self.tree().len() > before.tree.len() {
+            self.record_edit(EditKind::AddMoves, before);
+        }
         self.reset_transient_search();
         vec![
             Effect::PositionChanged(next_id),
@@ -1791,12 +1952,13 @@ impl AppState {
             return self.cancel_interaction();
         }
 
+        let before = self.edit_snapshot();
         match self.store.active_game_mut().delete_subtree(self.current) {
             Ok(parent_id) => {
                 self.clear_interaction_state();
                 self.current = parent_id;
                 self.reset_transient_search();
-                self.mark_dirty();
+                self.record_edit(EditKind::DeleteLine, before);
                 vec![
                     Effect::PositionChanged(parent_id),
                     Effect::SyncBoard,
@@ -1825,6 +1987,7 @@ mod tests {
     use luft_core::{BoardDrawing, DrawingColor, Nag};
 
     use super::*;
+    use crate::history::MAX_UNDO_STEPS;
     use crate::keymap::{Key, KeyChord, Keymap};
 
     fn dispatch_key(state: &mut AppState, keymap: &Keymap, chord: KeyChord) -> Vec<Effect> {
@@ -2478,6 +2641,204 @@ mod tests {
         assert!(!state.is_dirty());
     }
 
+    /// Everything undo and redo must bring back: content, displayed node, and dirty flag.
+    fn observable(state: &AppState) -> (String, NodeId, bool) {
+        (
+            state.tree().to_pgn(),
+            state.current_node_id(),
+            state.is_dirty(),
+        )
+    }
+
+    #[test]
+    fn undo_and_redo_restore_content_displayed_node_and_dirty_flag_for_every_edit() {
+        let mut state = edited_file_state();
+        let save = state.apply(Action::SavePgn);
+        state.apply(Action::PgnFileSaved {
+            path: PathBuf::from("/tmp/old.pgn"),
+            token: submitted_save_token(&save),
+        });
+        let drawing = BoardDrawing::Circle {
+            color: DrawingColor::Green,
+            square: Square::E4,
+        };
+
+        // Each step navigates first where needed, so undo has to bring the user back.
+        let steps: Vec<(Option<Action>, Action)> = vec![
+            (None, Action::PlaySanMove("e5".into())),
+            (Some(Action::PrevMove), Action::PlayUciMove("c7c5".into())),
+            (
+                None,
+                Action::PlayUciLine(vec!["g1f3".into(), "d7d6".into()]),
+            ),
+            (None, Action::PromoteVariation),
+            (
+                Some(Action::VariationBranchPoint),
+                Action::SetMoveNag(Some(Nag::GOOD)),
+            ),
+            (None, Action::SetComment("Best by test".into())),
+            (None, Action::ToggleDrawing(drawing)),
+            (None, Action::ClearDrawings),
+            (Some(Action::NextMove), Action::DeleteFromHere),
+        ];
+
+        let mut history = Vec::new();
+        for (navigate, edit) in steps {
+            if let Some(action) = navigate {
+                state.apply(action);
+            }
+            let before = observable(&state);
+            state.apply(edit.clone());
+            let after = observable(&state);
+            assert_ne!(before.0, after.0, "{edit:?} must change the game");
+            assert!(after.2, "{edit:?} must leave unsaved edits");
+            history.push((before, after, edit));
+        }
+
+        for (before, _, edit) in history.iter().rev() {
+            assert!(state.can_undo());
+            state.apply(Action::LastMove);
+            state.apply(Action::Undo);
+            assert_eq!(&observable(&state), before, "undoing {edit:?}");
+        }
+        assert!(!state.is_dirty(), "back at the saved content");
+
+        for (_, after, edit) in &history {
+            assert!(state.can_redo());
+            state.apply(Action::FirstMove);
+            state.apply(Action::Redo);
+            assert_eq!(&observable(&state), after, "redoing {edit:?}");
+        }
+        assert_eq!(
+            state.apply(Action::Redo),
+            vec![Effect::ShowStatus("Nothing to redo.".to_owned())]
+        );
+
+        // The first move predates the save: undoing past the save leaves unsaved edits again.
+        while state.can_undo() {
+            state.apply(Action::Undo);
+        }
+        assert_eq!(state.tree().len(), 1);
+        assert!(state.is_dirty());
+        assert_eq!(
+            state.apply(Action::Undo),
+            vec![Effect::ShowStatus("Nothing to undo.".to_owned())]
+        );
+    }
+
+    #[test]
+    fn comment_typing_is_one_undo_step_until_navigation_or_save() {
+        let mut state = AppState::new();
+        state.apply(Action::PlaySanMove("e4".into()));
+        let e4 = state.current_node_id();
+        let type_text = |state: &mut AppState, texts: &[&str]| {
+            for text in texts {
+                state.apply(Action::SetComment((*text).to_owned()));
+            }
+        };
+        let comment = |state: &AppState| state.tree().annotations(e4).expect("e4").comment.clone();
+
+        type_text(&mut state, &["G", "Go", "Good"]);
+        let save = state.apply(Action::SavePgnAs);
+        type_text(&mut state, &["Good m", "Good move"]);
+        state.apply(Action::PrevMove);
+        state.apply(Action::NextMove);
+        type_text(&mut state, &["Good move!"]);
+
+        state.apply(Action::Undo);
+        assert_eq!(comment(&state), "Good move");
+        state.apply(Action::Undo);
+        assert_eq!(comment(&state), "Good");
+        assert!(state.is_dirty());
+
+        // The save completes while its exact content is displayed again.
+        state.apply(Action::PgnFileSaved {
+            path: PathBuf::from("/tmp/good.pgn"),
+            token: submitted_save_token(&save),
+        });
+        assert!(!state.is_dirty());
+        state.apply(Action::Redo);
+        assert_eq!(comment(&state), "Good move");
+        assert!(state.is_dirty());
+        state.apply(Action::Undo);
+        state.apply(Action::Undo);
+        assert_eq!(comment(&state), "");
+        assert!(state.is_dirty());
+    }
+
+    #[test]
+    fn undone_moves_never_lend_their_node_id_and_new_edits_drop_redo() {
+        let mut state = AppState::new();
+        state.apply(Action::PlaySanMove("e4".into()));
+        let e4 = state.current_node_id();
+        let effects = state.apply(Action::Undo);
+        let root = state.tree().root();
+        assert_eq!(state.current_node_id(), root);
+        assert!(effects.contains(&Effect::PositionChanged(root)));
+
+        state.apply(Action::PlaySanMove("d4".into()));
+        assert_ne!(state.current_node_id(), e4);
+        assert!(!state.tree().contains(e4));
+        assert!(!state.can_redo());
+
+        // Selecting an existing move is no edit and keeps the redo steps.
+        state.apply(Action::PlaySanMove("d5".into()));
+        state.apply(Action::Undo);
+        state.apply(Action::PrevMove);
+        state.apply(Action::PlaySanMove("d4".into()));
+        assert!(state.can_redo());
+
+        state.apply(Action::NewGame);
+        assert!(!state.can_undo() && !state.can_redo());
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn undo_returns_to_the_edited_game_of_a_multi_game_file() {
+        let mut state = AppState::new();
+        state.apply(Action::PgnFileLoaded {
+            path: PathBuf::from("/tmp/two.pgn"),
+            games: vec![GameTree::new(), GameTree::new()],
+        });
+        state.apply(Action::PlaySanMove("e4".into()));
+        state.apply(Action::SelectGame(1));
+        state.apply(Action::PlaySanMove("d4".into()));
+
+        let effects = state.apply(Action::Undo);
+        assert_eq!(state.active_game_index(), 1);
+        assert!(!effects.contains(&Effect::GameReplaced));
+
+        // `NodeId`s are per game, so switching games must clear the analysis cache.
+        let effects = state.apply(Action::Undo);
+        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.tree().len(), 1);
+        assert_eq!(effects.first(), Some(&Effect::GameReplaced));
+        assert!(effects.contains(&Effect::ShowStatus("Undid move in game 1".into())));
+        assert!(!state.is_dirty());
+
+        state.apply(Action::Redo);
+        state.apply(Action::Redo);
+        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.tree().len(), 2);
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_drops_the_oldest_steps() {
+        let mut state = AppState::new();
+        for step in 0..MAX_UNDO_STEPS + 5 {
+            state.apply(Action::SetComment(format!("note {step}")));
+            state.apply(Action::PrevMove); // ends the typing group
+        }
+        let mut undone = 0;
+        while state.can_undo() {
+            state.apply(Action::Undo);
+            undone += 1;
+        }
+        assert_eq!(undone, MAX_UNDO_STEPS);
+        assert_eq!(state.current_annotations().comment, "note 4");
+        assert!(state.is_dirty());
+    }
+
     /// Token carried by the single save effect in `effects`.
     fn submitted_save_token(effects: &[Effect]) -> SaveToken {
         match effects {
@@ -3086,6 +3447,8 @@ mod tests {
             nodes: Some(10_000),
         };
 
+        let unannotated = observable(&state);
+        state.begin_batch_run();
         state.apply_batch_position(
             &mut tracker,
             &res(
@@ -3100,6 +3463,20 @@ mod tests {
         let upd = state.apply_batch_position(&mut tracker, &res(e5, Score::Cp(-20), &["d2d4"]));
         assert!(upd.tree_changed);
         assert!(state.has_auto_annotations());
+
+        // Undo waits for the run to end, then reverts all of its annotations in one step.
+        let annotated = observable(&state);
+        assert!(!state.can_undo());
+        assert!(matches!(
+            state.apply(Action::Undo).as_slice(),
+            [Effect::ShowStatus(msg)] if msg.contains("Stop the whole-game analysis")
+        ));
+        assert_eq!(observable(&state), annotated);
+        state.end_batch_run();
+        state.apply(Action::Undo);
+        assert_eq!(observable(&state), unannotated);
+        state.apply(Action::Redo);
+        assert_eq!(observable(&state), annotated);
 
         // Move the cursor inside the auto-generated best-line sibling (`2. d4`) before stripping!
         let auto_var_node = state.tree().node(e5).expect("e5").children()[1];
@@ -3119,6 +3496,14 @@ mod tests {
         assert_eq!(g4_ann.eval, None);
         assert_eq!(g4_ann.move_nag(), None);
         assert_eq!(state.tree().node(e5).expect("e5").children().len(), 1);
+
+        // Undoing the removal brings the annotations and the cursor inside them back.
+        state.apply(Action::Undo);
+        assert_eq!(state.current_node_id(), auto_var_node);
+        assert_eq!(state.tree().to_pgn(), annotated.0);
+        state.apply(Action::Redo);
+        assert_eq!(state.current_node_id(), e5);
+        assert!(!state.has_auto_annotations());
     }
 
     #[test]

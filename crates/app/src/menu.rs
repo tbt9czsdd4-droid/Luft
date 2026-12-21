@@ -26,6 +26,8 @@ pub enum MenuCommand {
     SavePgnAs,
     ChooseGame,
     // Edit
+    Undo,
+    Redo,
     CopyFen,
     CopyPgn,
     SmartPaste,
@@ -76,7 +78,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 59] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -85,6 +87,8 @@ impl MenuCommand {
         Self::SavePgn,
         Self::SavePgnAs,
         Self::ChooseGame,
+        Self::Undo,
+        Self::Redo,
         Self::CopyFen,
         Self::CopyPgn,
         Self::SmartPaste,
@@ -147,6 +151,8 @@ impl MenuCommand {
             Self::SavePgn => "save-pgn",
             Self::SavePgnAs => "save-pgn-as",
             Self::ChooseGame => "choose-game",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::CopyFen => "copy-fen",
             Self::CopyPgn => "copy-pgn",
             Self::SmartPaste => "smart-paste",
@@ -220,6 +226,8 @@ impl MenuCommand {
             "save-pgn" => Some(Self::SavePgn),
             "save-pgn-as" => Some(Self::SavePgnAs),
             "choose-game" => Some(Self::ChooseGame),
+            "undo" => Some(Self::Undo),
+            "redo" => Some(Self::Redo),
             "copy-fen" => Some(Self::CopyFen),
             "copy-pgn" => Some(Self::CopyPgn),
             "smart-paste" => Some(Self::SmartPaste),
@@ -288,6 +296,8 @@ impl MenuCommand {
             Self::SavePgn => Action::SavePgn,
             Self::SavePgnAs => Action::SavePgnAs,
             Self::ChooseGame => Action::OpenGamePicker,
+            Self::Undo => Action::Undo,
+            Self::Redo => Action::Redo,
             Self::CopyFen => Action::CopyFen,
             Self::CopyPgn => Action::CopyPgn,
             Self::SmartPaste => Action::SmartPaste,
@@ -339,6 +349,8 @@ impl MenuCommand {
             Self::SavePgn => "Save PGN",
             Self::SavePgnAs => "Save PGN As...",
             Self::ChooseGame => "Choose Game...",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
             Self::CopyFen => "Copy FEN",
             Self::CopyPgn => "Copy PGN",
             Self::SmartPaste => "Smart Paste",
@@ -425,6 +437,8 @@ impl MenuCommand {
             | Self::ShowThreat
             | Self::ShortcutHelp
             | Self::About => true,
+            Self::Undo => menu_state.can_undo,
+            Self::Redo => menu_state.can_redo,
             Self::ClearSearchFocus => menu_state.has_search_focus,
             Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
             Self::ChooseGame => menu_state.has_multiple_games,
@@ -610,6 +624,8 @@ impl AnalysisContextCommand {
 pub struct MenuState {
     pub has_multiple_games: bool,
     pub board_flipped: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub has_drawings: bool,
     pub has_auto_annotations: bool,
     pub analysis_enabled: bool,
@@ -642,6 +658,8 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
     MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
+        can_undo: state.can_undo(),
+        can_redo: state.can_redo(),
         has_drawings: !state.current_annotations().drawings.is_empty(),
         has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),

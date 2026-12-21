@@ -20,6 +20,7 @@ pub mod engine_session;
 pub mod eval_bar;
 pub mod eval_graph;
 pub mod file_io;
+pub mod history;
 pub mod keymap;
 pub mod link_fetch;
 pub mod link_import;
@@ -101,6 +102,7 @@ pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, describe_io_error,
     read_and_parse_pgn_file, write_pgn_file,
 };
+pub use history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, MAX_UNDO_STEPS};
 pub use keymap::{
     Key, KeyBinding, KeyChord, Keymap, Modifiers, RebindOutcome, ShortcutCategory, ShortcutScope,
     ShortcutSpec, shortcut_catalog, shortcut_spec_by_id,

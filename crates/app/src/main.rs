@@ -1488,6 +1488,8 @@ impl UiController {
             import_image: bind(Action::ImportImage),
             save_pgn: bind(Action::SavePgn),
             save_pgn_as: bind(Action::SavePgnAs),
+            undo: bind(Action::Undo),
+            redo: bind(Action::Redo),
             copy_fen: bind(Action::CopyFen),
             copy_pgn: bind(Action::CopyPgn),
             smart_paste: bind(Action::SmartPaste),
@@ -1625,6 +1627,8 @@ impl UiController {
         let menu = project_menu_state(&self.state);
         window.set_menu_has_multiple_games(menu.has_multiple_games);
         window.set_menu_board_flipped(menu.board_flipped);
+        window.set_menu_can_undo(menu.can_undo);
+        window.set_menu_can_redo(menu.can_redo);
         window.set_menu_has_drawings(menu.has_drawings);
         window.set_menu_has_auto_annotations(menu.has_auto_annotations);
         window.set_menu_can_go_back(menu.can_go_back);
@@ -2739,6 +2743,7 @@ impl UiController {
             let mut report = session.start_batch(coordinator, &mut self.analysis);
             let initial_events = std::mem::take(&mut report.batch_events);
             self.last_analysis_engine_name = Some(engine_name.clone());
+            self.state.begin_batch_run();
             self.active_batch = Some(ActiveBatch {
                 engine_name,
                 backend: BatchBackend::WarmSession,
@@ -2784,6 +2789,7 @@ impl UiController {
             self.analysis.clear();
             let engine_name = profile.display_name().to_owned();
             self.last_analysis_engine_name = Some(engine_name.clone());
+            self.state.begin_batch_run();
             self.active_batch = Some(ActiveBatch {
                 engine_name,
                 backend: BatchBackend::Dedicated { runner, events },
@@ -2836,6 +2842,7 @@ impl UiController {
         let Some(batch) = self.active_batch.take() else {
             return;
         };
+        self.state.end_batch_run();
         match batch.backend {
             BatchBackend::WarmSession => {
                 if let Some(session) = &mut self.engine {
@@ -2956,6 +2963,7 @@ impl UiController {
                 }
                 BatchEvent::Finished(outcome) => {
                     if let Some(batch) = self.active_batch.take() {
+                        self.state.end_batch_run();
                         if let BatchBackend::Dedicated { runner, .. } = batch.backend {
                             shutdown_batch_runner_in_background(runner);
                         }
@@ -13140,6 +13148,7 @@ mod tests {
             "warm session must be reused without respawning"
         );
         assert!(window.get_batch_running());
+        assert!(!window.get_menu_can_undo(), "undo waits for the run");
         let _ = link.take();
         window.invoke_batch_cancel_requested();
         assert!(window.get_batch_cancelling());
@@ -13154,6 +13163,54 @@ mod tests {
             window.get_status_banner_text().as_str(),
             "Game analysis cancelled."
         );
+
+        // Ctrl+Z is left to a focused text field, and otherwise undoes the annotation removal.
+        let press = |key: &str, in_text_field: bool| {
+            window.invoke_key_pressed_event(
+                SharedString::from(key),
+                ctrl_mod,
+                meta_mod,
+                false,
+                false,
+                in_text_field,
+            )
+        };
+        assert!(window.get_menu_can_undo());
+        assert!(!press("z", true));
+        assert!(!window.get_menu_has_auto_annotations());
+        assert!(press("z", false));
+        assert!(window.get_menu_has_auto_annotations());
+        assert!(window.get_menu_can_redo());
+
+        // One step undoes the whole analysis run, the next one the comment typed before it.
+        window.invoke_menu_action(SharedString::from("undo"));
+        assert!(!window.get_menu_has_auto_annotations());
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::SelectNode(g4_id));
+        assert_eq!(window.get_comment_text().as_str(), "User note on g4.");
+        assert!(press("z", false));
+        assert_eq!(window.get_comment_text().as_str(), "");
+        assert!(press("y", false));
+        assert_eq!(window.get_comment_text().as_str(), "User note on g4.");
+
+        // Undo the comment, `2... Qh4#`, and `2. g4`, then play a different second move: the
+        // analysis cached for `2. g4` must not show up for it.
+        for _ in 0..3 {
+            assert!(press("z", false));
+        }
+        assert_eq!(controller.borrow().state.current_node_id(), e5_id);
+        assert!(controller.borrow().analysis.get(g4_id).is_some());
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("g3".to_owned()));
+        {
+            let ctrl = controller.borrow();
+            let g3_id = ctrl.state.current_node_id();
+            assert_ne!(g3_id, g4_id);
+            assert!(ctrl.analysis.get(g3_id).is_none());
+        }
+        assert!(!window.get_menu_can_redo());
 
         let _ = std::fs::remove_file(&config_path);
     }

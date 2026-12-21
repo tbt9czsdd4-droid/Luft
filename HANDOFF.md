@@ -1,27 +1,29 @@
-# Handoff: 2026-12-21, M17.1 done (save-completion race)
+# Handoff: 2026-12-21, M17.2 done (undo/redo for game edits)
 
 ## State
-- Milestone: **M17: Safe & Instant**, `M17.1` complete, `M17.2`–`M17.6` open. **M18: Everyday Comfort** follows (both user-approved after the 2026-12-21 audit).
-- Release baseline: **v0.1.10** (M16 complete). M17.1 is committed but not released.
-- Build and tests: green (`LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, failing `bundled_app_icon_assets_and_desktop_targets_are_valid`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
+- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.2` complete, `M17.3`-`M17.6` open. **M18: Everyday Comfort** follows.
+- Release baseline: **v0.1.10** (M16 complete). M17.1 and M17.2 are committed but not released.
+- Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed in M17.1
-- **`SaveToken { store_id, revision }`** (`crates/app/src/pgn_store.rs`) replaces the bare `revision` in `Effect::SavePgnDialog`/`WritePgnFile`, `FileIoRequest`, `FileIoEvent::Saved`, and `Action::PgnFileSaved`.
-- **`AppState::install_store`** (`state.rs`) is now the only place that replaces `store`; it clears `dirty`, bumps `edit_revision`, and derives a fresh `store_id` from it (revisions never repeat, so ids are unique per session).
-- **`handle_pgn_saved`** ignores the path and leaves `dirty` alone when the token's store is no longer loaded, and shows `Saved previous game to <file>` instead. For the same store it still sets the path and clears `dirty` only if the revision matches.
-- **Tests** (`state.rs`): `save_completing_after_game_replacement_never_touches_the_new_game` (Save and Save As, each followed by New Game, Open, PGN paste, FEN paste) and `save_completing_after_edits_to_the_same_store_keeps_path_and_stays_dirty`.
+## What landed in M17.2
+- **`crates/app/src/history.rs`**: `EditHistory` (undo/redo stacks, 200 steps), `EditKind`, `EditSnapshot`. Every edit in `state.rs` takes `edit_snapshot()` first and calls `record_edit(kind, before)` once `current` is final. New edits must do the same.
+- **Cheap snapshots**: `GameTree` nodes are `Arc`-shared copy-on-write. `GameTree::restore` swaps in a snapshot and keeps every issued `NodeId` reserved, so the `NodeId`-keyed analysis cache stays valid.
+- **Dirty state** is derived: `edit_revision` (content, restored by undo) versus `saved_revision`. `last_revision` only hands out fresh ids.
+- **Grouping**: typing in one comment is one step until any other action (navigation, save, ...); a whole-game analysis run is one step (`begin_batch_run`/`end_batch_run`). Undo/redo are refused while a run is active.
+- **Displayed node**: undo and redo return to where the edit happened, switching games in multi-game files. Undoing an analysis run keeps the current node if it still exists.
+- Edit menu, keymap (`undo`, `redo`), cheat sheet, README and ROADMAP updated.
 
 ## Verification
-- The user passed the manual M17.1 check on 2026-12-21, using File -> Save PGN As... with the mouse.
-- `Save PGN As` had no default shortcut; at the user's request it is now `Ctrl+Shift+S` (`crates/app/src/keymap.rs`, README, ROADMAP).
+- Automated: headless tests in `tree.rs`, `state.rs`, and the whole-game analysis window test in `main.rs`.
+- **Pending: the user's manual check** (`cargo run --release`): undo/redo moves, a deletion, a drawing and a comment with `Ctrl+Z`/`Ctrl+Y` and the Edit menu; `Ctrl+Z` inside the comment box must only undo text; the title's `*` must vanish when undoing back to the saved state.
 
 ## Next
-- **M17.2** (undo/redo for game edits). Shortcuts confirmed by the user: `Ctrl+Z` undo, `Ctrl+Y` redo (both unused so far). No open blockers.
-- **M17.3 note:** when a retained store is restored by undo, restore its `store_id` with it (do not go through `install_store`'s fresh id), so a save still in flight for that store is matched again; a late save for a retained, not displayed store should update that store's path and `dirty` state.
+- **M17.3** (undo game replacement and close guard), after the manual check. `install_store` currently clears the history. When undo restores a retained store, restore its `store_id`, `saved_revision`, path and active game too (not `install_store`'s fresh id), so a save still in flight is matched. A late save for a retained, not displayed store should update that store's path and saved revision.
 
 ## Open issues and gotchas
-- `AGENTS.md` is ~1,260 words, slightly over the ~1,200 target.
-- Deferred post-v1 ideas: local Polyglot `.bin` opening book explorer (Layer 2), M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
+- Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread. It failed once, before any M17.2 change.
+- `AGENTS.md` is slightly over its ~1,200-word target.
+- Deferred post-v1 ideas: Polyglot `.bin` book explorer, M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
 
 ## How to run
 - `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`

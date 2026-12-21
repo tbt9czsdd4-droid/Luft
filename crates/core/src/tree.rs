@@ -2,6 +2,7 @@
 //! navigation helpers, and per-node annotations.
 
 use std::fmt;
+use std::sync::Arc;
 
 use shakmaty::{CastlingMode, Move, Outcome, Role, Square};
 
@@ -79,6 +80,9 @@ impl GameNode {
 
 /// A chess game tree supporting arbitrary nested variations, stable `NodeId`s,
 /// Chess960-ready positions/moves, PGN header pairs, and per-node annotations.
+///
+/// Nodes are shared copy-on-write, so cloning a tree as an undo snapshot costs one pointer per
+/// node and later edits only copy the nodes they touch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameTree {
     root: NodeId,
@@ -86,7 +90,7 @@ pub struct GameTree {
     castling_mode: CastlingMode,
     headers: Vec<(String, String)>,
     result: Option<Outcome>,
-    nodes: Vec<Option<GameNode>>,
+    nodes: Vec<Option<Arc<GameNode>>>,
     live_count: usize,
 }
 
@@ -139,7 +143,7 @@ impl GameTree {
             castling_mode,
             headers: Vec::new(),
             result: None,
-            nodes: vec![Some(root_node)],
+            nodes: vec![Some(Arc::new(root_node))],
             live_count: 1,
         }
     }
@@ -213,7 +217,7 @@ impl GameTree {
 
     /// Borrow a live node by its stable `NodeId`.
     pub fn node(&self, id: NodeId) -> Option<&GameNode> {
-        self.nodes.get(id.0 as usize).and_then(Option::as_ref)
+        self.nodes.get(id.0 as usize).and_then(Option::as_deref)
     }
 
     fn node_checked(&self, id: NodeId) -> Result<&GameNode, CoreError> {
@@ -224,6 +228,7 @@ impl GameTree {
         self.nodes
             .get_mut(id.0 as usize)
             .and_then(Option::as_mut)
+            .map(Arc::make_mut)
             .ok_or(CoreError::InvalidNodeId(id))
     }
 
@@ -302,13 +307,14 @@ impl GameTree {
             annotations: NodeAnnotations::default(),
         };
 
-        self.nodes.push(Some(new_node));
+        self.nodes.push(Some(Arc::new(new_node)));
         self.live_count += 1;
         // INVARIANT: `parent` was validated by the caller before pushing.
         if let Some(parent_node) = self
             .nodes
             .get_mut(parent.0 as usize)
             .and_then(Option::as_mut)
+            .map(Arc::make_mut)
         {
             parent_node.children.push(new_id);
         }
@@ -446,11 +452,23 @@ impl GameTree {
                 && let Some(removed) = slot.take()
             {
                 self.live_count = self.live_count.saturating_sub(1);
-                stack.extend(removed.children);
+                stack.extend_from_slice(&removed.children);
             }
         }
 
         Ok(parent_id)
+    }
+
+    /// Replace this tree with `snapshot` (an earlier or later clone of it), returning the tree
+    /// as it was before the call.
+    ///
+    /// Every `NodeId` handed out by either version stays reserved: a move added after restoring
+    /// gets a fresh ID, so caches keyed by `NodeId` can never describe a different position.
+    pub fn restore(&mut self, mut snapshot: Self) -> Self {
+        if snapshot.nodes.len() < self.nodes.len() {
+            snapshot.nodes.resize(self.nodes.len(), None);
+        }
+        std::mem::replace(self, snapshot)
     }
 
     /// Parent node (`Left`), or `None` at the root.
@@ -744,6 +762,43 @@ mod tests {
         assert_ne!(e5_new, e5);
         assert_ne!(e5_new, nf3);
         assert_eq!(tree.len(), 5);
+    }
+
+    #[test]
+    fn restoring_a_snapshot_brings_back_edits_and_never_reuses_node_ids() {
+        let mut tree = GameTree::new();
+        let e4 = tree.add_uci_move(tree.root(), "e2e4").expect("e4");
+        let before = tree.clone();
+
+        // Editing the live tree must not leak into the copy-on-write snapshot.
+        let e5 = tree.add_uci_move(e4, "e7e5").expect("e5");
+        tree.annotations_mut(e4)
+            .expect("e4")
+            .set_comment("king pawn");
+        assert!(!before.contains(e5));
+        assert_eq!(before.node(e4).expect("e4").children(), &[]);
+        assert_eq!(before.annotations(e4).expect("e4").comment, "");
+
+        let after = tree.restore(before);
+        assert_eq!(tree.len(), 2);
+        assert!(!tree.contains(e5));
+        assert_eq!(tree.annotations(e4).expect("e4").comment, "");
+
+        // A different move played after undoing never takes over the undone move's ID.
+        let c5 = tree.add_uci_move(e4, "c7c5").expect("c5");
+        assert_ne!(c5, e5);
+
+        // Going forward again restores the original ID with its original position.
+        tree.restore(after);
+        assert!(!tree.contains(c5));
+        assert_eq!(
+            tree.node(e5)
+                .and_then(GameNode::incoming)
+                .map(|m| m.uci.as_str()),
+            Some("e7e5")
+        );
+        let nf3 = tree.add_uci_move(e5, "g1f3").expect("Nf3");
+        assert!(nf3 > c5);
     }
 
     #[test]
