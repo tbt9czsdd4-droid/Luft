@@ -1,8 +1,8 @@
-# Handoff: 2026-12-21, M17.6 implemented (leaner release profile), CI confirmation open
+# Handoff: 2026-12-21, version 0.1.11 bumped, M17.6 package confirmation running
 
 ## State
 - Milestone: **M17: Safe & Instant**, `M17.1`-`M17.5` complete. `M17.6` is implemented, but stays unticked until the macOS and Windows packages are confirmed. **M18: Everyday Comfort** follows after the milestone gate.
-- Release baseline: **v0.1.10** (M16 complete). M17 is pushed to `main` and installed in `~/.local`, but not released.
+- Latest published release: **v0.1.10** (M16 complete). M17 is on `main` as version **0.1.11**, not yet tagged or published.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## What landed in M17.6
@@ -17,9 +17,9 @@
 - Gate measurements with the new profile (`live_engine_latency`, Stockfish, 3 threads): first arrow 0.42 ms median; warm 40-ply batch 4.1 s; 0 idle wakeups. The data-loss and revisited-node conditions are covered by the passing M17.1-M17.3 and M17.5 tests.
 
 ## Next
-1. **User decision:** start the Release workflow by hand (`workflow_dispatch` packages all three platforms without publishing a release). When it is green, tick `M17.6`.
-2. **User checks:** the M17.4 manual check (navigation feel, whole-game analysis with Follow), and a short look at the new release build.
-3. Then the user's M17 review, and only after that **M18.1**.
+1. Check the hand-started Release workflow run on `main` (`gh run list --workflow release.yml`). It packages all three platforms without publishing. When it is green, tick `M17.6`.
+2. **User decision:** publish by pushing the annotated tag `v0.1.11`, as for earlier releases.
+3. Then **M18.1**, once the user has approved starting M18. The user confirmed the M17 visual checks (including M17.4 and the new release build) on 2026-12-21.
 
 ## Open issues and gotchas
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread.
