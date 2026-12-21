@@ -11,8 +11,9 @@
 - **`handle_pgn_saved`** ignores the path and leaves `dirty` alone when the token's store is no longer loaded, and shows `Saved previous game to <file>` instead. For the same store it still sets the path and clears `dirty` only if the revision matches.
 - **Tests** (`state.rs`): `save_completing_after_game_replacement_never_touches_the_new_game` (Save and Save As, each followed by New Game, Open, PGN paste, FEN paste) and `save_completing_after_edits_to_the_same_store_keeps_path_and_stays_dirty`.
 
-## Pending user check (M17.1)
-`cargo run --release`, play a move, press `Ctrl+Shift+S`. With the dialog open, press `Ctrl+N` in the main window (if the desktop allows it), then finish saving. Expected: banner `Saved previous game to <file>`, title stays `Luft`, and `Ctrl+S` opens a new Save dialog instead of overwriting the file.
+## Verification
+- The user passed the manual M17.1 check on 2026-12-21, using File -> Save PGN As... with the mouse.
+- `Save PGN As` has no default shortcut (`default_chord: None` in `crates/app/src/keymap.rs`). The user tried `Ctrl+Shift+S` and expected it to work; the chord is unused by default. Adding it awaits the user's decision.
 
 ## Next
 - **M17.2** (undo/redo for game edits). **Blocker:** confirm the shortcuts with the user first (proposed `Ctrl+Z` / `Ctrl+Shift+Z`).
