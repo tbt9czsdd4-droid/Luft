@@ -5265,8 +5265,8 @@ impl UiController {
                 FileIoEvent::ImagePathPicked { path } => {
                     self.dispatch(window, Action::RecognizeImageFile(path));
                 }
-                FileIoEvent::Saved { path, revision } => {
-                    self.dispatch(window, Action::PgnFileSaved { path, revision });
+                FileIoEvent::Saved { path, token } => {
+                    self.dispatch(window, Action::PgnFileSaved { path, token });
                 }
                 FileIoEvent::PathPicked { target, path } => match target {
                     PathPickTarget::EngineBinary { profile_id } => {
@@ -6288,24 +6288,24 @@ impl UiController {
                     initial_dir,
                     suggested_name,
                     contents,
-                    revision,
+                    token,
                 } => {
                     self.file_io.submit(FileIoRequest::SavePgnDialog {
                         initial_dir: initial_dir.clone(),
                         suggested_name: suggested_name.clone(),
                         contents: contents.clone(),
-                        revision: *revision,
+                        token: *token,
                     });
                 }
                 Effect::WritePgnFile {
                     path,
                     contents,
-                    revision,
+                    token,
                 } => {
                     self.file_io.submit(FileIoRequest::WritePgnFile {
                         path: path.clone(),
                         contents: contents.clone(),
-                        revision: *revision,
+                        token: *token,
                     });
                 }
                 Effect::ShowStatus(msg) => {
@@ -11245,19 +11245,19 @@ mod tests {
         sw_window.dispatch_event(WindowEvent::KeyReleased {
             text: SharedString::from(primary_key),
         });
-        let saved_rev = match file_requests.borrow().as_slice() {
+        let saved_token = match file_requests.borrow().as_slice() {
             [
                 FileIoRequest::WritePgnFile {
                     path,
                     contents,
-                    revision,
+                    token,
                 },
             ] => {
                 assert_eq!(path, &fixture_path);
                 let reparsed =
                     luft_core::parse_pgn_games(contents).expect("saved multi-game must parse");
                 assert_eq!(reparsed.len(), 2);
-                *revision
+                *token
             }
             other => panic!("Ctrl+S must submit WritePgnFile once, got {other:?}"),
         };
@@ -11265,7 +11265,7 @@ mod tests {
         // Completing the save clears `*` and shows confirmation banner; dismissing clears it.
         file_events.borrow_mut().push(FileIoEvent::Saved {
             path: fixture_path,
-            revision: saved_rev,
+            token: saved_token,
         });
         controller.borrow_mut().poll_file_io(&window);
         assert_eq!(

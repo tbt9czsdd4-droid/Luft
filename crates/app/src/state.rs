@@ -26,7 +26,7 @@ use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
-use crate::pgn_store::PgnStore;
+use crate::pgn_store::{PgnStore, SaveToken};
 use crate::preferences::PreferenceUpdate;
 use crate::vision_worker::{
     VisionImageSource, format_fast_paste_summary, format_recognition_summary,
@@ -101,18 +101,18 @@ pub enum Effect {
         image: Arc<RgbaImage>,
         error: String,
     },
-    /// Open an OS Save As dialog off the UI thread and write `contents` for `revision`.
+    /// Open an OS Save As dialog off the UI thread and write `contents`, reporting back `token`.
     SavePgnDialog {
         initial_dir: Option<PathBuf>,
         suggested_name: String,
         contents: String,
-        revision: u64,
+        token: SaveToken,
     },
-    /// Write serialized PGN `contents` directly to `path` off the UI thread for `revision`.
+    /// Write serialized PGN `contents` directly to `path` off the UI thread, reporting back `token`.
     WritePgnFile {
         path: PathBuf,
         contents: String,
-        revision: u64,
+        token: SaveToken,
     },
     /// Analysis was started or stopped; the engine search must follow [`AppState::analysis_enabled`].
     SyncAnalysis,
@@ -197,6 +197,8 @@ pub struct AppState {
     about_open: bool,
     dirty: bool,
     edit_revision: u64,
+    /// Identity of `store` for matching background save completions (see [`Self::install_store`]).
+    store_id: u64,
 }
 
 impl Default for AppState {
@@ -249,6 +251,7 @@ impl AppState {
             about_open: false,
             dirty: false,
             edit_revision: 0,
+            store_id: 0,
         }
     }
 
@@ -599,19 +602,19 @@ impl AppState {
             }],
             Action::SavePgn => {
                 let contents = self.store.serialize_all();
-                let revision = self.edit_revision;
+                let token = self.save_token();
                 if let Some(path) = self.store.file_path().map(Path::to_path_buf) {
                     vec![Effect::WritePgnFile {
                         path,
                         contents,
-                        revision,
+                        token,
                     }]
                 } else {
                     vec![Effect::SavePgnDialog {
                         initial_dir: None,
                         suggested_name: self.store.suggested_filename(),
                         contents,
-                        revision,
+                        token,
                     }]
                 }
             }
@@ -619,10 +622,10 @@ impl AppState {
                 initial_dir: self.current_file_dir(),
                 suggested_name: self.store.suggested_filename(),
                 contents: self.store.serialize_all(),
-                revision: self.edit_revision,
+                token: self.save_token(),
             }],
             Action::PgnFileLoaded { path, games } => self.load_pgn_games(path, games),
-            Action::PgnFileSaved { path, revision } => self.handle_pgn_saved(path, revision),
+            Action::PgnFileSaved { path, token } => self.handle_pgn_saved(path, token),
             Action::FileIoFailed(msg) => vec![Effect::ShowError(msg)],
             Action::OpenGamePicker => {
                 if self.store.is_multi_game() && !self.game_picker_open {
@@ -1199,6 +1202,23 @@ impl AppState {
         self.edit_revision = self.edit_revision.wrapping_add(1);
     }
 
+    /// Replace the loaded store with a clean one under a new identity.
+    ///
+    /// The bumped `edit_revision` never repeats, so it doubles as the unique store identity.
+    fn install_store(&mut self, store: PgnStore) {
+        self.store = store;
+        self.dirty = false;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.store_id = self.edit_revision;
+    }
+
+    const fn save_token(&self) -> SaveToken {
+        SaveToken {
+            store_id: self.store_id,
+            revision: self.edit_revision,
+        }
+    }
+
     fn clear_interaction_state(&mut self) -> bool {
         let had_interaction = self.selected_square.is_some() || self.pending_promotion.is_some();
         self.selected_square = None;
@@ -1296,7 +1316,7 @@ impl AppState {
     }
 
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
-        self.store = PgnStore::from_tree(tree);
+        self.install_store(PgnStore::from_tree(tree));
         self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
@@ -1304,8 +1324,6 @@ impl AppState {
         self.game_picker_open = false;
         self.game_analysis_open = false;
         self.link_import_open = false;
-        self.dirty = false;
-        self.edit_revision = self.edit_revision.wrapping_add(1);
         vec![
             Effect::GameReplaced,
             Effect::PositionChanged(self.current),
@@ -1321,7 +1339,7 @@ impl AppState {
 
         let multi = store.is_multi_game();
         let count = store.len();
-        self.store = store;
+        self.install_store(store);
         self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
@@ -1329,8 +1347,6 @@ impl AppState {
         self.game_picker_open = multi;
         self.game_analysis_open = false;
         self.link_import_open = false;
-        self.dirty = false;
-        self.edit_revision = self.edit_revision.wrapping_add(1);
 
         let filename = path
             .file_name()
@@ -1354,16 +1370,23 @@ impl AppState {
         ]
     }
 
-    fn handle_pgn_saved(&mut self, path: PathBuf, revision: u64) -> Vec<Effect> {
-        self.store.set_file_path(Some(path.clone()));
-        if self.edit_revision == revision {
-            self.dirty = false;
-        }
+    fn handle_pgn_saved(&mut self, path: PathBuf, token: SaveToken) -> Vec<Effect> {
         let filename = path
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("PGN");
+            .unwrap_or("PGN")
+            .to_owned();
+        if token.store_id != self.store_id {
+            // The saved game was replaced meanwhile: its path must not leak into the current one.
+            return vec![Effect::ShowStatus(format!(
+                "Saved previous game to {filename}"
+            ))];
+        }
+        self.store.set_file_path(Some(path));
+        if self.edit_revision == token.revision {
+            self.dirty = false;
+        }
         vec![
             Effect::SyncWindowTitle,
             Effect::ShowStatus(format!("Saved {filename}")),
@@ -1450,7 +1473,7 @@ impl AppState {
                 };
                 let multi = store.is_multi_game();
                 let count = store.len();
-                self.store = store;
+                self.install_store(store);
                 self.current = self.store.active_game().root();
                 self.reset_transient_search();
                 self.selected_square = None;
@@ -1458,8 +1481,6 @@ impl AppState {
                 self.game_picker_open = multi;
                 self.game_analysis_open = false;
                 self.link_import_open = false;
-                self.dirty = false;
-                self.edit_revision = self.edit_revision.wrapping_add(1);
 
                 let status = if multi {
                     format!("Pasted PGN ({count} games)")
@@ -1530,7 +1551,7 @@ impl AppState {
                 }
             );
 
-        self.store = store;
+        self.install_store(store);
         self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
@@ -1538,8 +1559,6 @@ impl AppState {
         self.game_picker_open = open_picker;
         self.game_analysis_open = false;
         self.link_import_open = false;
-        self.dirty = false;
-        self.edit_revision = self.edit_revision.wrapping_add(1);
 
         let status = match &fetched.link {
             ChessLink::LichessStudy {
@@ -2309,7 +2328,7 @@ mod tests {
                 initial_dir: None,
                 suggested_name: "game.pgn".to_string(),
                 contents: "*".to_string(),
-                revision: state.edit_revision(),
+                token: state.save_token(),
             }]
         );
 
@@ -2385,12 +2404,12 @@ mod tests {
         ));
 
         // Edit game 2 (append 2. c4) -> marks dirty and bumps revision.
-        let rev_before_edit = state.edit_revision();
+        let token_before_edit = state.save_token();
         state.apply(Action::LastMove);
         state.apply(Action::PlaySanMove("c4".to_string()));
         assert!(state.is_dirty());
-        let rev_after_edit = state.edit_revision();
-        assert_ne!(rev_after_edit, rev_before_edit);
+        let token_after_edit = state.save_token();
+        assert_ne!(token_after_edit, token_before_edit);
 
         // SavePgn now writes directly to `/tmp/matches/event.pgn` with BOTH games preserved.
         let direct_save = state.apply(Action::SavePgn);
@@ -2399,11 +2418,11 @@ mod tests {
                 Effect::WritePgnFile {
                     path: saved_path,
                     contents,
-                    revision,
+                    token,
                 },
             ] => {
                 assert_eq!(saved_path, &path);
-                assert_eq!(*revision, rev_after_edit);
+                assert_eq!(*token, token_after_edit);
                 let reparsed = parse_pgn_games(contents).expect("saved multi-game PGN must parse");
                 assert_eq!(reparsed.len(), 2);
                 assert_eq!(reparsed[0].header("White"), Some("Alpha"));
@@ -2415,13 +2434,13 @@ mod tests {
         // A stale PgnFileSaved completion does NOT clear dirty; the matching revision does.
         state.apply(Action::PgnFileSaved {
             path: path.clone(),
-            revision: rev_before_edit,
+            token: token_before_edit,
         });
         assert!(state.is_dirty());
 
         let saved_effects = state.apply(Action::PgnFileSaved {
             path: path.clone(),
-            revision: rev_after_edit,
+            token: token_after_edit,
         });
         assert!(!state.is_dirty());
         assert_eq!(
@@ -2457,6 +2476,118 @@ mod tests {
         assert_eq!(state.current_file_path(), None);
         assert!(!state.game_picker_open());
         assert!(!state.is_dirty());
+    }
+
+    /// Token carried by the single save effect in `effects`.
+    fn submitted_save_token(effects: &[Effect]) -> SaveToken {
+        match effects {
+            [Effect::WritePgnFile { token, .. } | Effect::SavePgnDialog { token, .. }] => *token,
+            other => panic!("expected one save effect, got {other:?}"),
+        }
+    }
+
+    /// State with one unsaved move in a game opened from `/tmp/old.pgn`.
+    fn edited_file_state() -> AppState {
+        let mut state = AppState::new();
+        state.apply(Action::PgnFileLoaded {
+            path: PathBuf::from("/tmp/old.pgn"),
+            games: vec![GameTree::new()],
+        });
+        state.apply(Action::PlaySanMove("e4".to_string()));
+        assert!(state.is_dirty());
+        state
+    }
+
+    #[test]
+    fn save_completing_after_game_replacement_never_touches_the_new_game() {
+        let replacements = [
+            (Action::NewGame, None),
+            (
+                Action::PgnFileLoaded {
+                    path: PathBuf::from("/tmp/other.pgn"),
+                    games: vec![GameTree::new()],
+                },
+                Some(Path::new("/tmp/other.pgn")),
+            ),
+            (Action::ApplySmartPaste("1. d4 d5 *".to_string()), None),
+            (
+                Action::ApplySmartPaste(
+                    "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3".to_string(),
+                ),
+                None,
+            ),
+        ];
+
+        for (save, saved_path) in [
+            (Action::SavePgn, "/tmp/old.pgn"),
+            (Action::SavePgnAs, "/tmp/copy.pgn"),
+        ] {
+            for (replace, expected_path) in &replacements {
+                let context = format!("{save:?} then {replace:?}");
+                let mut state = edited_file_state();
+                let token = submitted_save_token(&state.apply(save.clone()));
+
+                let replaced = state.apply(replace.clone());
+                assert!(replaced.contains(&Effect::GameReplaced), "{context}");
+                state.apply(Action::PlaySanMove("a3".to_string()));
+                assert!(state.is_dirty(), "{context}");
+
+                let effects = state.apply(Action::PgnFileSaved {
+                    path: PathBuf::from(saved_path),
+                    token,
+                });
+                let filename = saved_path.trim_start_matches("/tmp/");
+                assert_eq!(
+                    effects,
+                    vec![Effect::ShowStatus(format!(
+                        "Saved previous game to {filename}"
+                    ))],
+                    "{context}"
+                );
+                assert_eq!(state.current_file_path(), *expected_path, "{context}");
+                assert!(state.is_dirty(), "{context}");
+
+                // The next Ctrl+S targets the new game's own file, or asks for one.
+                match (state.apply(Action::SavePgn).as_slice(), expected_path) {
+                    ([Effect::WritePgnFile { path, .. }], Some(expected)) => {
+                        assert_eq!(path, expected, "{context}");
+                    }
+                    ([Effect::SavePgnDialog { .. }], None) => {}
+                    (other, _) => panic!("{context}: unexpected save effects {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn save_completing_after_edits_to_the_same_store_keeps_path_and_stays_dirty() {
+        for (save, saved_path) in [
+            (Action::SavePgn, "/tmp/old.pgn"),
+            (Action::SavePgnAs, "/tmp/copy.pgn"),
+        ] {
+            let mut state = edited_file_state();
+            let token = submitted_save_token(&state.apply(save.clone()));
+            state.apply(Action::PlaySanMove("e5".to_string()));
+
+            state.apply(Action::PgnFileSaved {
+                path: PathBuf::from(saved_path),
+                token,
+            });
+            assert_eq!(state.current_file_path(), Some(Path::new(saved_path)));
+            assert!(state.is_dirty(), "{save:?}: the later edit is not on disk");
+
+            // Saving again writes the newer revision to the same file and clears `dirty`.
+            let effects = state.apply(Action::SavePgn);
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::WritePgnFile { path, .. }] if path == Path::new(saved_path)
+            ));
+            state.apply(Action::PgnFileSaved {
+                path: PathBuf::from(saved_path),
+                token: submitted_save_token(&effects),
+            });
+            assert!(!state.is_dirty());
+        }
     }
 
     #[test]

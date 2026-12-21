@@ -125,7 +125,7 @@ pub use paste::{
     ParsedPaste, PasteError, SUPPORTED_IMAGE_EXTENSIONS, has_supported_image_extension,
     parse_image_file_paste, parse_smart_paste,
 };
-pub use pgn_store::{GameSummary, PgnStore};
+pub use pgn_store::{GameSummary, PgnStore, SaveToken};
 pub use preferences::{
     HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
     UciOptionsProjection, effective_identity_for_profile, format_cli_args,

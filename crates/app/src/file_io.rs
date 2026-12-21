@@ -15,6 +15,8 @@ use std::thread;
 use anyhow::{Context, Result};
 use luft_core::{GameTree, parse_pgn_bytes};
 
+use crate::pgn_store::SaveToken;
+
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Target field for an off-UI-thread native file or folder picker in Preferences -> Engines.
@@ -37,13 +39,13 @@ pub enum FileIoRequest {
         initial_dir: Option<PathBuf>,
         suggested_name: String,
         contents: String,
-        revision: u64,
+        token: SaveToken,
     },
     /// Write serialized PGN `contents` directly to `path` without showing a dialog.
     WritePgnFile {
         path: PathBuf,
         contents: String,
-        revision: u64,
+        token: SaveToken,
     },
     /// Open an OS file or folder chooser dialog for an engine setting (binary, weights, Syzygy).
     PickPath {
@@ -73,8 +75,8 @@ pub enum FileIoEvent {
     Opened { path: PathBuf, games: Vec<GameTree> },
     /// An image file (PNG/JPEG/WebP) was selected for offline board recognition.
     ImagePathPicked { path: PathBuf },
-    /// The PGN store was written to `path` for `revision`.
-    Saved { path: PathBuf, revision: u64 },
+    /// The PGN store captured as `token` was written to `path`.
+    Saved { path: PathBuf, token: SaveToken },
     /// A file or folder path was chosen for an engine profile field.
     PathPicked {
         target: PathPickTarget,
@@ -264,7 +266,7 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
             initial_dir,
             suggested_name,
             contents,
-            revision,
+            token,
         } => {
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Save PGN")
@@ -278,16 +280,16 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
                 return FileIoEvent::Cancelled;
             };
             match write_pgn_file(&path, &contents) {
-                Ok(()) => FileIoEvent::Saved { path, revision },
+                Ok(()) => FileIoEvent::Saved { path, token },
                 Err(err) => FileIoEvent::Failed(format!("{err:#}")),
             }
         }
         FileIoRequest::WritePgnFile {
             path,
             contents,
-            revision,
+            token,
         } => match write_pgn_file(&path, &contents) {
-            Ok(()) => FileIoEvent::Saved { path, revision },
+            Ok(()) => FileIoEvent::Saved { path, token },
             Err(err) => FileIoEvent::Failed(format!("{err:#}")),
         },
         FileIoRequest::PickPath {
@@ -451,11 +453,15 @@ mod tests {
         assert!(!worker.has_pending_work());
         let out_path = unique_temp_path("worker_write.pgn");
         let contents = "1. e4 e5 2. Nf3 Nc6 *\n".to_string();
+        let token = SaveToken {
+            store_id: 3,
+            revision: 7,
+        };
 
         worker.submit(FileIoRequest::WritePgnFile {
             path: out_path.clone(),
             contents: contents.clone(),
-            revision: 7,
+            token,
         });
         assert!(!worker.is_dialog_in_flight());
         assert!(worker.has_pending_work());
@@ -474,7 +480,7 @@ mod tests {
             received,
             vec![FileIoEvent::Saved {
                 path: out_path.clone(),
-                revision: 7,
+                token,
             }]
         );
         let on_disk = fs::read_to_string(&out_path).expect("saved file must exist");

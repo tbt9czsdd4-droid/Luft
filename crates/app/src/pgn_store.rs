@@ -27,6 +27,18 @@ pub struct GameSummary {
     pub is_active: bool,
 }
 
+/// Identifies which loaded [`PgnStore`] and which edit of it a background save captured.
+///
+/// Saves complete asynchronously, so the store may have been replaced (New Game, Open, paste, ...)
+/// or edited further by the time the completion arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaveToken {
+    /// Identity of the store that was serialized; unique per store loaded in a session.
+    pub store_id: u64,
+    /// Edit revision that was serialized.
+    pub revision: u64,
+}
+
 /// Non-empty in-memory collection of PGN games with an active game cursor and optional file path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgnStore {

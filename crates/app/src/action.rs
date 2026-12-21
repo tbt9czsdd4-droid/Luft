@@ -11,6 +11,7 @@ use crate::config::OpeningNamePosition;
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
+use crate::pgn_store::SaveToken;
 use crate::preferences::PreferenceUpdate;
 use crate::vision_worker::VisionImageSource;
 use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, PositionState, Role, Square};
@@ -32,8 +33,8 @@ pub enum Action {
     SavePgnAs,
     /// Apply a parsed single- or multi-game PGN loaded off the UI thread.
     PgnFileLoaded { path: PathBuf, games: Vec<GameTree> },
-    /// Record completion of a background PGN save for `revision`.
-    PgnFileSaved { path: PathBuf, revision: u64 },
+    /// Record completion of a background PGN save of the store and revision in `token`.
+    PgnFileSaved { path: PathBuf, token: SaveToken },
     /// Report a non-fatal file dialog or disk I/O failure from the background worker.
     FileIoFailed(String),
     /// Open the multi-game picker dialog when the store holds more than one game.
