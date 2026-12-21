@@ -1,9 +1,9 @@
-# Handoff: 2026-12-21, after M16.2 (M16 complete & verified)
+# Handoff: 2026-12-21, v0.1.10 release (M16 complete & verified)
 
 ## State
 - Milestone: **M16: Offline ECO Opening Classification** (`M16.1`–`M16.2`): **complete**. The user passed every M16.2 visual check and approved the M16 milestone gate.
-- Release baseline: **v0.1.9** (M15 complete; M16 commits `f5d6d13` and `8cdbb26` are on `main`, ready to tag/release when requested).
-- Build and tests: green (`LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, failing `bundled_app_icon_assets_and_desktop_targets_are_valid`; pass `LUFT_ASSETS_DIR=$PWD/assets` when running checks (or refresh the local install with `cargo build --release && ./scripts/install-linux.sh`).
+- Release baseline: **v0.1.10** (M16 complete; tag `v0.1.10` triggers `.github/workflows/release.yml`).
+- Build and tests: green (`LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, failing `bundled_app_icon_assets_and_desktop_targets_are_valid`; pass `LUFT_ASSETS_DIR=$PWD/assets` when running checks (`install-linux.sh` does not copy `icons/`, so refreshing the install does not help).
 
 ## What landed in M16.2
 - **Config & controls (`crates/app/src/config.rs`, `preferences.rs`, `action.rs`, `state.rs`, `menu.rs`):** Added backward-compatible `[general].show_opening_name` (default `true`) and `[general].opening_name_position` (`above_moves` default / `below_moves`), persisted in place via `patch_config_file`. Exposed as **Above moves / Below moves / Hidden** in **Preferences → General** and **View → Opening Name** + **View → Opening Name Position**.
@@ -12,7 +12,7 @@
 - **Verification:** `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh` green; user passed all M16.2 visual checks and M16 milestone gate.
 
 ## Next
-- No unchecked milestones remain in `ROADMAP.md`. Decide the next milestone or release step (`v0.1.10` tag/release + local install refresh) with the user.
+- No unchecked milestones remain in `ROADMAP.md`. Decide the next milestone with the user.
 
 ## Open issues and gotchas
 - `AGENTS.md` is ~1,260 words, slightly over the ~1,200 target.
