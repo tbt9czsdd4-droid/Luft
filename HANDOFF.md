@@ -13,9 +13,8 @@
 ## Verification
 - Automated: new cache tests in `analysis.rs`, and `headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_up` in `main.rs`.
 - Live (`live_engine_latency`, release, Stockfish, 3 threads): 10 revisited nodes never lost their arrows; navigation to first arrow 0.45 ms median; warm 40-ply batch 4.1 s; 0 idle wakeups.
-- **Pending:** the user's manual checks in a real window:
-  - M17.5: `cargo run --release`, open a game, press `Space`, wait for depth ~25, press Right, wait a few seconds, press Left. Lines, arrows, bar, and graph appear at once and stay; the header reads "catching up" until the old depth is reached.
-  - M17.4: navigation feel, whole-game analysis with Follow.
+- Manual (user, 2026-12-21): the M17.5 check in a real window passed.
+- **Pending:** the user's manual check of M17.4 (navigation feel, whole-game analysis with Follow), unless confirmed at the M17 gate.
 
 ## Next
 - **M17.6** (leaner release profile). No open blockers. Measure binary size, clean build time, and `perf_stress_benchmark` before and after. It is the last M17 task: afterwards run the milestone gate (`Done when:` line) and wait for the user's review.
