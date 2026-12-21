@@ -1,8 +1,8 @@
-# Handoff: 2026-12-21, version 0.1.11 bumped, M17.6 package confirmation running
+# Handoff: 2026-12-22, M17 complete, release 0.1.11
 
 ## State
-- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.5` complete. `M17.6` is implemented, but stays unticked until the macOS and Windows packages are confirmed. **M18: Everyday Comfort** follows after the milestone gate.
-- Latest published release: **v0.1.10** (M16 complete). M17 is on `main` as version **0.1.11**, not yet tagged or published.
+- Milestone: **M17: Safe & Instant** complete (`M17.1`-`M17.6`). Next is **M18: Everyday Comfort**.
+- Release baseline: **v0.1.11** (M17 complete). The tag is pushed once CI is green on this commit; confirm with `gh release list`.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## What landed in M17.6
@@ -12,16 +12,15 @@
 
 ## Verification
 - `package-linux.sh` with the workflow's `TARGET`: archive built, extracted, and installed into a scratch prefix.
-- `package-macos.sh`: only its strip, staging, and zip steps were dry-run on Linux with a Linux binary (no `codesign`, no `ditto`).
-- `package-windows.ps1`: **not run** (no PowerShell here).
+- Release workflow started by hand on `main` (2026-12-21): Linux, macOS arm64, and Windows packages all built. The macOS and Windows binaries were not launched.
+- User confirmed the M17 visual checks (including M17.4) on 2026-12-21.
 - Gate measurements with the new profile (`live_engine_latency`, Stockfish, 3 threads): first arrow 0.42 ms median; warm 40-ply batch 4.1 s; 0 idle wakeups. The data-loss and revisited-node conditions are covered by the passing M17.1-M17.3 and M17.5 tests.
 
 ## Next
-1. Check the hand-started Release workflow run on `main` (`gh run list --workflow release.yml`). It packages all three platforms without publishing. When it is green, tick `M17.6`.
-2. **User decision:** publish by pushing the annotated tag `v0.1.11`, as for earlier releases.
-3. Then **M18.1**, once the user has approved starting M18. The user confirmed the M17 visual checks (including M17.4 and the new release build) on 2026-12-21.
+- **M18.1** (split `main.rs`, part 1: tests and `wire_*` functions into modules, pure code moves). Start it once the user gives the go for M18. No open blockers.
 
 ## Open issues and gotchas
+- GitHub's macOS runners can be out of capacity: a CI job that ends as `cancelled` after 15 minutes without starting is not a test failure; rerun it.
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread.
 - Deferred post-v1 ideas: Polyglot `.bin` book explorer, M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
 
