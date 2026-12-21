@@ -49,7 +49,7 @@ After completing a milestone's final task:
 - **Concurrency:** No async runtime. The UI thread owns all state and **never blocks** on engines, disk dialogs, or network I/O. Engines and link imports run on worker threads and communicate via channels; the UI drains engine events on a timer and throttles repaints (~100–200 ms).
 - **Single action bus & dumb UI:** Every user command goes through one `Action` enum handled by `AppState::apply`, returning side effects. Keep `.slint` files purely presentational—no game or engine logic in Slint.
 - **Stable IDs & 960-ready moves:** Game-tree node IDs stay stable across edits so caches and UI selections remain valid. Keep the move representation Chess960-ready.
-- **Undoable edits:** Every game edit in `AppState` takes `edit_snapshot()` first and ends with `record_edit(...)`, so undo and the unsaved marker stay correct.
+- **Undoable edits:** Every game edit in `AppState` takes `edit_snapshot()` first and ends with `record_edit(...)`, so undo and the unsaved marker stay correct. Every game replacement goes through `install_store`, which makes it undoable.
 - **Errors:** Use `thiserror` in library crates (`core`, `engine`) and `anyhow` in `app`. No `.unwrap()` or `.expect()` outside tests except for documented invariants (`// INVARIANT: ...`). Broken config files fall back to defaults with a warning, never a crash.
 - **Engine invariants:** Always send `position startpos|fen <root> moves ...` with full move history. Store scores in White POV inside a unified `Eval` (`cp`/`mate`, bound, optional WDL permille, optional Q, derived expected score `E`). Log raw UCI traffic at `debug` level.
 

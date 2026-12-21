@@ -113,7 +113,7 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | Back to branch point / return to main line | `Backspace`, `Ctrl+R` |
 | Promote variation one level / to main line | `Ctrl+Up`, `Ctrl+L` |
 | Delete move and following line | `Ctrl+Backspace` |
-| Undo / redo game edits | `Ctrl+Z`, `Ctrl+Y` |
+| Undo / redo game edits (including New Game, Open, and paste) | `Ctrl+Z`, `Ctrl+Y` |
 | Play engine 1st–4th line | `F1`–`F4` |
 | Show / hide opponent threat | `T` |
 | Exclude top engine move / clear move filter | `X`, `Shift+X` |

@@ -17,8 +17,8 @@ use luft::{
     APP_ID, ARROW_VIEWBOX_SIZE, Action, AnalysisCache, AnalysisContextCommand, AnalysisRowView,
     AnimationChange, AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots,
     AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
-    BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ConfigStore,
-    DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
+    BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ClosePrompt,
+    ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
     EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
     EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
     FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
@@ -1464,6 +1464,7 @@ impl UiController {
         self.sync_menu_shortcuts(window);
         self.sync_shortcut_help(window);
         self.sync_about(window);
+        self.sync_close_prompt(window);
         self.sync_game_picker(window);
         self.sync_link_import_dialog(window, false);
         self.sync_link_import_progress(window);
@@ -1577,6 +1578,87 @@ impl UiController {
         window.set_about_config_path(SharedString::from(
             self.config.path().to_string_lossy().as_ref(),
         ));
+    }
+
+    fn sync_close_prompt(&self, window: &MainWindow) {
+        let Some(prompt) = self.state.close_prompt() else {
+            window.set_close_prompt_open(false);
+            return;
+        };
+        let replaced = self.state.unsaved_replaced_count();
+        let file_name = self
+            .state
+            .store()
+            .file_name()
+            .map(|name| format!("“{name}”"));
+        let (title, message, primary) = match prompt {
+            ClosePrompt::UnsavedGame => {
+                let mut message = format!(
+                    "{} has unsaved changes.",
+                    file_name.as_deref().unwrap_or("This game")
+                );
+                match replaced {
+                    0 => {}
+                    1 => message
+                        .push_str(" So does a game you replaced earlier; Discard drops both."),
+                    n => message.push_str(&format!(
+                        " So do {n} games you replaced earlier; Discard drops them all."
+                    )),
+                }
+                ("Save changes before closing?", message, "Save")
+            }
+            ClosePrompt::UnsavedReplacedGames => {
+                let latest = self
+                    .state
+                    .latest_unsaved_replaced()
+                    .and_then(|store| store.file_name());
+                let message = match (replaced, latest) {
+                    (0 | 1, Some(name)) => format!(
+                        "“{name}” has unsaved changes from before you replaced it. Go back to save it?"
+                    ),
+                    (0 | 1, None) => {
+                        "A game you replaced was never saved. Go back to save it?".to_owned()
+                    }
+                    (n, _) => format!(
+                        "{n} games you replaced have unsaved changes. Go back to the latest one?"
+                    ),
+                };
+                ("Close without saving a replaced game?", message, "Go Back")
+            }
+            ClosePrompt::Saving => (
+                "Saving…",
+                format!(
+                    "Luft closes once {} is saved.",
+                    file_name.as_deref().unwrap_or("this game")
+                ),
+                "",
+            ),
+        };
+        window.set_close_prompt_title(SharedString::from(title));
+        window.set_close_prompt_message(SharedString::from(message));
+        window.set_close_prompt_primary_label(SharedString::from(primary));
+        if !window.get_close_prompt_open() {
+            window.set_close_prompt_open(true);
+            // Take the focus from any text field, so Enter and Esc answer the prompt.
+            window.invoke_focus_main_keys();
+        }
+    }
+
+    /// Persist the window geometry and hide every window, which ends the event loop.
+    fn close_main_window(&mut self, window: &MainWindow) {
+        self.save_window_geometry_now(window);
+        self.stop_all_timers();
+        if let Some(secondary) = self
+            .ui_host
+            .as_ref()
+            .and_then(|host| host.secondary_windows.as_ref())
+            .and_then(Weak::upgrade)
+        {
+            secondary.borrow().hide_all();
+        }
+        if let Err(err) = window.hide() {
+            eprintln!("luft: failed to close the main window: {err}");
+        }
     }
 
     fn sync_window_title(&self, window: &MainWindow) {
@@ -5321,7 +5403,9 @@ impl UiController {
                         );
                     }
                 },
-                FileIoEvent::Cancelled => {}
+                FileIoEvent::Cancelled => {
+                    self.dispatch(window, Action::FileDialogCancelled);
+                }
                 FileIoEvent::Failed(msg) => {
                     self.dispatch(window, Action::FileIoFailed(msg));
                 }
@@ -6077,6 +6161,7 @@ impl UiController {
         let mut cancel_link_import = false;
         let mut link_import_error: Option<&str> = None;
 
+        let mut close_window = false;
         for effect in effects {
             match effect {
                 Effect::SyncBoard => {
@@ -6157,6 +6242,8 @@ impl UiController {
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::SyncShortcutHelp => self.sync_shortcut_help(window),
                 Effect::SyncAbout => self.sync_about(window),
+                Effect::SyncClosePrompt => self.sync_close_prompt(window),
+                Effect::CloseWindow => close_window = true,
                 Effect::PersistPreference(update) => self.persist_preference(update, window),
                 Effect::PickEnginePath {
                     target,
@@ -6222,6 +6309,7 @@ impl UiController {
                     needs_game_analysis_dialog = true;
                     needs_link_import_dialog = true;
                     needs_window_title = true;
+                    self.sync_close_prompt(window);
                 }
                 Effect::CopyToClipboard(text) => {
                     if let Err(err) = self.clipboard.set_text(text) {
@@ -6418,6 +6506,9 @@ impl UiController {
         }
         self.sync_background_poll_timer();
         self.sync_engine_poll_timer();
+        if close_window {
+            self.close_main_window(window);
+        }
     }
 
     fn dispatch(&mut self, window: &MainWindow, action: Action) {
@@ -7525,6 +7616,44 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
         window.on_about_closed(move || {
             if let Some(win) = win_weak.upgrade() {
                 controller.borrow_mut().dispatch(&win, Action::CloseAbout);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_close_prompt_primary(move || {
+            if let Some(win) = win_weak.upgrade() {
+                let mut ctrl = controller.borrow_mut();
+                let action = match ctrl.state.close_prompt() {
+                    Some(ClosePrompt::UnsavedGame) => Action::SaveAndClose,
+                    Some(ClosePrompt::UnsavedReplacedGames) => Action::ReturnToUnsavedGame,
+                    Some(ClosePrompt::Saving) | None => return,
+                };
+                ctrl.dispatch(&win, action);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_close_prompt_discarded(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::DiscardAndClose);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_close_prompt_cancelled(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::CancelClose);
             }
         });
     }
@@ -10071,20 +10200,18 @@ fn wire_board_editor_callbacks_borrowed(
     }
 }
 
-fn wire_secondary_window_shutdown(
-    main_window: &MainWindow,
-    secondary_windows: Rc<RefCell<SecondaryWindows>>,
-    controller: Rc<RefCell<UiController>>,
-) {
+/// Route closing the main window through [`Action::RequestClose`], which asks about unsaved changes.
+fn wire_main_window_close(main_window: &MainWindow, controller: Rc<RefCell<UiController>>) {
     let main_weak = main_window.as_weak();
     main_window.window().on_close_requested(move || {
-        if let Some(main_win) = main_weak.upgrade() {
-            let mut ctrl = controller.borrow_mut();
-            ctrl.save_window_geometry_now(&main_win);
-            ctrl.stop_all_timers();
-        }
-        secondary_windows.borrow().hide_all();
-        slint::CloseRequestResponse::HideWindow
+        let Some(main_win) = main_weak.upgrade() else {
+            return slint::CloseRequestResponse::HideWindow;
+        };
+        // Hides the window itself (`Effect::CloseWindow`) as soon as nothing unsaved is at stake.
+        controller
+            .borrow_mut()
+            .dispatch(&main_win, Action::RequestClose);
+        slint::CloseRequestResponse::KeepWindowShown
     });
 }
 
@@ -10128,11 +10255,7 @@ fn main() -> Result<()> {
     // All background, engine, window-resize, and animation timers are started strictly on demand
     // and stopped when idle for true zero-idle wakeups.
     wire_ui_callbacks(&window, Rc::clone(&controller));
-    wire_secondary_window_shutdown(
-        &window,
-        Rc::clone(&secondary_windows),
-        Rc::clone(&controller),
-    );
+    wire_main_window_close(&window, Rc::clone(&controller));
     if saved_window_geometry.maximized {
         let win_weak = window.as_weak();
         Timer::single_shot(Duration::ZERO, move || {
@@ -17481,6 +17604,145 @@ mod tests {
     }
 
     #[test]
+    fn headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window() {
+        use slint::platform::WindowEvent;
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("close_guard");
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let window = MainWindow::new().expect("create MainWindow");
+        let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::in_memory(dir.join("config.toml")),
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::clone(&requests),
+                events: Rc::clone(&events),
+            }),
+        )));
+        controller
+            .borrow_mut()
+            .attach_secondary_windows(Rc::downgrade(&secondary_windows));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_main_window_close(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        let show = || {
+            window.show().expect("show MainWindow");
+            window
+                .window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        };
+        let request_close = || window.window().dispatch_event(WindowEvent::CloseRequested);
+        let press = |key: SlintKey| {
+            for event in [
+                WindowEvent::KeyPressed { text: key.into() },
+                WindowEvent::KeyReleased { text: key.into() },
+            ] {
+                window.window().dispatch_event(event);
+            }
+        };
+        let play = |san: &str| {
+            controller
+                .borrow_mut()
+                .dispatch(&window, Action::PlaySanMove(san.to_owned()));
+        };
+        let finish = |event: FileIoEvent| {
+            events.borrow_mut().push(event);
+            controller.borrow_mut().poll_file_io(&window);
+        };
+        let submitted_token = || match requests.borrow().last() {
+            Some(FileIoRequest::SavePgnDialog { token, .. }) => *token,
+            other => panic!("expected a Save As request, got {other:?}"),
+        };
+
+        // Nothing unsaved: closes at once, together with the secondary windows.
+        show();
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::OpenPreferences);
+        let pref = secondary_windows
+            .borrow()
+            .preferences
+            .as_ref()
+            .expect("PreferencesWindow created")
+            .clone_strong();
+        assert!(window.window().is_visible() && pref.window().is_visible());
+        request_close();
+        assert!(!window.window().is_visible() && !pref.window().is_visible());
+
+        // Unsaved move: the prompt opens and takes the keyboard, even from the comment field.
+        show();
+        play("e4");
+        window.invoke_focus_comment_editor();
+        request_close();
+        assert!(window.window().is_visible());
+        assert!(window.get_close_prompt_open());
+        assert_eq!(window.get_close_prompt_primary_label().as_str(), "Save");
+        assert_eq!(
+            window.get_close_prompt_message().as_str(),
+            "This game has unsaved changes."
+        );
+        press(SlintKey::LeftArrow);
+        assert_ne!(
+            controller.borrow().state.current_node_id(),
+            controller.borrow().state.tree().root(),
+            "shortcuts are blocked while the prompt is open"
+        );
+        press(SlintKey::Escape);
+        assert!(!window.get_close_prompt_open() && window.window().is_visible());
+
+        // Enter saves; dismissing the Save As dialog or a failed write keeps the window open.
+        for outcome in [
+            FileIoEvent::Cancelled,
+            FileIoEvent::Failed("disk full".to_owned()),
+        ] {
+            request_close();
+            press(SlintKey::Return);
+            assert!(window.get_close_prompt_open());
+            assert_eq!(window.get_close_prompt_primary_label().as_str(), "");
+            assert_eq!(
+                window.get_close_prompt_message().as_str(),
+                "Luft closes once this game is saved."
+            );
+            finish(outcome);
+            assert!(!window.get_close_prompt_open() && window.window().is_visible());
+        }
+        assert_eq!(requests.borrow().len(), 2);
+
+        // A successful save closes.
+        request_close();
+        window.invoke_close_prompt_primary();
+        finish(FileIoEvent::Saved {
+            path: dir.join("game.pgn"),
+            token: submitted_token(),
+        });
+        assert!(!window.get_close_prompt_open() && !window.window().is_visible());
+
+        // A replaced unsaved game is offered back; discarding closes without saving.
+        show();
+        play("e5");
+        controller.borrow_mut().dispatch(&window, Action::NewGame);
+        request_close();
+        assert_eq!(window.get_close_prompt_primary_label().as_str(), "Go Back");
+        assert!(
+            window
+                .get_close_prompt_message()
+                .contains("“game.pgn” has unsaved changes")
+        );
+        press(SlintKey::Return);
+        assert!(!window.get_close_prompt_open() && window.window().is_visible());
+        assert_eq!(window.get_window_title().as_str(), "Luft — game.pgn*");
+        request_close();
+        window.invoke_close_prompt_discarded();
+        assert!(!window.window().is_visible());
+        assert_eq!(requests.borrow().len(), 3, "discarding must not save");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn headless_secondary_windows_are_created_lazily_and_wired_on_first_open() {
         init_headless_slint_platform();
         let dir = make_temp_test_dir("lazy_secondary_windows");
@@ -17500,11 +17762,7 @@ mod tests {
             .borrow_mut()
             .attach_secondary_windows(Rc::downgrade(&secondary_windows));
         wire_ui_callbacks(&window, Rc::clone(&controller));
-        wire_secondary_window_shutdown(
-            &window,
-            Rc::clone(&secondary_windows),
-            Rc::clone(&controller),
-        );
+        wire_main_window_close(&window, Rc::clone(&controller));
         controller.borrow_mut().sync_all(&window);
 
         // Startup creates zero secondary windows and starts zero idle timers.

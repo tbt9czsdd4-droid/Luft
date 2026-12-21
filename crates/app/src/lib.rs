@@ -102,7 +102,10 @@ pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, describe_io_error,
     read_and_parse_pgn_file, write_pgn_file,
 };
-pub use history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, MAX_UNDO_STEPS};
+pub use history::{
+    EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame, MAX_REPLACED_GAMES,
+    MAX_UNDO_STEPS,
+};
 pub use keymap::{
     Key, KeyBinding, KeyChord, Keymap, Modifiers, RebindOutcome, ShortcutCategory, ShortcutScope,
     ShortcutSpec, shortcut_catalog, shortcut_spec_by_id,
@@ -139,7 +142,7 @@ pub use preferences::{
     project_shortcuts_overview, project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
-pub use state::{AppState, Effect, PendingPromotion};
+pub use state::{AppState, ClosePrompt, Effect, PendingPromotion};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,

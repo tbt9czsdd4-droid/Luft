@@ -23,7 +23,7 @@ use crate::config::{
 };
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
-use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry};
+use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame};
 use crate::link_fetch::FetchedLink;
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
@@ -39,6 +39,17 @@ pub struct PendingPromotion {
     pub from: Square,
     pub to: Square,
     pub color: Color,
+}
+
+/// What the close prompt currently asks or waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosePrompt {
+    /// The displayed game has unsaved changes: Save / Discard / Cancel.
+    UnsavedGame,
+    /// Only games replaced earlier have unsaved changes: Go Back / Discard / Cancel.
+    UnsavedReplacedGames,
+    /// The displayed game is being saved; the window closes when that succeeds.
+    Saving,
 }
 
 /// Direction of a step through the edit history.
@@ -154,6 +165,10 @@ pub enum Effect {
     SyncShortcutHelp,
     /// Refresh the About Luft modal overlay visibility.
     SyncAbout,
+    /// The close prompt opened, changed, or closed.
+    SyncClosePrompt,
+    /// Nothing unsaved is left, or the user discarded it: close the main window and exit.
+    CloseWindow,
     /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
     PersistPreference(PreferenceUpdate),
     /// Open an OS file or folder picker off the UI thread for an engine setting.
@@ -203,6 +218,7 @@ pub struct AppState {
     link_import_open: bool,
     shortcut_help_open: bool,
     about_open: bool,
+    close_prompt: Option<ClosePrompt>,
     /// Identifies the store's current content; undo and redo restore the matching earlier value.
     edit_revision: u64,
     /// Content revision last loaded or saved; the game has unsaved edits when they differ.
@@ -264,6 +280,7 @@ impl AppState {
             link_import_open: false,
             shortcut_help_open: false,
             about_open: false,
+            close_prompt: None,
             edit_revision: 0,
             saved_revision: 0,
             last_revision: 0,
@@ -350,6 +367,24 @@ impl AppState {
         self.about_open
     }
 
+    /// What the close prompt asks or waits for, if it is open.
+    pub const fn close_prompt(&self) -> Option<ClosePrompt> {
+        self.close_prompt
+    }
+
+    /// Number of replaced games with unsaved edits that undo can still bring back.
+    pub fn unsaved_replaced_count(&self) -> usize {
+        self.history.unsaved_replaced_games().count()
+    }
+
+    /// The replaced game [`Action::ReturnToUnsavedGame`] goes back to.
+    pub fn latest_unsaved_replaced(&self) -> Option<&PgnStore> {
+        self.history
+            .unsaved_replaced_games()
+            .next()
+            .map(|game| &game.store)
+    }
+
     /// True if any modal overlay dialog is currently open in the main window.
     pub const fn modal_open(&self) -> bool {
         self.game_picker_open
@@ -357,6 +392,7 @@ impl AppState {
             || self.link_import_open
             || self.shortcut_help_open
             || self.about_open
+            || self.close_prompt.is_some()
     }
 
     /// True if the active game tree contains any Luft-generated auto-annotations (`[%luft ...]`).
@@ -670,7 +706,46 @@ impl AppState {
             }],
             Action::PgnFileLoaded { path, games } => self.load_pgn_games(path, games),
             Action::PgnFileSaved { path, token } => self.handle_pgn_saved(path, token),
-            Action::FileIoFailed(msg) => vec![Effect::ShowError(msg)],
+            Action::FileIoFailed(msg) => {
+                let mut effects = self.abort_pending_close();
+                effects.push(Effect::ShowError(msg));
+                effects
+            }
+            Action::FileDialogCancelled => self.abort_pending_close(),
+            Action::RequestClose => {
+                if self.close_prompt.is_some() {
+                    Vec::new()
+                } else {
+                    self.clear_interaction_state();
+                    self.advance_close()
+                }
+            }
+            Action::SaveAndClose => {
+                if self.close_prompt != Some(ClosePrompt::UnsavedGame) {
+                    return Vec::new();
+                }
+                self.close_prompt = Some(ClosePrompt::Saving);
+                let mut effects = self.apply(Action::SavePgn);
+                effects.push(Effect::SyncClosePrompt);
+                effects
+            }
+            Action::DiscardAndClose => match self.close_prompt {
+                // A running analysis annotated the game after the prompt opened: ask about it too.
+                Some(ClosePrompt::UnsavedReplacedGames) if self.is_dirty() => self.advance_close(),
+                Some(ClosePrompt::UnsavedGame | ClosePrompt::UnsavedReplacedGames) => {
+                    self.close_prompt = None;
+                    vec![Effect::SyncClosePrompt, Effect::CloseWindow]
+                }
+                Some(ClosePrompt::Saving) | None => Vec::new(),
+            },
+            Action::ReturnToUnsavedGame => self.return_to_unsaved_game(),
+            Action::CancelClose => {
+                if self.close_prompt.take().is_some() {
+                    vec![Effect::SyncClosePrompt]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::OpenGamePicker => {
                 if self.store.is_multi_game() && !self.game_picker_open {
                     let mut effects = Vec::new();
@@ -1284,19 +1359,22 @@ impl AppState {
             HistoryStep::Undo => self.history.pop_undo(),
             HistoryStep::Redo => self.history.pop_redo(),
         };
-        let Some(HistoryEntry {
-            kind,
-            target,
-            origin_node,
-        }) = popped
-        else {
-            return vec![Effect::ShowStatus(
-                match step {
-                    HistoryStep::Undo => "Nothing to undo.",
-                    HistoryStep::Redo => "Nothing to redo.",
-                }
-                .to_owned(),
-            )];
+        let (kind, target, origin_node) = match popped {
+            Some(HistoryEntry::Edit {
+                kind,
+                target,
+                origin_node,
+            }) => (kind, target, origin_node),
+            Some(HistoryEntry::Replacement(game)) => return self.swap_replaced_game(*game, step),
+            None => {
+                return vec![Effect::ShowStatus(
+                    match step {
+                        HistoryStep::Undo => "Nothing to undo.",
+                        HistoryStep::Redo => "Nothing to redo.",
+                    }
+                    .to_owned(),
+                )];
+            }
         };
 
         let game_changed = target.game_index != self.store.active_index();
@@ -1304,7 +1382,7 @@ impl AppState {
             self.store.select_game(target.game_index);
         }
         let replaced = self.store.active_game_mut().restore(target.tree);
-        let reverse = HistoryEntry {
+        let reverse = HistoryEntry::Edit {
             kind,
             target: EditSnapshot {
                 game_index: target.game_index,
@@ -1362,16 +1440,106 @@ impl AppState {
         effects
     }
 
-    /// Replace the loaded store with a clean one under a new identity and an empty history.
+    /// Load `game` again after undoing or redoing the replacement that had put it aside.
+    fn swap_replaced_game(&mut self, game: LoadedGame, step: HistoryStep) -> Vec<Effect> {
+        let reverse = HistoryEntry::Replacement(Box::new(self.swap_loaded(game)));
+        match step {
+            HistoryStep::Undo => self.history.push_redo(reverse),
+            HistoryStep::Redo => self.history.push_undo(reverse),
+        }
+        self.reset_transient_search();
+        self.clear_interaction_state();
+        self.game_picker_open = false;
+        self.game_analysis_open = false;
+        self.link_import_open = false;
+        let name = self.store.file_name().unwrap_or("untitled game");
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
+            Effect::ShowStatus(format!("Back to {name}")),
+        ]
+    }
+
+    /// Exchange the loaded store and its bookkeeping with `game`, returning the previous one.
+    fn swap_loaded(&mut self, game: LoadedGame) -> LoadedGame {
+        LoadedGame {
+            store: std::mem::replace(&mut self.store, game.store),
+            node: std::mem::replace(&mut self.current, game.node),
+            store_id: std::mem::replace(&mut self.store_id, game.store_id),
+            edit_revision: std::mem::replace(&mut self.edit_revision, game.edit_revision),
+            saved_revision: std::mem::replace(&mut self.saved_revision, game.saved_revision),
+        }
+    }
+
+    /// Replace the loaded store with a clean one under a new identity, displaying the root of its
+    /// active game. The replaced store stays available through undo.
     ///
     /// Revisions never repeat, so the new one doubles as the unique store identity.
     fn install_store(&mut self, store: PgnStore) {
-        self.store = store;
-        self.edit_revision = self.next_revision();
-        self.saved_revision = self.edit_revision;
-        self.store_id = self.edit_revision;
-        self.history = EditHistory::default();
+        let node = store.active_game().root();
+        let id = self.next_revision();
+        let previous = self.swap_loaded(LoadedGame {
+            store,
+            node,
+            store_id: id,
+            edit_revision: id,
+            saved_revision: id,
+        });
+        self.history.record_replacement(previous);
         self.batch_run = None;
+        // The prompt described the replaced game. `Effect::GameReplaced` refreshes it.
+        self.close_prompt = None;
+    }
+
+    /// Ask about whatever is still unsaved, or close the window if nothing is.
+    fn advance_close(&mut self) -> Vec<Effect> {
+        self.close_prompt = if self.is_dirty() {
+            Some(ClosePrompt::UnsavedGame)
+        } else if self.unsaved_replaced_count() > 0 {
+            Some(ClosePrompt::UnsavedReplacedGames)
+        } else {
+            None
+        };
+        let mut effects = vec![Effect::SyncClosePrompt];
+        if self.close_prompt.is_none() {
+            effects.push(Effect::CloseWindow);
+        }
+        effects
+    }
+
+    /// Stay open because the save the window was waiting for did not happen.
+    fn abort_pending_close(&mut self) -> Vec<Effect> {
+        if self.close_prompt == Some(ClosePrompt::Saving) {
+            self.close_prompt = None;
+            vec![Effect::SyncClosePrompt]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn return_to_unsaved_game(&mut self) -> Vec<Effect> {
+        if self.close_prompt != Some(ClosePrompt::UnsavedReplacedGames) {
+            return Vec::new();
+        }
+        self.close_prompt = None;
+        let target = self
+            .history
+            .unsaved_replaced_games()
+            .next()
+            .map(|game| game.store_id);
+        // Leaving the displayed game ends its analysis run, which would otherwise block undo.
+        self.batch_run = None;
+        let mut effects = Vec::new();
+        while target.is_some_and(|id| id != self.store_id) && self.history.can_undo() {
+            // Only the last step matters to the UI: it replaces the whole game.
+            effects = self.step_history(HistoryStep::Undo);
+        }
+        effects.push(Effect::SyncClosePrompt);
+        effects
     }
 
     const fn save_token(&self) -> SaveToken {
@@ -1414,6 +1582,9 @@ impl AppState {
     }
 
     fn cancel_interaction(&mut self) -> Vec<Effect> {
+        if self.close_prompt.take().is_some() {
+            return vec![Effect::SyncClosePrompt];
+        }
         if self.about_open {
             self.about_open = false;
             return vec![Effect::SyncAbout];
@@ -1480,7 +1651,6 @@ impl AppState {
 
     fn replace_game(&mut self, tree: GameTree) -> Vec<Effect> {
         self.install_store(PgnStore::from_tree(tree));
-        self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
@@ -1503,7 +1673,6 @@ impl AppState {
         let multi = store.is_multi_game();
         let count = store.len();
         self.install_store(store);
-        self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
@@ -1542,16 +1711,29 @@ impl AppState {
             .to_owned();
         if token.store_id != self.store_id {
             // The saved game was replaced meanwhile: its path must not leak into the current one.
-            return vec![Effect::ShowStatus(format!(
+            if let Some(game) = self.history.replaced_game_mut(token.store_id) {
+                game.store.set_file_path(Some(path));
+                game.saved_revision = token.revision;
+            }
+            let mut effects = vec![Effect::ShowStatus(format!(
                 "Saved previous game to {filename}"
             ))];
+            // While `Saving`, the window still waits for the displayed game.
+            if self.close_prompt.is_some() && self.close_prompt != Some(ClosePrompt::Saving) {
+                effects.extend(self.advance_close());
+            }
+            return effects;
         }
         self.store.set_file_path(Some(path));
         self.saved_revision = token.revision;
-        vec![
+        let mut effects = vec![
             Effect::SyncWindowTitle,
             Effect::ShowStatus(format!("Saved {filename}")),
-        ]
+        ];
+        if self.close_prompt.is_some() {
+            effects.extend(self.advance_close());
+        }
+        effects
     }
 
     fn select_game(&mut self, index: usize) -> Vec<Effect> {
@@ -1635,7 +1817,6 @@ impl AppState {
                 let multi = store.is_multi_game();
                 let count = store.len();
                 self.install_store(store);
-                self.current = self.store.active_game().root();
                 self.reset_transient_search();
                 self.selected_square = None;
                 self.pending_promotion = None;
@@ -1713,7 +1894,6 @@ impl AppState {
             );
 
         self.install_store(store);
-        self.current = self.store.active_game().root();
         self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
@@ -1987,7 +2167,7 @@ mod tests {
     use luft_core::{BoardDrawing, DrawingColor, Nag};
 
     use super::*;
-    use crate::history::MAX_UNDO_STEPS;
+    use crate::history::{MAX_REPLACED_GAMES, MAX_UNDO_STEPS};
     use crate::keymap::{Key, KeyChord, Keymap};
 
     fn dispatch_key(state: &mut AppState, keymap: &Keymap, chord: KeyChord) -> Vec<Effect> {
@@ -2715,11 +2895,17 @@ mod tests {
         );
 
         // The first move predates the save: undoing past the save leaves unsaved edits again.
-        while state.can_undo() {
+        for _ in 0..=history.len() {
             state.apply(Action::Undo);
         }
         assert_eq!(state.tree().len(), 1);
+        assert_eq!(state.current_file_path(), Some(Path::new("/tmp/old.pgn")));
         assert!(state.is_dirty());
+
+        // The very first step was opening the file.
+        state.apply(Action::Undo);
+        assert_eq!(state.current_file_path(), None);
+        assert!(!state.is_dirty());
         assert_eq!(
             state.apply(Action::Undo),
             vec![Effect::ShowStatus("Nothing to undo.".to_owned())]
@@ -2788,8 +2974,9 @@ mod tests {
         state.apply(Action::PlaySanMove("d4".into()));
         assert!(state.can_redo());
 
+        // Replacing the game is a step of its own, so it drops the redo steps as well.
         state.apply(Action::NewGame);
-        assert!(!state.can_undo() && !state.can_redo());
+        assert!(state.can_undo() && !state.can_redo());
         assert!(!state.is_dirty());
     }
 
@@ -2857,6 +3044,296 @@ mod tests {
         state.apply(Action::PlaySanMove("e4".to_string()));
         assert!(state.is_dirty());
         state
+    }
+
+    /// Every way to replace the loaded games.
+    fn replacements() -> Vec<Action> {
+        vec![
+            Action::NewGame,
+            Action::PgnFileLoaded {
+                path: PathBuf::from("/tmp/other.pgn"),
+                games: vec![GameTree::new(), GameTree::new()],
+            },
+            Action::ApplySmartPaste("1. d4 d5 *".to_owned()),
+            Action::ApplySmartPaste("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1".to_owned()),
+            Action::LoadFen {
+                fen: "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+            Action::LoadSetupPosition {
+                position: PositionState::from_fen(
+                    "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1",
+                    CastlingMode::Standard,
+                )
+                .expect("valid FEN"),
+                analyze: false,
+                flipped: false,
+            },
+            Action::LinkImported(FetchedLink {
+                link: ChessLink::LichessGame {
+                    id: "abcdefgh".to_owned(),
+                },
+                games: vec![GameTree::new()],
+                initial_game_index: 0,
+            }),
+        ]
+    }
+
+    /// Everything of the loaded store that replacing it and undoing that must preserve.
+    fn loaded_view(state: &AppState) -> (PgnStore, NodeId, bool, SaveToken) {
+        (
+            state.store().clone(),
+            state.current_node_id(),
+            state.is_dirty(),
+            state.save_token(),
+        )
+    }
+
+    #[test]
+    fn every_game_replacement_can_be_undone_and_redone() {
+        for replace in replacements() {
+            let mut state = AppState::new();
+            state.apply(Action::PgnFileLoaded {
+                path: PathBuf::from("/tmp/two.pgn"),
+                games: vec![GameTree::new(), GameTree::new()],
+            });
+            state.apply(Action::SelectGame(1));
+            state.apply(Action::PlaySanMove("e4".into()));
+            state.apply(Action::PlaySanMove("e5".into()));
+            state.apply(Action::PrevMove);
+            let before = loaded_view(&state);
+            assert!(before.2, "{replace:?}");
+
+            state.apply(replace.clone());
+            state.apply(Action::CloseGamePicker);
+            let after = loaded_view(&state);
+            assert!(!after.2, "{replace:?}");
+            assert_ne!(before.3.store_id, after.3.store_id, "{replace:?}");
+
+            let effects = state.apply(Action::Undo);
+            assert_eq!(loaded_view(&state), before, "undoing {replace:?}");
+            assert_eq!(effects.first(), Some(&Effect::GameReplaced));
+            assert!(effects.contains(&Effect::PositionChanged(before.1)));
+            assert!(effects.contains(&Effect::ShowStatus("Back to two.pgn".into())));
+
+            state.apply(Action::Redo);
+            assert_eq!(loaded_view(&state), after, "redoing {replace:?}");
+
+            // The edits made before the replacement are still there to undo, too.
+            for _ in 0..3 {
+                state.apply(Action::Undo);
+            }
+            assert_eq!(state.active_game_index(), 1);
+            assert_eq!(state.tree().len(), 1);
+            assert!(!state.is_dirty(), "{replace:?}");
+        }
+    }
+
+    #[test]
+    fn failed_replacements_add_no_undo_step() {
+        let mut state = AppState::new();
+        state.apply(Action::PgnFileLoaded {
+            path: PathBuf::from("/tmp/empty.pgn"),
+            games: Vec::new(),
+        });
+        state.apply(Action::ApplySmartPaste("not chess".into()));
+        state.apply(Action::LoadFen {
+            fen: "nonsense".into(),
+            castling_mode: CastlingMode::Standard,
+        });
+        assert!(!state.can_undo());
+    }
+
+    #[test]
+    fn late_save_of_a_replaced_game_reaches_it_through_undo() {
+        for (save, saved_path) in [
+            (Action::SavePgn, "/tmp/old.pgn"),
+            (Action::SavePgnAs, "/tmp/copy.pgn"),
+        ] {
+            // Completing while the game is replaced, and completing after it was brought back.
+            for undo_first in [false, true] {
+                let mut state = edited_file_state();
+                let token = submitted_save_token(&state.apply(save.clone()));
+                state.apply(Action::NewGame);
+                if undo_first {
+                    state.apply(Action::Undo);
+                }
+                state.apply(Action::PgnFileSaved {
+                    path: PathBuf::from(saved_path),
+                    token,
+                });
+                if !undo_first {
+                    assert_eq!(state.current_file_path(), None);
+                    state.apply(Action::Undo);
+                }
+                assert_eq!(state.current_file_path(), Some(Path::new(saved_path)));
+                assert!(!state.is_dirty(), "{save:?}, undo first: {undo_first}");
+                state.apply(Action::Undo);
+                assert!(state.is_dirty(), "the undone move is still in the file");
+            }
+        }
+    }
+
+    #[test]
+    fn history_limits_never_drop_replaced_games_with_unsaved_edits() {
+        let mut state = edited_file_state();
+        state.apply(Action::NewGame);
+        for step in 0..MAX_UNDO_STEPS + 5 {
+            state.apply(Action::SetMoveNag(None));
+            state.apply(Action::SetComment(format!("note {step}")));
+        }
+        let token = submitted_save_token(&state.apply(Action::SavePgnAs));
+        state.apply(Action::PgnFileSaved {
+            path: PathBuf::from("/tmp/notes.pgn"),
+            token,
+        });
+        for _ in 0..MAX_REPLACED_GAMES + 5 {
+            state.apply(Action::NewGame);
+        }
+
+        assert_eq!(state.unsaved_replaced_count(), 1);
+        let mut steps = 0;
+        while state.current_file_path() != Some(Path::new("/tmp/old.pgn")) {
+            assert!(state.can_undo(), "the unsaved game must stay reachable");
+            state.apply(Action::Undo);
+            steps += 1;
+        }
+        // The saved game with the notes was dropped along with its edits.
+        assert_eq!(steps, MAX_REPLACED_GAMES);
+        assert!(state.is_dirty());
+        assert_eq!(state.tree().to_pgn(), "1. e4 *");
+    }
+
+    #[test]
+    fn closing_without_unsaved_changes_needs_no_prompt() {
+        let close = vec![Effect::SyncClosePrompt, Effect::CloseWindow];
+        let mut state = AppState::new();
+        assert_eq!(state.apply(Action::RequestClose), close);
+
+        // Undone edits and replaced games without edits are nothing to ask about.
+        let mut state = edited_file_state();
+        state.apply(Action::Undo);
+        state.apply(Action::NewGame);
+        assert_eq!(state.apply(Action::RequestClose), close);
+        assert_eq!(state.close_prompt(), None);
+    }
+
+    #[test]
+    fn closing_with_unsaved_changes_saves_discards_or_stays() {
+        let closes = |effects: &[Effect]| effects.contains(&Effect::CloseWindow);
+        let saved = |token| Action::PgnFileSaved {
+            path: PathBuf::from("/tmp/old.pgn"),
+            token,
+        };
+        let asking = || {
+            let mut state = edited_file_state();
+            let effects = state.apply(Action::RequestClose);
+            assert_eq!(effects, vec![Effect::SyncClosePrompt]);
+            assert_eq!(state.close_prompt(), Some(ClosePrompt::UnsavedGame));
+            assert!(state.modal_open());
+            assert!(state.apply(Action::RequestClose).is_empty());
+            state
+        };
+        let saving = || {
+            let mut state = asking();
+            let effects = state.apply(Action::SaveAndClose);
+            assert_eq!(state.close_prompt(), Some(ClosePrompt::Saving));
+            assert!(!closes(&effects), "must wait for the write");
+            assert!(state.apply(Action::DiscardAndClose).is_empty());
+            let token = submitted_save_token(&effects[..1]);
+            (state, token)
+        };
+
+        let mut state = asking();
+        assert!(closes(&state.apply(Action::DiscardAndClose)));
+
+        for stay in [Action::CancelClose, Action::CancelInteraction] {
+            let mut state = asking();
+            assert_eq!(state.apply(stay), vec![Effect::SyncClosePrompt]);
+            assert_eq!(state.close_prompt(), None);
+            assert!(state.is_dirty());
+        }
+
+        let (mut state, token) = saving();
+        assert!(closes(&state.apply(saved(token))));
+
+        // A failed or cancelled save, or cancelling while waiting, keeps the window open.
+        for abort in [
+            Action::FileIoFailed("disk full".into()),
+            Action::FileDialogCancelled,
+            Action::CancelClose,
+        ] {
+            let (mut state, token) = saving();
+            let effects = state.apply(abort.clone());
+            assert!(effects.contains(&Effect::SyncClosePrompt), "{abort:?}");
+            assert!(!closes(&effects), "{abort:?}");
+            assert_eq!(state.close_prompt(), None, "{abort:?}");
+            assert!(!closes(&state.apply(saved(token))), "{abort:?}");
+        }
+
+        // Edits newer than the save that completed: ask again instead of losing them.
+        let mut state = edited_file_state();
+        let old_token = submitted_save_token(&state.apply(Action::SavePgn));
+        state.apply(Action::PlaySanMove("e5".into()));
+        state.apply(Action::RequestClose);
+        state.apply(Action::SaveAndClose);
+        assert!(!closes(&state.apply(saved(old_token))));
+        assert_eq!(state.close_prompt(), Some(ClosePrompt::UnsavedGame));
+
+        // A save started before the prompt opened leaves nothing to ask about.
+        let mut state = edited_file_state();
+        let token = submitted_save_token(&state.apply(Action::SavePgn));
+        state.apply(Action::RequestClose);
+        assert!(closes(&state.apply(saved(token))));
+
+        // Another game arriving (e.g. a finished link import) ends the question.
+        let mut state = asking();
+        state.apply(Action::NewGame);
+        assert_eq!(state.close_prompt(), None);
+    }
+
+    #[test]
+    fn closing_asks_about_unsaved_replaced_games_and_goes_back_to_the_latest() {
+        let mut state = edited_file_state();
+        state.apply(Action::NewGame);
+        state.apply(Action::PlaySanMove("d4".into()));
+        state.apply(Action::NewGame);
+        state.apply(Action::ApplySmartPaste("1. c4 *".into()));
+        assert_eq!(state.unsaved_replaced_count(), 2);
+
+        state.apply(Action::RequestClose);
+        assert_eq!(
+            state.close_prompt(),
+            Some(ClosePrompt::UnsavedReplacedGames)
+        );
+        assert!(state.apply(Action::SaveAndClose).is_empty());
+        let effects = state.apply(Action::ReturnToUnsavedGame);
+        assert!(effects.contains(&Effect::GameReplaced));
+        assert_eq!(state.close_prompt(), None);
+        assert_eq!(state.tree().to_pgn(), "1. d4 *");
+        assert!(state.is_dirty());
+
+        // Saving this one moves on to the older one instead of closing.
+        state.apply(Action::RequestClose);
+        let token = submitted_save_token(&state.apply(Action::SaveAndClose)[..1]);
+        let effects = state.apply(Action::PgnFileSaved {
+            path: PathBuf::from("/tmp/d4.pgn"),
+            token,
+        });
+        assert!(!effects.contains(&Effect::CloseWindow));
+        assert_eq!(
+            state.close_prompt(),
+            Some(ClosePrompt::UnsavedReplacedGames)
+        );
+        state.apply(Action::ReturnToUnsavedGame);
+        assert_eq!(state.tree().to_pgn(), "1. e4 *");
+        assert_eq!(state.current_file_path(), Some(Path::new("/tmp/old.pgn")));
+
+        // Discarding covers every unsaved game.
+        state.apply(Action::NewGame);
+        state.apply(Action::RequestClose);
+        let effects = state.apply(Action::DiscardAndClose);
+        assert!(effects.contains(&Effect::CloseWindow));
     }
 
     #[test]

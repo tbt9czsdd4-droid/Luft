@@ -37,6 +37,18 @@ pub enum Action {
     PgnFileSaved { path: PathBuf, token: SaveToken },
     /// Report a non-fatal file dialog or disk I/O failure from the background worker.
     FileIoFailed(String),
+    /// The user dismissed a native file dialog without choosing a path.
+    FileDialogCancelled,
+    /// Close the main window, first asking about unsaved changes.
+    RequestClose,
+    /// Close prompt: save the displayed game and close once it is written.
+    SaveAndClose,
+    /// Close prompt: close without saving anything.
+    DiscardAndClose,
+    /// Close prompt: go back to the latest replaced game with unsaved changes and stay open.
+    ReturnToUnsavedGame,
+    /// Close prompt: stay open.
+    CancelClose,
     /// Open the multi-game picker dialog when the store holds more than one game.
     OpenGamePicker,
     /// Close the multi-game picker dialog without switching games.
@@ -156,9 +168,9 @@ pub enum Action {
     SelectNode(NodeId),
 
     // --- Variation & tree edits ---
-    /// Undo the latest edit of the loaded game or games (`Ctrl+Z`).
+    /// Undo the latest edit, or bring back the game that New Game, Open, etc. replaced (`Ctrl+Z`).
     Undo,
-    /// Redo the latest undone edit (`Ctrl+Y`).
+    /// Redo the latest undone step (`Ctrl+Y`).
     Redo,
     /// Promote the current variation up by one sibling slot (`Ctrl+Up`).
     PromoteVariation,

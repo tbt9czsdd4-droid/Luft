@@ -135,6 +135,15 @@ impl PgnStore {
         self.file_path = path;
     }
 
+    /// File name of the associated PGN file, if any.
+    pub fn file_name(&self) -> Option<&str> {
+        self.file_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Switch the active game to `index` (0-based), returning the newly active tree if valid.
     pub fn select_game(&mut self, index: usize) -> Option<&GameTree> {
         if index < self.games.len() {

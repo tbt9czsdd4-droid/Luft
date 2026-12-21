@@ -1,24 +1,26 @@
-# Handoff: 2026-12-21, M17.2 done (undo/redo for game edits)
+# Handoff: 2026-12-21, M17.3 done (undo game replacement and close guard)
 
 ## State
-- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.2` complete, `M17.3`-`M17.6` open. **M18: Everyday Comfort** follows.
-- Release baseline: **v0.1.10** (M16 complete). M17.1 and M17.2 are committed but not released.
+- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.3` complete, `M17.4`-`M17.6` open. **M18: Everyday Comfort** follows.
+- Release baseline: **v0.1.10** (M16 complete). M17.1-M17.3 are committed but not released.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed in M17.2
-- **`crates/app/src/history.rs`**: `EditHistory` (undo/redo stacks, 200 steps), `EditKind`, `EditSnapshot`. Every edit in `state.rs` takes `edit_snapshot()` first and calls `record_edit(kind, before)` once `current` is final. New edits must do the same.
-- **Cheap snapshots**: `GameTree` nodes are `Arc`-shared copy-on-write. `GameTree::restore` swaps in a snapshot and keeps every issued `NodeId` reserved, so the `NodeId`-keyed analysis cache stays valid.
-- **Dirty state** is derived: `edit_revision` (content, restored by undo) versus `saved_revision`. `last_revision` only hands out fresh ids.
-- **Grouping**: typing in one comment is one step until any other action (navigation, save, ...); a whole-game analysis run is one step (`begin_batch_run`/`end_batch_run`). Undo/redo are refused while a run is active.
-- **Displayed node**: undo and redo return to where the edit happened, switching games in multi-game files. Undoing an analysis run keeps the current node if it still exists.
-- Edit menu, keymap (`undo`, `redo`), cheat sheet, README and ROADMAP updated.
+## What landed in M17.3
+- **`history.rs`**: `HistoryEntry` is now `Edit` or `Replacement(LoadedGame)`. `LoadedGame` holds the store, displayed node, `store_id`, and both revisions. Limits: 200 edits, 10 replaced games; games with unsaved edits are never dropped.
+- **`state.rs`**: every replacement goes through `install_store`, which records the previous game. A late save finds its replaced game by `store_id` and updates its path and saved revision.
+- **Close guard**: `Action::RequestClose` sets `ClosePrompt` (`UnsavedGame`, `UnsavedReplacedGames`, `Saving`) or emits `Effect::CloseWindow`. After each matching save, `advance_close` re-checks what is still unsaved. `FileDialogCancelled` and `FileIoFailed` keep the window open.
+- **`main.rs`**: `wire_main_window_close` replaces the old shutdown wiring; `close_main_window` hides all windows. The overlay sits at the end of `main.slint`.
 
 ## Verification
-- Automated: headless tests in `tree.rs`, `state.rs`, and the whole-game analysis window test in `main.rs`.
-- The user passed the manual M17.2 check on 2026-12-21 (undo/redo order, comment-box `Ctrl+Z`, title `*`, greyed-out Edit menu items).
+- Automated: headless tests in `state.rs` (each replacement kind, late saves, limits, all prompt outcomes) and `headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window` in `main.rs`. Prompt layout checked in rendered snapshots.
+- **Manual check still open** (real window manager and native dialogs), `cargo run --release`:
+  1. Play `e4`, press `Ctrl+N`, then `Ctrl+Z`: `e4` is back and the title shows `*`.
+  2. Close the window: the prompt appears; `Esc` stays.
+  3. Close, `Enter`, dismiss the Save dialog: the window stays open. Repeat and save: Luft exits.
+  4. Restart, play a move, `Ctrl+N`, close: **Go Back** returns to the game; closing again with **Discard** exits.
 
 ## Next
-- **M17.3** (undo game replacement and close guard). No open blockers. `install_store` currently clears the history. When undo restores a retained store, restore its `store_id`, `saved_revision`, path and active game too (not `install_store`'s fresh id), so a save still in flight is matched. A late save for a retained, not displayed store should update that store's path and saved revision.
+- **M17.4** (event-driven engine wakeups). No open blockers.
 
 ## Open issues and gotchas
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread. It failed once, before any M17.2 change.
