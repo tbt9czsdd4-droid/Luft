@@ -31,19 +31,20 @@ use luft::{
     ShortcutScope, StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest,
     VisionWorker, WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
     effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
-    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
-    format_loss, format_node_limit_input, format_progress, format_uci_san,
-    format_visit_share_percent, hover_is_valid, hovered_preview, infer_engine_name_from_path,
-    inferred_engine_kind, nibbler_default_for_option, normalize_uci_option_override,
-    option_invalidates_analysis_cache, outside_coordinate_labels, parse_chess_url, parse_cli_args,
-    parse_engine_node_limit, parse_image_file_paste, parse_loss_input, parse_node_limit,
-    parse_smart_paste, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
-    piece_from_asset_code, piece_set_display_name, preview_arrow_layer, project_analysis_rows,
-    project_eval_graph, project_menu_state, project_move_context_menu, project_move_list,
-    project_promotion_choices, project_shortcut_cheat_sheet, project_shortcuts_overview,
-    project_squares, project_uci_option_rows, project_user_drawings, promotion_role_from_index,
-    resolve_board_theme, resolve_piece_set, sides_from_index, sides_to_index, square_to_grid,
-    step_hash_mb_bounded, threat_arrow_path, threat_banner_label, threat_position,
+    format_batch_outcome_message, format_catch_up_progress, format_cli_args,
+    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
+    format_progress, format_uci_san, format_visit_share_percent, hover_is_valid, hovered_preview,
+    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
+    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
+    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_image_file_paste,
+    parse_loss_input, parse_node_limit, parse_smart_paste, parse_spin_input,
+    parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
+    piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
+    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
+    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
+    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
+    resolve_piece_set, sides_from_index, sides_to_index, square_to_grid, step_hash_mb_bounded,
+    threat_arrow_path, threat_banner_label, threat_position,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId,
@@ -1908,6 +1909,11 @@ impl UiController {
         let banner_kind = focus.banner_kind(position);
         let banner_label = focus.banner_label(position);
         let displayed_analysis = self.current_node_analysis().cloned();
+        // The running search is still shallower than the displayed earlier analysis.
+        let catching_up = self
+            .analysis
+            .catching_up(self.state.current_node_id())
+            .filter(|_| !focus_active);
         let threat_active = self.state.show_threat();
         let threat_label = if threat_active {
             threat_banner_label(
@@ -1923,6 +1929,7 @@ impl UiController {
             let state_label = match session.state_label() {
                 "analysing" if threat_active => "threat search",
                 _ if all_excluded && !threat_active => "paused",
+                "analysing" if catching_up.is_some() => "catching up",
                 label => label,
             };
             Some(format!("{} · {state_label}", session.display_name()))
@@ -2000,10 +2007,10 @@ impl UiController {
         self.analysis_rows.clear();
         if let Some(analysis) = &displayed_analysis {
             // While the threat search runs, the threat pill carries the live progress instead.
-            let progress = if threat_active {
-                String::new()
-            } else {
-                format_progress(analysis)
+            let progress = match catching_up {
+                _ if threat_active => String::new(),
+                Some(newer) => format_catch_up_progress(analysis, newer),
+                None => format_progress(analysis),
             };
             if !progress.is_empty() {
                 status.push_str(" · ");
@@ -18303,6 +18310,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_up() {
+        use luft_core::EngineKind;
+        use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+
+        init_headless_slint_platform();
+        let dir = make_temp_test_dir("revisited_node_keeps_analysis");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: PathBuf::from("/fake/stockfish"),
+                ..EngineProfile::default()
+            })
+            .expect("add stockfish profile");
+        cfg_store.set_active_engine("sf").expect("set active");
+
+        let link = RecordingLink::default();
+        let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> = Rc::default();
+        let launched_for_factory = Rc::clone(&launched);
+        let link_for_factory = link.clone();
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                cfg_store,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+        dispatch(Action::PlayUciMove("e2e4".to_owned()));
+        dispatch(Action::PrevMove);
+        dispatch(Action::ToggleAnalysis);
+
+        let tx = launched.borrow()[0].clone();
+        let send = |lines: &[&str]| {
+            for line in lines {
+                tx.send(EngineEvent::Line(parse_line(line))).expect("send");
+            }
+            controller.borrow_mut().poll_engine(&window);
+        };
+        tx.send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+        send(&[
+            "info depth 20 multipv 1 score cp 150 nps 1000000 pv e2e4 e7e5",
+            "info depth 20 multipv 2 score cp 120 pv d2d4 d7d5",
+        ]);
+
+        // Everything the earlier analysis is shown in.
+        let shown = || {
+            let rows: Vec<_> = window
+                .get_analysis_rows()
+                .iter()
+                .map(|r| (r.uci.to_string(), r.score.to_string(), r.stat.to_string()))
+                .collect();
+            let arrows: Vec<_> = window
+                .get_engine_arrows()
+                .iter()
+                .map(|a| a.commands.to_string())
+                .collect();
+            let graph: Vec<_> = controller
+                .borrow()
+                .eval_graph
+                .points
+                .iter()
+                .map(|p| format!("{p:?}"))
+                .take(1)
+                .collect();
+            (rows, arrows, window.get_eval_bar(), graph)
+        };
+        let status = || window.get_engine_status().to_string();
+        let earlier = shown();
+        assert_eq!((earlier.0.len(), earlier.1.len()), (2, 2));
+
+        // Leaving and returning shows the earlier analysis at once, through the engine's switch
+        // and the restart from depth 1.
+        dispatch(Action::NextMove);
+        send(&["bestmove e2e4"]);
+        assert_eq!(window.get_analysis_rows().row_count(), 0);
+        dispatch(Action::PrevMove);
+        assert_eq!(shown(), earlier);
+        send(&["bestmove e7e5"]);
+        assert_eq!(shown(), earlier);
+        send(&["info depth 7 multipv 1 score cp -80 nps 1200000 pv a2a3 e7e5"]);
+        assert_eq!(shown(), earlier);
+        assert_eq!(
+            status(),
+            "Stockfish 17 · catching up · depth 7 of 20 · 1.2M n/s"
+        );
+
+        // Once as deep, the new search takes over.
+        send(&[
+            "info depth 20 multipv 1 score cp 90 nps 1200000 pv g1f3 d7d5",
+            "info depth 20 multipv 2 score cp 80 pv c2c4 e7e5",
+        ]);
+        let newer = shown();
+        assert_eq!(newer.0[0].0, "g1f3");
+        assert_ne!(newer.1, earlier.1);
+        assert_ne!(newer.2, earlier.2);
+        assert_ne!(newer.3, earlier.3);
+        assert_eq!(status(), "Stockfish 17 · analysing · depth 20 · 1.2M n/s");
+
+        // Pausing while catching up returns to the deeper analysis, not to the shallow restart.
+        dispatch(Action::ToggleAnalysis);
+        send(&["bestmove g1f3"]);
+        dispatch(Action::ToggleAnalysis);
+        send(&["info depth 3 multipv 1 score cp 1 pv a2a3"]);
+        dispatch(Action::ToggleAnalysis);
+        send(&["bestmove a2a3"]);
+        assert_eq!(shown(), newer);
+        assert_eq!(status(), "Stockfish 17 · idle · depth 20");
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Live latency check on a real event loop (opt-in via `--ignored`). Prints navigation to
     /// first arrow, the duration of a warm 40-ply batch at 100 ms/move, and idle wakeups.
     /// Path: `LUFT_TEST_STOCKFISH`.
@@ -18423,6 +18574,12 @@ mod tests {
             run_until(&tasks, Duration::from_secs(5), &|| arrows() > 0);
             latencies.push(start.elapsed());
             first_counts.push(arrows());
+        }
+        // Revisited nodes show their earlier arrows at once and never flash empty.
+        for _ in 0..10 {
+            dispatch(Action::NextMove);
+            run_until(&tasks, Duration::from_millis(400), &|| arrows() == 0);
+            assert!(arrows() > 0, "a revisited position lost its arrows");
         }
         latencies.sort_unstable();
         println!(

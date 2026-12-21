@@ -1,24 +1,24 @@
-# Handoff: 2026-12-21, M17.4 done (event-driven engine wakeups)
+# Handoff: 2026-12-21, M17.5 done (earlier analysis kept on revisited nodes)
 
 ## State
-- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.4` complete, `M17.5`-`M17.6` open. **M18: Everyday Comfort** follows.
-- Release baseline: **v0.1.10** (M16 complete). M17.1-M17.4 are committed but not released.
+- Milestone: **M17: Safe & Instant**, `M17.1`-`M17.5` complete, only `M17.6` open. **M18: Everyday Comfort** follows after the milestone gate.
+- Release baseline: **v0.1.10** (M16 complete). M17.1-M17.5 are committed but not released.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed in M17.4
-- **`crates/engine/src/wake.rs`**: `EngineWaker` (coalesced callback, `begin_drain`/`mute`/`unmute`) and `EventSender`, used by `EngineProcess::spawn_with_waker` and `BatchRunner::spawn`. `bestmove`, ready, failures, and batch end always wake; other output is muted between repaints.
-- **`crates/app/src/repaint.rs`**: `RepaintThrottle` (120 ms; the first result of a new search skips it).
-- **`main.rs`**: the 150 ms poll timer and `engine_idle_flush_pending` are gone. The waker posts the Slint callback `engine-output-ready` -> `on_engine_output` (drain, then paint or hold back); the one-shot `engine_repaint_timer` -> `on_engine_repaint_due`. `drain_engine` collects stale UI parts in `EngineRefresh`; `paint_engine_output` repaints them. Batch board-following is applied only when painting.
-- `poll_engine` is now a test-only helper (drain + paint at once).
+## What landed in M17.5
+- **`crates/app/src/analysis.rs`**: for alpha-beta engines, a new search of an already analysed node collects in `AnalysisCache::catching_up`. `get()` (rows, arrows, eval bar, graph) keeps the earlier entry until the new search is as deep in every line, or completes. A stopped or lost search that has not caught up is dropped.
+- **`main.rs`** `sync_analysis_view`: the header shows `catching up · depth 12 of 24 · 1.2M n/s` meanwhile.
+- Unchanged: MCTS, `searchmoves`, threat searches, and the `clear()` calls on engine switch, eval-affecting options, and `MultiPV`.
 
 ## Verification
-- Automated: `wake.rs`, `repaint.rs`, a mock-engine test in `process.rs`, and `headless_engine_wakeups_drive_search_and_throttled_repaints` in `main.rs`.
-- Live (`live_engine_latency`, release, Stockfish, 3 threads): navigation to first arrow 0.5 ms median, excluding rendering (target < 50 ms); warm 40-ply batch at 100 ms/move 4.1 s (target < 4.6 s); 0 idle wakeups. Lc0 also passes (62 ms median).
-- Real window in a virtual compositor: analysis starts, updates, and stops; main thread shows no activity at idle.
-- **Pending:** the user's manual check of M17.4 (navigation feel, whole-game analysis with Follow).
+- Automated: new cache tests in `analysis.rs`, and `headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_up` in `main.rs`.
+- Live (`live_engine_latency`, release, Stockfish, 3 threads): 10 revisited nodes never lost their arrows; navigation to first arrow 0.45 ms median; warm 40-ply batch 4.1 s; 0 idle wakeups.
+- **Pending:** the user's manual checks in a real window:
+  - M17.5: `cargo run --release`, open a game, press `Space`, wait for depth ~25, press Right, wait a few seconds, press Left. Lines, arrows, bar, and graph appear at once and stay; the header reads "catching up" until the old depth is reached.
+  - M17.4: navigation feel, whole-game analysis with Follow.
 
 ## Next
-- **M17.5** (keep earlier analysis when revisiting a node). No open blockers. `AnalysisCache::apply` clears alpha-beta entries on `Started`; `DrainReport::result_received` and `RepaintThrottle` decide when the first result is painted.
+- **M17.6** (leaner release profile). No open blockers. Measure binary size, clean build time, and `perf_stress_benchmark` before and after. It is the last M17 task: afterwards run the milestone gate (`Done when:` line) and wait for the user's review.
 
 ## Open issues and gotchas
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread.

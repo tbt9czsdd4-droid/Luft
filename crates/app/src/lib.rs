@@ -38,10 +38,10 @@ pub mod vision_worker;
 pub use action::Action;
 pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, SearchFocus,
-    SearchFocusBannerKind, THREAT_PV_PLIES, canonicalize_legal_uci, format_count, format_lc0_stats,
-    format_progress, format_san_line, format_score, format_score_for, format_uci_san,
-    project_analysis_rows, san_line_moves, threat_banner_label, threat_position,
-    threat_unavailable_reason,
+    SearchFocusBannerKind, THREAT_PV_PLIES, canonicalize_legal_uci, format_catch_up_progress,
+    format_count, format_lc0_stats, format_progress, format_san_line, format_score,
+    format_score_for, format_uci_san, project_analysis_rows, san_line_moves, threat_banner_label,
+    threat_position, threat_unavailable_reason,
 };
 pub use animation::{
     AnimatedPiece, AnimatedSpriteView, AnimationChange, AnimationPolicy, AnimationTick,

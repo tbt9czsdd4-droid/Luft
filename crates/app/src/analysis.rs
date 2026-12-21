@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use luft_core::{Color, EngineKind, Eval, NodeId, NullMoveError, PositionState, Score};
-use luft_engine::{SearchAction, SearchId, SearchKind, VerboseMoveStats, VerboseTarget};
+use luft_engine::{SearchAction, SearchEnd, SearchId, SearchKind, VerboseMoveStats, VerboseTarget};
 
 /// One candidate move: an `info ... pv` line and, for MCTS engines, its verbose statistics.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,16 +154,32 @@ impl NodeAnalysis {
         };
         &mut self.lines[index]
     }
+
+    /// Whether this newer alpha-beta search is at least as deep as `shown` in every line, so
+    /// showing it instead loses nothing.
+    fn has_caught_up_with(&self, shown: &Self) -> bool {
+        self.depth > shown.depth
+            || shown.lines.iter().all(|old| {
+                self.lines
+                    .iter()
+                    .any(|new| new.multipv == old.multipv && new.depth >= old.depth)
+            })
+    }
 }
 
 /// Analysis of every searched node of the current game, for one engine.
 ///
 /// Restricted (`searchmoves`) and null-move threat searches are stored in dedicated transient
 /// slots so they never overwrite or pollute normal per-node cache entries.
+///
+/// An alpha-beta engine restarts from depth 1 when a node is revisited. Its new search is
+/// collected in the `catching_up` slot, and [`AnalysisCache::get`] keeps returning the earlier
+/// analysis until the new one is as deep or has completed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysisCache {
     kind: EngineKind,
     nodes: HashMap<NodeId, NodeAnalysis>,
+    catching_up: Option<(NodeId, NodeAnalysis)>,
     restricted: Option<(NodeId, NodeAnalysis)>,
     threat: Option<(NodeId, NodeAnalysis)>,
 }
@@ -180,6 +196,7 @@ impl AnalysisCache {
         Self {
             kind: EngineKind::AlphaBeta,
             nodes: HashMap::new(),
+            catching_up: None,
             restricted: None,
             threat: None,
         }
@@ -189,6 +206,7 @@ impl AnalysisCache {
     /// threat analyses.
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.catching_up = None;
         self.restricted = None;
         self.threat = None;
     }
@@ -215,6 +233,15 @@ impl AnalysisCache {
     #[must_use]
     pub fn get(&self, node: NodeId) -> Option<&NodeAnalysis> {
         self.nodes.get(&node)
+    }
+
+    /// The newer search of `node` that is still shallower than the analysis returned by
+    /// [`Self::get`], if any.
+    #[must_use]
+    pub fn catching_up(&self, node: NodeId) -> Option<&NodeAnalysis> {
+        self.catching_up
+            .as_ref()
+            .and_then(|(n, entry)| (*n == node).then_some(entry))
     }
 
     /// Transient `searchmoves`-restricted analysis for `node`, if the latest restricted search
@@ -252,15 +279,21 @@ impl AnalysisCache {
             SearchAction::Started { search, node, kind } => {
                 match kind {
                     SearchKind::Normal => {
+                        self.catching_up = None;
                         let entry = self
                             .nodes
                             .entry(*node)
                             .or_insert_with(|| NodeAnalysis::new(engine_kind));
-                        if engine_kind == EngineKind::AlphaBeta {
-                            // Alpha-beta restarts from depth 1 (refilled from the hash at once);
-                            // MCTS engines reuse their tree, so their lines stay valid.
-                            *entry = NodeAnalysis::new(engine_kind);
-                        }
+                        // Alpha-beta restarts from depth 1, so its new lines wait until they are
+                        // as good as the known ones; MCTS engines reuse their tree and go on.
+                        let entry =
+                            if engine_kind == EngineKind::AlphaBeta && !entry.lines.is_empty() {
+                                entry.running = false;
+                                let newer = NodeAnalysis::new(engine_kind);
+                                &mut self.catching_up.insert((*node, newer)).1
+                            } else {
+                                entry
+                            };
                         entry.search = Some(*search);
                         entry.running = true;
                     }
@@ -282,10 +315,21 @@ impl AnalysisCache {
                 Some(*node)
             }
             SearchAction::Ended {
-                search, node, kind, ..
+                search,
+                node,
+                kind,
+                end,
             } => {
                 let entry = self.current_entry(*node, *search, *kind)?;
                 entry.running = false;
+                if *kind == SearchKind::Normal
+                    && let Some((node, newer)) = self.catching_up.take()
+                    && matches!(end, SearchEnd::Completed { .. })
+                    && !newer.lines.is_empty()
+                {
+                    // A finished search is the final word; an interrupted one is dropped.
+                    self.nodes.insert(node, newer);
+                }
                 Some(*node)
             }
             SearchAction::Info(info) => {
@@ -311,6 +355,9 @@ impl AnalysisCache {
                 line.eval = info.eval.or(line.eval);
                 line.depth = raw.depth;
                 line.seldepth = raw.seldepth;
+                if info.kind == SearchKind::Normal {
+                    self.show_newer_if_caught_up();
+                }
                 Some(info.node)
             }
             SearchAction::VerboseStats(verbose) => {
@@ -329,6 +376,17 @@ impl AnalysisCache {
         }
     }
 
+    /// Replaces the shown analysis with the newer search once that is as deep.
+    fn show_newer_if_caught_up(&mut self) {
+        if let Some((node, newer)) = self.catching_up.take_if(|(node, newer)| {
+            self.nodes
+                .get(node)
+                .is_none_or(|shown| newer.has_caught_up_with(shown))
+        }) {
+            self.nodes.insert(node, newer);
+        }
+    }
+
     /// The entry of `(node, kind)`, if `search` is its latest search.
     fn current_entry(
         &mut self,
@@ -337,10 +395,11 @@ impl AnalysisCache {
         search_kind: SearchKind,
     ) -> Option<&mut NodeAnalysis> {
         match search_kind {
-            SearchKind::Normal => self
-                .nodes
-                .get_mut(&node)
-                .filter(|entry| entry.search == Some(search)),
+            SearchKind::Normal => match &mut self.catching_up {
+                Some((n, entry)) if *n == node => Some(entry),
+                _ => self.nodes.get_mut(&node),
+            }
+            .filter(|entry| entry.search == Some(search)),
             SearchKind::Restricted => self
                 .restricted
                 .as_mut()
@@ -465,6 +524,20 @@ pub fn format_progress(analysis: &NodeAnalysis) -> String {
         }
     }
     if let Some(nps) = analysis.nps.filter(|_| analysis.running) {
+        parts.push(format!("{} n/s", format_count(nps)));
+    }
+    parts.join(" · ")
+}
+
+/// Progress of a search that is still shallower than the shown analysis:
+/// `depth 12 of 24 · 1.2M n/s`.
+#[must_use]
+pub fn format_catch_up_progress(shown: &NodeAnalysis, newer: &NodeAnalysis) -> String {
+    let mut parts = Vec::new();
+    if let Some(target) = shown.depth {
+        parts.push(format!("depth {} of {target}", newer.depth.unwrap_or(0)));
+    }
+    if let Some(nps) = newer.nps {
         parts.push(format!("{} n/s", format_count(nps)));
     }
     parts.join(" · ")
@@ -1021,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn alpha_beta_lines_fill_multipv_slots_and_restart_clears_them() {
+    fn alpha_beta_lines_fill_multipv_slots() {
         let mut cache = AnalysisCache::new();
         let (node, search) = started(&mut cache);
         cache.apply(&info(
@@ -1064,12 +1137,157 @@ mod tests {
             end: SearchEnd::Stopped,
         });
         assert!(!cache.get(node).expect("analysis").running);
+    }
+
+    fn start(cache: &mut AnalysisCache, node: NodeId, search: SearchId) {
         cache.apply(&SearchAction::Started {
             search,
             node,
             kind: SearchKind::Normal,
         });
-        assert!(cache.get(node).expect("analysis").lines.is_empty());
+    }
+
+    fn end(cache: &mut AnalysisCache, node: NodeId, search: SearchId, end: SearchEnd) {
+        cache.apply(&SearchAction::Ended {
+            search,
+            node,
+            kind: SearchKind::Normal,
+            end,
+        });
+    }
+
+    fn completed() -> SearchEnd {
+        SearchEnd::Completed {
+            best: Some("e2e4".to_owned()),
+            ponder: None,
+        }
+    }
+
+    /// A stopped depth 12 search with two lines, then a second search of the same node.
+    fn revisited(cache: &mut AnalysisCache) -> (NodeId, SearchId, NodeAnalysis) {
+        let ids = mint_search_ids(2);
+        let node = GameTree::new().root();
+        start(cache, node, ids[0]);
+        for line in [
+            "info depth 12 multipv 1 score cp 30 pv e2e4 e7e5",
+            "info depth 12 multipv 2 score cp 20 pv d2d4 d7d5",
+        ] {
+            cache.apply(&info(node, ids[0], line));
+        }
+        end(cache, node, ids[0], SearchEnd::Stopped);
+        let earlier = cache.get(node).expect("analysis").clone();
+        start(cache, node, ids[1]);
+        (node, ids[1], earlier)
+    }
+
+    #[test]
+    fn revisited_node_keeps_earlier_lines_until_every_line_is_as_deep() {
+        let mut cache = AnalysisCache::new();
+        let (node, search, earlier) = revisited(&mut cache);
+        assert_eq!(cache.get(node), Some(&earlier));
+        let newer = cache.catching_up(node).expect("catching up");
+        assert_eq!(format_catch_up_progress(&earlier, newer), "depth 0 of 12");
+
+        for line in [
+            "info depth 11 multipv 1 score cp 40 nps 1200000 pv c2c4 e7e5",
+            "info depth 11 multipv 2 score cp 35 pv g1f3 d7d5",
+            "info depth 12 currmove c2c4 currmovenumber 1",
+            // Only the first of two lines is as deep yet.
+            "info depth 12 multipv 1 score cp 41 pv c2c4 e7e5",
+        ] {
+            assert_eq!(cache.apply(&info(node, search, line)), Some(node));
+            assert_eq!(cache.get(node), Some(&earlier), "after {line}");
+        }
+        let newer = cache.catching_up(node).expect("catching up");
+        assert_eq!(
+            format_catch_up_progress(&earlier, newer),
+            "depth 12 of 12 · 1.2M n/s"
+        );
+
+        cache.apply(&info(
+            node,
+            search,
+            "info depth 12 multipv 2 score cp 36 pv g1f3 d7d5",
+        ));
+        assert!(cache.catching_up(node).is_none());
+        let shown = cache.get(node).expect("analysis");
+        assert_eq!((shown.search, shown.running), (Some(search), true));
+        assert_eq!(shown.best_line().expect("line").first_move, "c2c4");
+        assert_eq!(shown.lines.len(), 2);
+
+        // From here on the search updates the shown lines directly.
+        cache.apply(&info(
+            node,
+            search,
+            "info depth 13 multipv 1 score cp 50 pv b1c3 e7e5",
+        ));
+        let shown = cache.get(node).expect("analysis");
+        assert_eq!(shown.best_line().expect("line").first_move, "b1c3");
+    }
+
+    #[test]
+    fn deeper_search_with_fewer_lines_still_replaces_the_earlier_one() {
+        let mut cache = AnalysisCache::new();
+        let (node, search, _) = revisited(&mut cache);
+        cache.apply(&info(
+            node,
+            search,
+            "info depth 13 multipv 1 score cp 41 pv c2c4 e7e5",
+        ));
+        assert!(cache.catching_up(node).is_none());
+        assert_eq!(cache.get(node).expect("analysis").lines.len(), 1);
+    }
+
+    #[test]
+    fn unfinished_shallower_search_is_dropped_and_a_finished_one_is_shown() {
+        let shallow = "info depth 5 multipv 1 score cp 1 pv c2c4 e7e5";
+        for (reason, replaces) in [
+            (SearchEnd::Stopped, false),
+            (SearchEnd::Lost, false),
+            (completed(), true),
+        ] {
+            let mut cache = AnalysisCache::new();
+            let (node, search, earlier) = revisited(&mut cache);
+            cache.apply(&info(node, search, shallow));
+            end(&mut cache, node, search, reason.clone());
+            assert!(cache.catching_up(node).is_none());
+            let shown = cache.get(node).expect("analysis");
+            assert!(!shown.running);
+            assert_eq!(shown != &earlier, replaces, "{reason:?}");
+        }
+
+        // A search that finishes without a line has nothing better to show.
+        let mut cache = AnalysisCache::new();
+        let (node, search, earlier) = revisited(&mut cache);
+        end(&mut cache, node, search, completed());
+        assert_eq!(cache.get(node), Some(&earlier));
+    }
+
+    #[test]
+    fn clearing_the_cache_also_forgets_a_search_that_is_catching_up() {
+        let mut cache = AnalysisCache::new();
+        let (node, search, _) = revisited(&mut cache);
+        cache.clear();
+        assert!(cache.get(node).is_none());
+        assert!(cache.catching_up(node).is_none());
+        let line = "info depth 20 multipv 1 score cp 1 pv c2c4";
+        assert_eq!(cache.apply(&info(node, search, line)), None);
+
+        // The next search has nothing to catch up with.
+        start(&mut cache, node, search);
+        assert!(cache.catching_up(node).is_none());
+        assert!(cache.get(node).expect("analysis").running);
+    }
+
+    #[test]
+    fn mcts_restart_keeps_updating_the_shown_lines() {
+        let mut cache = AnalysisCache::new();
+        cache.set_kind(EngineKind::Mcts);
+        let (node, search, _) = revisited(&mut cache);
+        assert!(cache.catching_up(node).is_none());
+        let shown = cache.get(node).expect("analysis");
+        assert_eq!((shown.search, shown.running), (Some(search), true));
+        assert_eq!(shown.lines.len(), 2);
     }
 
     #[test]
