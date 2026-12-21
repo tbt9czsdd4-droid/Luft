@@ -215,6 +215,38 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ---
 
+## M17: Safe & Instant
+
+*(Scope: no silent loss of user work, and engine feedback that feels immediate, with zero new crates and zero idle wakeups preserved. Baselines from the 2026-12-21 audit (Stockfish, 3 threads): 229 ms median from navigation to first arrow at the 150 ms engine poll versus 46 ms at 30 ms; 40-ply warm batch at 100 ms/move 6.2 s versus 4.3 s at a 5 ms poll.)*
+
+- [ ] **M17.1** Fix the save-completion race (`crates/app`): `handle_pgn_saved` must only assign the file path and clear `dirty` when the completed save belongs to the currently loaded store, so replacing the game while a direct save or Save As dialog is in flight can never make the next `Ctrl+S` overwrite the old file with the new game; add regression tests for `SavePgn` and `SavePgnAs` followed by New Game, Open, and paste, and for edits made to the same store while saving.
+- [ ] **M17.2** Undo/redo for game edits (`crates/app`, `crates/core`): add `Action::Undo`/`Redo` (proposed `Ctrl+Z`/`Ctrl+Shift+Z`; confirm with the user) with a bounded history covering added moves, deletions, promotions, comments, NAGs, drawings, and auto-annotation removal, coalescing consecutive typing in one comment and grouping a whole-game analysis run into one step; restore the displayed node, keep `dirty` correct relative to the last save, leave text-field undo untouched, and guarantee cached analysis is never shown for a reused `NodeId`; add Edit menu entries, keymap/cheat-sheet entries, and headless tests.
+- [ ] **M17.3** Undo game replacement & close guard (`crates/app`): make New Game, Open, Smart Paste, link import, and Board Editor load undoable by retaining the previous store (including file path, active game, and `dirty` state) instead of showing confirmation dialogs, and prompt **Save / Discard / Cancel** only when closing the window with unsaved changes (closing after a successful save; staying open if the save fails or is cancelled), with headless tests.
+- [ ] **M17.4** Event-driven engine wakeups (`crates/engine`, `crates/app`): replace the fixed 150 ms engine poll with a coalesced UI wakeup sent by the engine worker through a UI-agnostic callback, so `bestmove` -> next `go` transitions run immediately for interactive and warm batch searches; paint the first result of a new position at once and throttle later repaints to ~100–150 ms; update the timer rule in `AGENTS.md`, and test coalescing, throttling, and zero wakeups at idle.
+- [ ] **M17.5** Keep earlier analysis when revisiting a node (`crates/app`): for alpha-beta engines, keep showing the cached lines, arrows, eval bar, and graph point until the new search reaches the cached depth (or finishes) instead of clearing them on `Started`, with the header making clear that the search is catching up; still invalidate on engine switch, eval-affecting option changes, and `MultiPV` changes, and leave MCTS, `searchmoves`, and threat behaviour unchanged, with deterministic tests.
+- [ ] **M17.6** Leaner release profile (`Cargo.toml`): enable `strip`, `lto = "fat"`, and `codegen-units = 1` for release builds, confirm all three packaging scripts and the release workflow still work, and record binary size, build time, and the `perf_stress_benchmark` result before and after (audit: 59 MB unstripped, 43 MB stripped, 36 MB stripped with LTO; clean build 79 s -> 175 s).
+
+**Done when:** No New Game, open, paste, import, delete, or window close can silently lose unsaved work or redirect a save to the wrong file; the first arrow after navigating appears in under ~50 ms median with Stockfish; a warm 40-ply batch at 100 ms/move finishes in under ~4.6 s; revisited nodes never flash empty; and idle wakeups remain at zero.
+
+---
+
+## M18: Everyday Comfort
+
+*(Scope: small usability improvements for reviewing real games, without databases, online explorers, tabs, or new crates. `main.rs` is split first because every later task touches it. Confirm new shortcuts, config keys, and visual placement with the user before implementing each task.)*
+
+- [ ] **M18.1** Split `main.rs`, part 1 (`crates/app`): move the ~8,600 lines of tests and the callback wiring (`wire_*` functions) out of `main.rs` into focused modules, as pure code moves with no behaviour change and the same set of tests passing.
+- [ ] **M18.2** Split `main.rs`, part 2 (`crates/app`): move `UiController` method groups (engine/batch, preferences, Board Editor/vision, board/move-list sync, import/file I/O) into separate modules, leaving `main.rs` with startup and shared types, again without behaviour changes.
+- [ ] **M18.3** Resizable side panel (`crates/app`, `ui/main.slint`): replace the fixed 340 px cap with a draggable divider that has sensible minimum board and panel sizes, resets on double-click, and persists its width in `[window]` via `patch_config_file`; let engine lines and the status text use the extra width.
+- [ ] **M18.4** Players, result & clocks (`crates/app`, `ui/main.slint`): show a compact name/rating line for each side beside the board, following board flips, with the result and the clock at the displayed node from `[%clk]`; hide it cleanly when the data is missing, and add a persisted on/off toggle in Preferences and the View menu.
+- [ ] **M18.5** Jump to next/previous mistake (`crates/app`): add remappable actions and Navigate menu entries that step through main-line moves marked `?!`, `?`, or `??` (manual or generated), with a short status note when there are none, and headless tests.
+- [ ] **M18.6** Faster multi-game files (`crates/app`, `ui/main.slint`): add remappable next/previous game actions and a type-to-filter field in the game picker (players, event, date, result) with keyboard selection, staying responsive on a 1,000-game PGN.
+- [ ] **M18.7** Open PGNs from outside the app (`crates/app`, `assets/`, `scripts/`): accept a PGN path as a command-line argument, loaded off the UI thread with friendly errors, and register the PGN file type for Linux (`MimeType`, `Exec=luft %f`); investigate macOS and Windows "Open with" and window file drop, documenting anything Slint does not support.
+- [ ] **M18.8** One-click engine setup (`crates/app`, `ui/preferences.slint`): when no engine is configured, look for Stockfish and Lc0 on `PATH` and in common install folders off the UI thread and offer to add them, never adding or launching one without a click; suggest `Threads` and `Hash` values based on the machine for new alpha-beta profiles, shown before they are applied.
+
+**Done when:** `main.rs` contains only startup and shared types; the side panel resizes and remembers its width; an imported game shows players, result, and clocks; mistakes and games can be stepped through from the keyboard; `luft game.pgn` opens the file; and a fresh install with Stockfish on `PATH` can start analysing without browsing for a binary.
+
+---
+
 ## Technical and Product Reference
 
 ### Product principles & scope

@@ -12,11 +12,12 @@
 - **Verification:** `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh` green; user passed all M16.2 visual checks and M16 milestone gate.
 
 ## Next
-- No unchecked milestones remain in `ROADMAP.md`. Decide the next milestone with the user.
+- **M17.1** (save-completion race, a confirmed data-loss bug): `handle_pgn_saved` in `crates/app/src/state.rs` assigns the saved path to whichever store is loaded. Then continue through **M17: Safe & Instant** and **M18: Everyday Comfort** (user-approved after the 2026-12-21 audit).
+- Confirm the undo/redo shortcuts with the user before M17.2.
 
 ## Open issues and gotchas
 - `AGENTS.md` is ~1,260 words, slightly over the ~1,200 target.
-- Deferred post-v1 ideas: local Polyglot `.bin` opening book explorer (Layer 2), M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, CLI file arg, unsaved-changes close guard, undo/redo.
+- Deferred post-v1 ideas: local Polyglot `.bin` opening book explorer (Layer 2), M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
 
 ## How to run
 - `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`
