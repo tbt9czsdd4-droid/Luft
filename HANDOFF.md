@@ -6,21 +6,18 @@
 - Build and tests: green (`./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, which fails `bundled_app_icon_assets_and_desktop_targets_are_valid`. Run `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`, or ask the user to refresh or remove that install. It is not a code bug.
 
 ## What landed in M15.4
-- **Shortcuts (user-confirmed):** `T` → `ToggleThreat`, `X` → `ExcludeTopSearchMove`, `Shift+X` → `ClearSearchFocus`. Ids `toggle_threat`, `exclude_top_search_move` and `clear_search_focus` are in `shortcut_catalog()` (`crates/app/src/keymap.rs`, Engine & Analysis section). That one catalog drives the `Keymap`, Preferences → Shortcuts (remappable, persisted under `[shortcuts]`) and the `?` cheat sheet.
-- **Menu hints:** `MenuShortcuts` gained `exclude-top-search-move`, `clear-search-focus` and `show-threat` (`ui/main.slint` + `sync_menu_shortcuts` in `main.rs`). The three commands left the menu-only list in `menu_command_ids_round_trip_and_match_keymap_actions`.
-- **Tests:** keymap test covers the new chords (Shift+uppercase `X`, text-focus suppression). The existing headless tests now drive `X`, `Shift+X` and `T` through the real key handler. The new `headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts` replays real recordings (`tests/fixtures/uci/*_searchmoves_threat.txt`, documented in the fixture README) through the UI: Focus g6/Qe7/Nh6 sends `go infinite searchmoves d8e7 g7g6 g8h6`, and rows and arrows stay within the focus (Lc0's `N: 0` verbose rows for other moves do not leak). Then `T` sends the null-move FEN and shows the crimson top arrow and `Threat: 4. Qxf7# · #1`. Neither step changes the tree or the normal cache.
-- **Live engines:** both recordings were made against `/usr/bin/stockfish` (SF 19) and the local Lc0 v0.33 + BT4 net. Both honour `searchmoves` and find `h5f7` mate 1 in the threat position.
-- **Docs:** README feature bullet + shortcut rows; ROADMAP shortcut table; AGENTS Decisions log (M15 entry), with the M12 entry trimmed.
-
-## Visual check (M15.4)
-- **Passed with the user**: `X`/`Shift+X`/`T` on 1.e4 e5 2.Qh5 Nc6 3.Bc4 with Stockfish and Lc0, the Engine menu hints, the `?` cheat sheet and Preferences → Shortcuts.
+- **Shortcuts:** `T` → `ToggleThreat`, `X` → `ExcludeTopSearchMove`, `Shift+X` → `ClearSearchFocus` in `shortcut_catalog()` (`crates/app/src/keymap.rs`), wired to `MenuShortcuts`, Preferences → Shortcuts, and `?` cheat sheet.
+- **Tests:** keymap & headless tests drive `X`, `Shift+X`, and `T`; `headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts` replays real Stockfish 19 and Lc0 v0.33 recordings (`tests/fixtures/uci/*_searchmoves_threat.txt`) verifying `searchmoves` focus filtering and `T` null-move crimson threat arrow without touching tree or cache.
+- **Docs & visual check:** README, ROADMAP, and AGENTS updated; user passed all M15.4 visual checks.
 
 ## Next
-- No milestone after M15 is defined in `ROADMAP.md`: decide the next milestone with the user before coding.
+- Start **M16.1** (Offline ECO Opening Classification: core `OpeningIndex` + bundled CC0 Lichess `chess-openings` dataset in `crates/core` and `assets/openings/`).
+- No open user blockers for `M16.1`. Note: online opening explorers are permanently excluded per project philosophy; local Polyglot `.bin` book browsing (Layer 2) is deferred.
+- Before/during `M16.2`, confirm the exact UI placement of the passive `ECO · Opening Name` strip and config section name with the user if anything is ambiguous.
 
 ## Open issues and gotchas
 - AGENTS.md is ~1,230 words, slightly over the ~1,200 target.
-- Deferred post-v1 ideas: M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, CLI file arg, unsaved-changes close guard, undo/redo.
+- Deferred post-v1 ideas: local Polyglot `.bin` opening book explorer (Layer 2), M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, CLI file arg, unsaved-changes close guard, undo/redo.
 
 ## How to run
 - `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`

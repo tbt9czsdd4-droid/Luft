@@ -202,6 +202,19 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ---
 
+## M16: Offline ECO Opening Classification
+
+*(Scope: strictly offline, zero-database, zero-new-crate opening name recognition using the public-domain CC0 Lichess `chess-openings` dataset and `shakmaty`'s built-in Polyglot Zobrist hashing for automatic transposition detection — zero network traffic, zero startup penalty, zero idle wakeups. Online opening explorers are explicitly out of scope per Luft's offline-first philosophy; local Polyglot `.bin` opening book browsing / Layer 2 is deferred to a future post-v1 milestone.)*
+
+- [ ] **M16.1** Core ECO opening classifier & bundled CC0 dataset (`crates/core`, `assets/openings/`): bundle the CC0 Lichess `chess-openings` TSV dataset into `assets/openings/` (with its licence file in `assets/licenses/`), and implement a pure, UI-free, transposition-aware `OpeningIndex` in `crates/core` keyed by `shakmaty::zobrist::Zobrist64` (`EnPassantMode::Legal`) with a `GameTree` deepest-match lookup helper (walking from the active node back to root so leaving book preserves the last named opening, and returning `None` cleanly for unmatched/custom/Chess960 positions), with deterministic offline unit tests covering standard lines, transpositions, out-of-book persistence, Chess960, and malformed input handling.
+- [ ] **M16.2** Passive ECO opening strip, config toggle, packaging & visual verification (`crates/app`, `ui/main.slint`, `ui/preferences.slint`, `.github/workflows/`, `README.md`): lazily load `assets/openings/` via `locate_bundled_assets` (keeping startup fast and idle wakeups at 0), add a backward-compatible `show_opening_name` TOML preference (default `true`, persisted via `patch_config_file`) exposed in Preferences/View, render a subtle passive 1-line `ECO · Opening Name` strip in the right panel (hidden cleanly when unmatched), ensure `assets/openings/` and its CC0 licence are packaged across Linux, macOS, and Windows releases, document offline ECO recognition in `README.md`, and complete visual verification with the user.
+
+*(Deferred: local Polyglot `.bin` opening book reader & collapsible explorer drawer — Layer 2.)*
+
+**Done when:** Stepping through a standard game displays the accurate ECO code and opening name offline (including across transpositions and after leaving book), hides cleanly on unmatched/Chess960 positions, can be toggled via Preferences/View and persisted in `config.toml`, ships with its CC0 licence in all release packages, and keeps startup fast with zero idle wakeups and zero network calls.
+
+---
+
 ## Technical and Product Reference
 
 ### Product principles & scope
