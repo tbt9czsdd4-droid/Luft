@@ -115,7 +115,24 @@ if [[ ! -f "$APP_ASSETS_DIR/models/chess_piece_cnn_v1.lvis" || ! -f "$APP_ASSETS
     echo "error: bundled vision model or LICENSE missing from $APP_ASSETS_DIR/models" >&2
     exit 1
 fi
+if [[ -d "$ASSETS_SRC/openings" ]]; then
+    cp -R "$ASSETS_SRC/openings" "$APP_ASSETS_DIR/openings"
+fi
+for vol in a b c d e; do
+    if [[ ! -f "$APP_ASSETS_DIR/openings/${vol}.tsv" ]]; then
+        echo "error: bundled ECO opening volume ${vol}.tsv missing from $APP_ASSETS_DIR/openings" >&2
+        exit 1
+    fi
+done
+if [[ ! -f "$APP_ASSETS_DIR/openings/LICENSE" ]]; then
+    echo "error: bundled ECO openings LICENSE missing from $APP_ASSETS_DIR/openings" >&2
+    exit 1
+fi
 cp -R "$ASSETS_SRC/licenses" "$APP_ASSETS_DIR/licenses"
+if [[ ! -f "$APP_ASSETS_DIR/licenses/CC0-1.0.txt" ]]; then
+    echo "error: CC0-1.0.txt missing from $APP_ASSETS_DIR/licenses" >&2
+    exit 1
+fi
 
 mkdir -p "$DESKTOP_DIR"
 # Use an absolute Exec path for non-system prefixes so desktop launchers find Luft

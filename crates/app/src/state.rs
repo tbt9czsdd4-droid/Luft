@@ -18,7 +18,9 @@ use crate::action::Action;
 use crate::analysis::{SearchFocus, threat_unavailable_reason};
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
-use crate::config::{AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, ScorePov};
+use crate::config::{
+    AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, OpeningNamePosition, ScorePov,
+};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
@@ -179,6 +181,8 @@ pub struct AppState {
     show_next_move_arrow: bool,
     show_eval_bar: bool,
     eval_bar_side: EvalBarSide,
+    show_opening_name: bool,
+    opening_name_position: OpeningNamePosition,
     score_pov: ScorePov,
     fast_image_paste: bool,
     analysis_enabled: bool,
@@ -229,6 +233,8 @@ impl AppState {
             show_next_move_arrow: false,
             show_eval_bar: true,
             eval_bar_side: EvalBarSide::default(),
+            show_opening_name: true,
+            opening_name_position: OpeningNamePosition::default(),
             score_pov: ScorePov::default(),
             fast_image_paste: false,
             analysis_enabled: false,
@@ -252,6 +258,8 @@ impl AppState {
         let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
         self.show_eval_bar = show_eval_bar;
         self.eval_bar_side = eval_bar_side;
+        self.show_opening_name = config.general.show_opening_name;
+        self.opening_name_position = config.general.opening_name_position;
         self.fast_image_paste = config.general.fast_image_paste;
         self.board_coordinates = config.board.coordinates;
         self.highlight_last_move = config.board.highlight_last_move;
@@ -500,6 +508,16 @@ impl AppState {
     /// Which side of the board the evaluation bar sits on.
     pub const fn eval_bar_side(&self) -> EvalBarSide {
         self.eval_bar_side
+    }
+
+    /// Whether the passive ECO opening name strip is shown in the move panel.
+    pub const fn show_opening_name(&self) -> bool {
+        self.show_opening_name
+    }
+
+    /// Placement of the passive ECO opening name strip relative to the move list.
+    pub const fn opening_name_position(&self) -> OpeningNamePosition {
+        self.opening_name_position
     }
 
     /// Configured score point of view (`White` or `SideToMove`).
@@ -920,6 +938,15 @@ impl AppState {
                 self.eval_bar_side = side;
                 vec![Effect::SyncBoard]
             }
+            Action::ToggleOpeningName => {
+                self.show_opening_name = !self.show_opening_name;
+                vec![Effect::SyncMoveList]
+            }
+            Action::SetOpeningNamePosition(position) => {
+                // Always re-sync so the menu radio items stay correct.
+                self.opening_name_position = position;
+                vec![Effect::SyncMoveList]
+            }
             Action::ToggleAnalysis => self.apply(Action::SetAnalysis(!self.analysis_enabled)),
             Action::SetAnalysis(enabled) => {
                 // Explicitly starting or stopping analysis always ends a running threat search.
@@ -1079,6 +1106,13 @@ impl AppState {
                     }
                 }
                 effects.push(Effect::SyncBoard);
+            }
+            PreferenceUpdate::OpeningName { show, position } => {
+                self.show_opening_name = show;
+                if let Some(pos) = position {
+                    self.opening_name_position = pos;
+                }
+                effects.push(Effect::SyncMoveList);
             }
             PreferenceUpdate::ScrollWheelNavigation(_) => {}
             PreferenceUpdate::FastImagePaste(enabled) => {

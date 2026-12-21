@@ -94,6 +94,19 @@ impl AssetRoots {
         }
         resolved
     }
+
+    /// Resolve the ECO opening dataset folder (`openings/`), preferring a user override folder
+    /// next to `config.toml` over bundled `assets/openings/` without reading any TSV eagerly.
+    pub fn openings_dir(&self) -> Option<PathBuf> {
+        let mut resolved = None;
+        for (root, _source) in self.in_scan_order() {
+            let candidate = root.join("openings");
+            if candidate.is_dir() {
+                resolved = Some(candidate);
+            }
+        }
+        resolved
+    }
 }
 
 /// Locate the default bundled board-vision model (`assets/models/chess_piece_cnn_v1.lvis`)
@@ -103,6 +116,12 @@ pub fn locate_vision_model() -> Option<PathBuf> {
         .join("models")
         .join(DEFAULT_VISION_MODEL_FILENAME);
     candidate.is_file().then_some(candidate)
+}
+
+/// Locate the bundled offline ECO openings directory (`assets/openings/`) without reading it.
+pub fn locate_openings_dir() -> Option<PathBuf> {
+    let candidate = locate_bundled_assets()?.join("openings");
+    candidate.is_dir().then_some(candidate)
 }
 
 /// Find the bundled `assets/` folder across portable, installed, macOS `.app`, and source
@@ -904,6 +923,72 @@ mod tests {
                 .unwrap()
             );
             assert!(found.join("models/LICENSE").is_file());
+        }
+    }
+
+    #[test]
+    fn openings_dir_locates_bundled_dataset_supports_override_and_package_layouts() {
+        let bundled_dir = locate_openings_dir().expect("bundled assets/openings should exist");
+        for vol in ["a.tsv", "b.tsv", "c.tsv", "d.tsv", "e.tsv", "LICENSE"] {
+            assert!(
+                bundled_dir.join(vol).is_file(),
+                "bundled assets/openings/{vol} must exist"
+            );
+        }
+        let bundled_root = locate_bundled_assets().expect("bundled assets");
+        assert!(
+            bundled_root.join("licenses/CC0-1.0.txt").is_file(),
+            "assets/licenses/CC0-1.0.txt must exist"
+        );
+
+        let dir = temp_root("openings-override");
+        let user_openings = dir.join("openings");
+        fs::create_dir_all(&user_openings).unwrap();
+        let roots = AssetRoots {
+            bundled: Some(bundled_root),
+            user: Some(dir),
+        };
+        assert_eq!(roots.openings_dir(), Some(user_openings));
+
+        // Portable, macOS .app, and Unix-prefix release layouts resolve `assets/openings/`.
+        let pkg_root = temp_root("openings-package-layouts");
+        let layouts = [
+            (
+                pkg_root.join("portable/luft"),
+                pkg_root.join("portable/assets"),
+            ),
+            (
+                pkg_root.join("Luft.app/Contents/MacOS/luft"),
+                pkg_root.join("Luft.app/Contents/Resources/assets"),
+            ),
+            (
+                pkg_root.join("prefix/bin/luft"),
+                pkg_root.join("prefix/share/luft/assets"),
+            ),
+        ];
+        for (exe_path, assets_dir) in layouts {
+            if let Some(parent) = exe_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::create_dir_all(assets_dir.join("pieces")).unwrap();
+            fs::create_dir_all(assets_dir.join("openings")).unwrap();
+            fs::create_dir_all(assets_dir.join("licenses")).unwrap();
+            fs::write(assets_dir.join("openings/a.tsv"), b"eco\tname\tpgn\n").unwrap();
+            fs::write(assets_dir.join("openings/LICENSE"), b"CC0-1.0").unwrap();
+            fs::write(assets_dir.join("licenses/CC0-1.0.txt"), b"CC0 1.0").unwrap();
+
+            let found = locate_bundled_assets_from(None, None, Some(&exe_path), &[], None)
+                .expect("assets dir should resolve");
+            let pkg_roots = AssetRoots {
+                bundled: Some(found.clone()),
+                user: None,
+            };
+            assert_eq!(
+                fs::canonicalize(pkg_roots.openings_dir().expect("openings dir")).unwrap(),
+                fs::canonicalize(assets_dir.join("openings")).unwrap()
+            );
+            assert!(found.join("openings/LICENSE").is_file());
+            assert!(found.join("licenses/CC0-1.0.txt").is_file());
         }
     }
 }

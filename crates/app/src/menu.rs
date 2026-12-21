@@ -8,6 +8,7 @@ use luft_core::{GameTree, Nag, NodeId};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle};
+use crate::config::OpeningNamePosition;
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
 use crate::state::AppState;
@@ -38,6 +39,8 @@ pub enum MenuCommand {
     ArrowLabel(ArrowLabel),
     ShowEvalBar,
     EvalBarSide(EvalBarSide),
+    ShowOpeningName,
+    OpeningNamePosition(OpeningNamePosition),
     ShowEngineStats,
     // Engine
     ToggleAnalysis,
@@ -73,7 +76,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 57] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -102,6 +105,9 @@ impl MenuCommand {
         Self::ShowEvalBar,
         Self::EvalBarSide(EvalBarSide::Left),
         Self::EvalBarSide(EvalBarSide::Right),
+        Self::ShowOpeningName,
+        Self::OpeningNamePosition(OpeningNamePosition::AboveMoves),
+        Self::OpeningNamePosition(OpeningNamePosition::BelowMoves),
         Self::ShowEngineStats,
         Self::ToggleAnalysis,
         Self::WholeGameAnalysis,
@@ -167,6 +173,11 @@ impl MenuCommand {
                 EvalBarSide::Left => "eval-bar-left",
                 EvalBarSide::Right => "eval-bar-right",
             },
+            Self::ShowOpeningName => "show-opening-name",
+            Self::OpeningNamePosition(pos) => match pos {
+                OpeningNamePosition::AboveMoves => "opening-name-above",
+                OpeningNamePosition::BelowMoves => "opening-name-below",
+            },
             Self::ShowEngineStats => "show-engine-stats",
             Self::ToggleAnalysis => "toggle-analysis",
             Self::WholeGameAnalysis => "whole-game-analysis",
@@ -229,6 +240,13 @@ impl MenuCommand {
             "show-eval-bar" => Some(Self::ShowEvalBar),
             "eval-bar-left" => Some(Self::EvalBarSide(EvalBarSide::Left)),
             "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
+            "show-opening-name" => Some(Self::ShowOpeningName),
+            "opening-name-above" => {
+                Some(Self::OpeningNamePosition(OpeningNamePosition::AboveMoves))
+            }
+            "opening-name-below" => {
+                Some(Self::OpeningNamePosition(OpeningNamePosition::BelowMoves))
+            }
             "show-engine-stats" => Some(Self::ShowEngineStats),
             "toggle-analysis" => Some(Self::ToggleAnalysis),
             "whole-game-analysis" => Some(Self::WholeGameAnalysis),
@@ -282,6 +300,8 @@ impl MenuCommand {
             Self::ArrowLabel(label) => Action::SetArrowLabel(label),
             Self::ShowEvalBar => Action::ToggleEvalBar,
             Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
+            Self::ShowOpeningName => Action::ToggleOpeningName,
+            Self::OpeningNamePosition(pos) => Action::SetOpeningNamePosition(pos),
             Self::ShowEngineStats => Action::ToggleEngineStats,
             Self::ToggleAnalysis => Action::ToggleAnalysis,
             Self::WholeGameAnalysis => Action::OpenGameAnalysis,
@@ -331,6 +351,8 @@ impl MenuCommand {
             Self::ArrowLabel(label) => label.title(),
             Self::ShowEvalBar => "Evaluation Bar",
             Self::EvalBarSide(side) => side.title(),
+            Self::ShowOpeningName => "Opening Name",
+            Self::OpeningNamePosition(pos) => pos.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
             Self::ToggleAnalysis => "Analyse",
             Self::WholeGameAnalysis => "Whole-Game Analysis...",
@@ -391,6 +413,8 @@ impl MenuCommand {
             | Self::ArrowLabel(_)
             | Self::ShowEvalBar
             | Self::EvalBarSide(_)
+            | Self::ShowOpeningName
+            | Self::OpeningNamePosition(_)
             | Self::ShowEngineStats
             | Self::ToggleAnalysis
             | Self::WholeGameAnalysis
@@ -598,6 +622,8 @@ pub struct MenuState {
     pub arrow_label: ArrowLabel,
     pub show_eval_bar: bool,
     pub eval_bar_side: EvalBarSide,
+    pub show_opening_name: bool,
+    pub opening_name_position: OpeningNamePosition,
     pub show_engine_stats: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -628,6 +654,8 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         arrow_label: state.arrow_label(),
         show_eval_bar: state.show_eval_bar(),
         eval_bar_side: state.eval_bar_side(),
+        show_opening_name: state.show_opening_name(),
+        opening_name_position: state.opening_name_position(),
         show_engine_stats: state.show_engine_stats(),
         can_go_back: !is_at_root,
         can_go_forward: tree.main_child(current).ok().flatten().is_some(),
@@ -673,6 +701,8 @@ mod tests {
                     | MenuCommand::ArrowStyle(_)
                     | MenuCommand::ArrowLabel(_)
                     | MenuCommand::EvalBarSide(_)
+                    | MenuCommand::ShowOpeningName
+                    | MenuCommand::OpeningNamePosition(_)
                     | MenuCommand::RemoveAutoAnnotations
                     | MenuCommand::ToggleEngineIoLog
                     | MenuCommand::OpenEngineIoLog

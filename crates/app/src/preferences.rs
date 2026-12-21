@@ -10,7 +10,8 @@ use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_opt
 
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::config::{
-    BoardCoordinates, EngineProfile, EvalBarPlacement, MoveAnimation, ScorePov, UciOptionValue,
+    BoardCoordinates, EngineProfile, EvalBarPlacement, MoveAnimation, OpeningNamePosition,
+    ScorePov, UciOptionValue,
 };
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
@@ -22,6 +23,10 @@ use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 pub enum PreferenceUpdate {
     ScorePov(ScorePov),
     EvalBar(EvalBarPlacement),
+    OpeningName {
+        show: bool,
+        position: Option<OpeningNamePosition>,
+    },
     ScrollWheelNavigation(bool),
     FastImagePaste(bool),
     BoardPieces(String),

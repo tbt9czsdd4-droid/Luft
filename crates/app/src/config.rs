@@ -304,13 +304,51 @@ impl EvalBarPlacement {
     }
 }
 
+/// Placement of the passive ECO opening strip in the right panel (`[general].opening_name_position`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningNamePosition {
+    /// Directly above the scrollable move list (below the analysis panel).
+    #[default]
+    AboveMoves,
+    /// Directly below the scrollable move list (above the eval graph / comment editor).
+    BelowMoves,
+}
+
+impl OpeningNamePosition {
+    /// Every position choice in Preferences / View menu order.
+    pub const ALL: [Self; 2] = [Self::AboveMoves, Self::BelowMoves];
+
+    /// Human-readable Preferences and View menu label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::AboveMoves => "Above Moves",
+            Self::BelowMoves => "Below Moves",
+        }
+    }
+
+    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    #[must_use]
+    pub const fn as_toml_str(self) -> &'static str {
+        match self {
+            Self::AboveMoves => "above_moves",
+            Self::BelowMoves => "below_moves",
+        }
+    }
+}
+
 /// `[general]` section: score display perspective, default eval-bar placement,
-/// mouse scroll-wheel move navigation, and fast image paste mode.
+/// passive ECO opening name display, mouse scroll-wheel move navigation, and fast image paste mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     pub score_pov: ScorePov,
     pub eval_bar: EvalBarPlacement,
+    /// Show the passive offline ECO opening name strip in the right panel (default: `true`).
+    pub show_opening_name: bool,
+    /// Placement of the opening name strip relative to the move list (default: `above_moves`).
+    pub opening_name_position: OpeningNamePosition,
     /// Scroll down/up over the board to step to next/previous played move (default: `true`).
     pub scroll_wheel_navigation: bool,
     /// Load high-confidence recognized chessboard images straight onto the main board,
@@ -323,6 +361,8 @@ impl Default for GeneralConfig {
         Self {
             score_pov: ScorePov::default(),
             eval_bar: EvalBarPlacement::default(),
+            show_opening_name: true,
+            opening_name_position: OpeningNamePosition::default(),
             scroll_wheel_navigation: true,
             fast_image_paste: false,
         }
@@ -905,6 +945,30 @@ impl ConfigStore {
         self.config.general.eval_bar = placement;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
+        })
+    }
+
+    /// Set `[general].show_opening_name` (and optionally `[general].opening_name_position`)
+    /// and persist both in place.
+    pub fn set_opening_name_display(
+        &mut self,
+        show: bool,
+        position: Option<OpeningNamePosition>,
+    ) -> Result<Option<PathBuf>> {
+        self.config.general.show_opening_name = show;
+        if let Some(pos) = position {
+            self.config.general.opening_name_position = pos;
+        }
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "show_opening_name", show);
+            if let Some(pos) = position {
+                set_table_value_keeping_decor(
+                    doc,
+                    "general",
+                    "opening_name_position",
+                    pos.as_toml_str(),
+                );
+            }
         })
     }
 
@@ -1717,6 +1781,8 @@ mod tests {
             general: GeneralConfig {
                 score_pov: ScorePov::SideToMove,
                 eval_bar: EvalBarPlacement::Right,
+                show_opening_name: false,
+                opening_name_position: OpeningNamePosition::BelowMoves,
                 scroll_wheel_navigation: false,
                 fast_image_paste: true,
             },
@@ -2033,6 +2099,17 @@ some_setting = true
         store
             .set_eval_bar(EvalBarPlacement::Hidden)
             .expect("set eval_bar");
+        assert!(store.config().general.show_opening_name);
+        assert_eq!(
+            store.config().general.opening_name_position,
+            OpeningNamePosition::AboveMoves
+        );
+        store
+            .set_opening_name_display(true, Some(OpeningNamePosition::BelowMoves))
+            .expect("set opening_name below_moves");
+        store
+            .set_opening_name_display(false, None)
+            .expect("hide opening_name");
         assert!(!store.config().general.fast_image_paste);
         store
             .set_fast_image_paste(true)
@@ -2079,6 +2156,11 @@ some_setting = true
             "{on_disk}"
         );
         assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
+        assert!(on_disk.contains("show_opening_name = false"), "{on_disk}");
+        assert!(
+            on_disk.contains("opening_name_position = \"below_moves\""),
+            "{on_disk}"
+        );
         assert!(on_disk.contains("fast_image_paste = true"), "{on_disk}");
         assert!(
             on_disk.contains("default_node_limit = 5000000"),
@@ -2087,6 +2169,11 @@ some_setting = true
 
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
+        assert!(!reloaded.config.general.show_opening_name);
+        assert_eq!(
+            reloaded.config.general.opening_name_position,
+            OpeningNamePosition::BelowMoves
+        );
         assert!(reloaded.config.general.fast_image_paste);
         assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
         assert_eq!(
@@ -2104,6 +2191,12 @@ some_setting = true
         .expect("write legacy config");
         let legacy = load_config_from_path(&legacy_path);
         assert_eq!(legacy.warning, None);
+        // Omitting opening-name keys stays backward-compatible with defaults.
+        assert!(legacy.config.general.show_opening_name);
+        assert_eq!(
+            legacy.config.general.opening_name_position,
+            OpeningNamePosition::AboveMoves
+        );
         assert_eq!(legacy.config.analysis.arrow_style, ArrowStyle::Minimal);
         assert_eq!(
             legacy.config.analysis.knight_arrows,

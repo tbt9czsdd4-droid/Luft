@@ -76,8 +76,8 @@ pub use config::{
     CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore, DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH, EngineKindOverride, EngineProfile, EvalBarPlacement, GeneralConfig,
     MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MoveAnimation,
-    ScorePov, UciOptionValue, WindowConfig, backup_path_for, load_config, load_config_from_path,
-    resolve_config_path, save_config_to_path,
+    OpeningNamePosition, ScorePov, UciOptionValue, WindowConfig, backup_path_for, load_config,
+    load_config_from_path, resolve_config_path, save_config_to_path,
 };
 pub use drawings::{
     USER_ARROW_WIDTH, USER_DRAWING_ALPHA, USER_DRAWING_PREVIEW_ALPHA, UserDrawingPath,
@@ -141,8 +141,8 @@ pub use state::{AppState, Effect, PendingPromotion};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,
-    Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_vision_model,
-    resolve_board_theme, resolve_piece_set,
+    Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_openings_dir,
+    locate_vision_model, resolve_board_theme, resolve_piece_set,
 };
 pub use vision_worker::{
     VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_fast_paste_summary,

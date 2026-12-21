@@ -59,11 +59,21 @@ try {
     Copy-Item -Path (Join-Path $RootDir "assets\pieces") -Destination (Join-Path $StageDir "assets\pieces") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\boards") -Destination (Join-Path $StageDir "assets\boards") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\models") -Destination (Join-Path $StageDir "assets\models") -Recurse
+    Copy-Item -Path (Join-Path $RootDir "assets\openings") -Destination (Join-Path $StageDir "assets\openings") -Recurse
     Copy-Item -Path (Join-Path $RootDir "assets\licenses") -Destination (Join-Path $StageDir "assets\licenses") -Recurse
 
     if (-not (Test-Path (Join-Path $StageDir "assets\models\chess_piece_cnn_v1.lvis") -PathType Leaf) -or
         -not (Test-Path (Join-Path $StageDir "assets\models\LICENSE") -PathType Leaf)) {
         throw "Bundled vision model or LICENSE missing from staged assets\models"
+    }
+    foreach ($vol in @("a", "b", "c", "d", "e")) {
+        if (-not (Test-Path (Join-Path $StageDir "assets\openings\$vol.tsv") -PathType Leaf)) {
+            throw "Bundled ECO opening volume $vol.tsv missing from staged assets\openings"
+        }
+    }
+    if (-not (Test-Path (Join-Path $StageDir "assets\openings\LICENSE") -PathType Leaf) -or
+        -not (Test-Path (Join-Path $StageDir "assets\licenses\CC0-1.0.txt") -PathType Leaf)) {
+        throw "Bundled ECO openings LICENSE or CC0-1.0.txt missing from staged assets"
     }
     Copy-Item -Path (Join-Path $RootDir "LICENSE") -Destination (Join-Path $StageDir "LICENSE")
     Copy-Item -Path (Join-Path $RootDir "README.md") -Destination (Join-Path $StageDir "README.md")

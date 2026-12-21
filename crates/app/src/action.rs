@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::arrows::{ArrowLabel, ArrowStyle};
+use crate::config::OpeningNamePosition;
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
@@ -187,6 +188,10 @@ pub enum Action {
     ToggleEvalBar,
     /// Put the evaluation bar left or right of the board (View menu, session only).
     SetEvalBarSide(EvalBarSide),
+    /// Show or hide the passive ECO opening name strip (View menu, session only).
+    ToggleOpeningName,
+    /// Place the passive ECO opening name strip above or below the move list (View menu, session only).
+    SetOpeningNamePosition(OpeningNamePosition),
 
     // --- Engine analysis ---
     /// Start or stop continuous analysis of the displayed position (`Space`).

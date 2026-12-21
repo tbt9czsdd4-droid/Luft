@@ -971,6 +971,8 @@ export component PreferencesWindow inherits Window {
     in property <int> score-pov-index: 0;
     // 0 = Left, 1 = Right, 2 = Hidden.
     in property <int> eval-bar-index: 0;
+    // 0 = Above moves, 1 = Below moves, 2 = Hidden.
+    in property <int> opening-name-index: 0;
     in property <bool> scroll-wheel-navigation: true;
     in property <bool> fast-image-paste: false;
     in property <string> config-path: "";
@@ -1079,6 +1081,7 @@ export component PreferencesWindow inherits Window {
     // Callbacks into Rust.
     callback score-pov-selected(int);
     callback eval-bar-selected(int);
+    callback opening-name-selected(int);
     callback scroll-wheel-navigation-toggled(bool);
     callback fast-image-paste-toggled(bool);
     callback piece-set-selected(string);
@@ -1408,6 +1411,47 @@ export component PreferencesWindow inherits Window {
                                             label: "Hidden";
                                             active: root.eval-bar-index == 2;
                                             clicked => { root.eval-bar-selected(2); }
+                                        }
+                                    }
+                                }
+
+                                PrefCard {
+                                    Text {
+                                        text: "Opening name";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "Passive offline ECO code and opening name in the move panel. Hidden automatically when unmatched or in Chess960.";
+                                        color: #8b949e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Above moves";
+                                            active: root.opening-name-index == 0;
+                                            clicked => { root.opening-name-selected(0); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Below moves";
+                                            active: root.opening-name-index == 1;
+                                            clicked => { root.opening-name-selected(1); }
+                                        }
+
+                                        PrefButton {
+                                            horizontal-stretch: 1;
+                                            label: "Hidden";
+                                            active: root.opening-name-index == 2;
+                                            clicked => { root.opening-name-selected(2); }
                                         }
                                     }
                                 }

@@ -424,6 +424,63 @@ component DialogTextField inherits Rectangle {
     }
 }
 
+// Subtle passive 1-line ECO opening strip rendered above or below the move list.
+component OpeningStrip inherits Rectangle {
+    in property <string> eco;
+    in property <string> name;
+    in property <bool> top-divider: false;
+
+    height: 24px;
+    background: #1d2128;
+
+    if root.top-divider : Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: 1px;
+        background: #333944;
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: start;
+
+        if root.eco != "" : Text {
+            text: root.eco;
+            color: #93c5fd;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        if root.eco != "" : Text {
+            text: "·";
+            color: #64748b;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.name;
+            color: #cbd5e1;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if !root.top-divider : Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: #333944;
+    }
+}
+
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
@@ -535,6 +592,13 @@ export component MainWindow inherits Window {
     in property <[MenuChoice]> arrow-label-choices;
     in-out property <bool> menu-show-eval-bar: true;
     in property <[MenuChoice]> eval-bar-side-choices;
+    in-out property <bool> menu-show-opening-name: true;
+    in property <[MenuChoice]> opening-name-position-choices;
+
+    // Passive ECO opening classification strip (hidden when `opening-name == ""`).
+    in property <string> opening-eco: "";
+    in property <string> opening-name: "";
+    in property <bool> opening-below-moves: false;
 
     // Analysis panel: engine status (name · state · progress), active searchmoves filter pill,
     // quick MultiPV stepper, and ranked lines.
@@ -1011,6 +1075,34 @@ export component MainWindow inherits Window {
                 title: "Evaluation Bar Side";
 
                 for choice in root.eval-bar-side-choices : MenuItem {
+                    title: choice.title;
+                    enabled: !root.modal-open;
+                    checkable: true;
+                    checked: choice.active;
+                    activated => {
+                        key-handler.focus();
+                        root.menu-action(choice.id);
+                    }
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Opening Name";
+                enabled: !root.modal-open;
+                checkable: true;
+                checked <=> root.menu-show-opening-name;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-opening-name");
+                }
+            }
+
+            Menu {
+                title: "Opening Name Position";
+
+                for choice in root.opening-name-position-choices : MenuItem {
                     title: choice.title;
                     enabled: !root.modal-open;
                     checkable: true;
@@ -2984,6 +3076,13 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // Passive ECO opening strip (when placed above the move list).
+                if root.opening-name != "" && !root.opening-below-moves : OpeningStrip {
+                    eco: root.opening-eco;
+                    name: root.opening-name;
+                    top-divider: false;
+                }
+
                 // Scrollable move list body.
                 Rectangle {
                     vertical-stretch: 1;
@@ -3209,6 +3308,13 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+
+                // Passive ECO opening strip (when placed below the move list).
+                if root.opening-name != "" && root.opening-below-moves : OpeningStrip {
+                    eco: root.opening-eco;
+                    name: root.opening-name;
+                    top-divider: true;
                 }
 
                 // Clickable move-number vs evaluation (`E`) graph across the main line.

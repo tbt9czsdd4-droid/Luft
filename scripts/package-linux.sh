@@ -58,10 +58,21 @@ fi
 cp -R "$ROOT_DIR/assets/pieces" "$STAGE_DIR/assets/pieces"
 cp -R "$ROOT_DIR/assets/boards" "$STAGE_DIR/assets/boards"
 cp -R "$ROOT_DIR/assets/models" "$STAGE_DIR/assets/models"
+cp -R "$ROOT_DIR/assets/openings" "$STAGE_DIR/assets/openings"
 cp -R "$ROOT_DIR/assets/licenses" "$STAGE_DIR/assets/licenses"
 
 if [[ ! -f "$STAGE_DIR/assets/models/chess_piece_cnn_v1.lvis" || ! -f "$STAGE_DIR/assets/models/LICENSE" ]]; then
     echo "error: bundled vision model or LICENSE missing from staged assets/models" >&2
+    exit 1
+fi
+for vol in a b c d e; do
+    if [[ ! -f "$STAGE_DIR/assets/openings/${vol}.tsv" ]]; then
+        echo "error: bundled ECO opening volume ${vol}.tsv missing from staged assets/openings" >&2
+        exit 1
+    fi
+done
+if [[ ! -f "$STAGE_DIR/assets/openings/LICENSE" || ! -f "$STAGE_DIR/assets/licenses/CC0-1.0.txt" ]]; then
+    echo "error: bundled ECO openings LICENSE or CC0-1.0.txt missing from staged assets" >&2
     exit 1
 fi
 

@@ -72,10 +72,21 @@ cp "$ROOT_DIR/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
 cp -R "$ROOT_DIR/assets/pieces" "$APP_DIR/Contents/Resources/assets/pieces"
 cp -R "$ROOT_DIR/assets/boards" "$APP_DIR/Contents/Resources/assets/boards"
 cp -R "$ROOT_DIR/assets/models" "$APP_DIR/Contents/Resources/assets/models"
+cp -R "$ROOT_DIR/assets/openings" "$APP_DIR/Contents/Resources/assets/openings"
 cp -R "$ROOT_DIR/assets/licenses" "$APP_DIR/Contents/Resources/assets/licenses"
 
 if [[ ! -f "$APP_DIR/Contents/Resources/assets/models/chess_piece_cnn_v1.lvis" || ! -f "$APP_DIR/Contents/Resources/assets/models/LICENSE" ]]; then
     echo "error: bundled vision model or LICENSE missing from staged Luft.app assets/models" >&2
+    exit 1
+fi
+for vol in a b c d e; do
+    if [[ ! -f "$APP_DIR/Contents/Resources/assets/openings/${vol}.tsv" ]]; then
+        echo "error: bundled ECO opening volume ${vol}.tsv missing from staged Luft.app assets/openings" >&2
+        exit 1
+    fi
+done
+if [[ ! -f "$APP_DIR/Contents/Resources/assets/openings/LICENSE" || ! -f "$APP_DIR/Contents/Resources/assets/licenses/CC0-1.0.txt" ]]; then
+    echo "error: bundled ECO openings LICENSE or CC0-1.0.txt missing from staged Luft.app assets" >&2
     exit 1
 fi
 

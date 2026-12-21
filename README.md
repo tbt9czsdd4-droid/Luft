@@ -14,6 +14,7 @@ It runs any UCI chess engine continuously on the displayed position — supporti
 - **Search controls — Focus / Exclude & Show Threat:** Steer the engine per position with UCI `searchmoves`: use an analysis line's inline buttons or right-click menu to **Focus** on chosen candidates or **Exclude** them, press `X` to exclude the current top move, and `Shift+X` (or the pill's **Clear**, or `Esc`) to drop the filter. Press `T` to show the opponent's best threat (a null-move search) as a crimson arrow with a header readout; it is unavailable while in check. Both work with Stockfish and Lc0, reset on navigation, and never change the game or its cached evaluations.
 - **Standalone Board Editor & Chess960 (`Ctrl+E`):** Edit Standard or Chess960 positions without interrupting the main board or search — drag/stamp palettes, `Random 960` & `SP 0–959`, dynamic castling rights, live legality checks, bidirectional FEN bar, and dual **Load Position** (engine paused) / **Load & Analyze** buttons.
 - **Whole-game analysis & eval graph (`Ctrl+Shift+A`):** Batch-analyse by time, depth, or nodes with live board following, `?!`/`?`/`??` move classification, `[%eval]` tags, best-line variations, and a clickable evaluation graph.
+- **Offline ECO opening recognition:** Classifies standard openings and transpositions locally using the bundled CC0 Lichess `chess-openings` dataset (`Zobrist64` hashing, zero network calls, lazily loaded on first move), displaying a passive `ECO · Opening Name` strip configurable above the move list, below the move list, or hidden in **Preferences → General** and the **View** menu.
 - **Lossless PGN/FEN, drawings & link import:** Single- and multi-game PGN files, nested variations, NAGs (`Alt+1`–`Alt+6`, `Alt+0`), node comments, four-colour right-click/drag drawings (`[%cal]`/`[%csl]`), and Smart Paste for FEN, PGN, or Lichess (games & studies) / Chess.com URLs.
 - **Live Preferences & themes (`Ctrl+,`):** Dynamic UCI option probing, live arrow/theme previews, 14 bundled SVG piece sets, 23 solid & textured board themes, remappable shortcuts (`?` cheat sheet), and an Engine I/O debug log.
 
@@ -61,7 +62,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 - **Linux (`x86_64`)** — `luft-<version>-linux-x86_64.tar.gz`
   - **Portable:** Extract and run `./luft`.
-  - **Desktop install:** Run `./install.sh` inside the extracted folder to install `luft`, bundled `assets/` (pieces, boards, offline vision model), desktop launcher, and icons into `~/.local` (or `PREFIX=/usr/local sudo -E ./install.sh`; uninstall with `./install.sh --uninstall`).
+  - **Desktop install:** Run `./install.sh` inside the extracted folder to install `luft`, bundled `assets/` (pieces, boards, offline vision model, ECO openings), desktop launcher, and icons into `~/.local` (or `PREFIX=/usr/local sudo -E ./install.sh`; uninstall with `./install.sh --uninstall`).
 - **macOS (`arm64` Apple Silicon)** — `luft-<version>-macos-arm64.zip`
   - Unzip and drag `Luft.app` into `/Applications`. (Intel Macs: build from source below.)
   - Builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Luft.app` or Control-click → **Open**.
@@ -83,7 +84,7 @@ cargo run --release
 
 On Linux you can also install your local build into `~/.local` with `cargo build --release && ./scripts/install-linux.sh`.
 
-> **Note on `cargo install`:** `cargo install` does not bundle `assets/` (piece SVGs, board themes, and the offline vision model). If you install via `cargo install --path crates/app`, copy `assets/` to `~/.local/share/luft/assets` or set `LUFT_ASSETS_DIR=/path/to/assets`.
+> **Note on `cargo install`:** `cargo install` does not bundle `assets/` (piece SVGs, board themes, ECO openings, and the offline vision model). If you install via `cargo install --path crates/app`, copy `assets/` to `~/.local/share/luft/assets` or set `LUFT_ASSETS_DIR=/path/to/assets`.
 
 **Development checks & local packaging:** Run `./scripts/check.sh` (formatting, Clippy, and deterministic offline tests) or `./scripts/package-linux.sh` / `./scripts/package-macos.sh` / `.\scripts\package-windows.ps1` to build release archives into `dist/`.
 
@@ -137,7 +138,7 @@ crates/core     Chess rules, position draft & Chess960, stable-ID game tree, PGN
 crates/engine   UCI process manager, UCI/MCTS parsers, search state machine, batch runner (no UI)
 crates/vision   Offline 2D board detector, pure-Rust residual CNN piece classifier, orientation & FEN assembly (no UI, no threads)
 crates/app      Slint UI, single Action bus (AppState), Board Editor, keymap, TOML config, themes, link import, workers
-assets/         Bundled SVG piece sets, board themes & textures, offline vision weights, icons, licences
+assets/         Bundled SVG piece sets, board themes & textures, offline vision weights, CC0 ECO openings, icons, licences
 scripts/        Workspace checks, icon generation, and Linux/macOS/Windows packaging & install scripts
 tests/fixtures/ Recorded Stockfish/Lc0 transcripts, lichess/chess.com PGN exports, and board-vision fixtures
 ```
@@ -149,4 +150,5 @@ Licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LIC
 - Inspired by [Nibbler](https://github.com/rooklift/nibbler) by rooklift.
 - Bundled SVG piece sets and board textures originate from [lichess/lila](https://github.com/lichess-org/lila) and their respective artists (see each `assets/pieces/<set>/LICENSE`, [`assets/boards/textures/LICENSE`](assets/boards/textures/LICENSE), and [`assets/licenses/`](assets/licenses/)).
 - Bundled offline vision model (`assets/models/chess_piece_cnn_v1.lvis`) is self-trained on GPL/CC0 assets (see [`assets/models/LICENSE`](assets/models/LICENSE)).
+- Bundled offline ECO opening dataset (`assets/openings/a.tsv`–`e.tsv`) originates from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) under CC0-1.0 Public Domain Dedication (see [`assets/openings/LICENSE`](assets/openings/LICENSE) and [`assets/licenses/CC0-1.0.txt`](assets/licenses/CC0-1.0.txt)).
 - Built with [Slint](https://slint.dev/), [shakmaty](https://github.com/niklasf/shakmaty), and [pgn-reader](https://github.com/niklasf/rust-pgn-reader).

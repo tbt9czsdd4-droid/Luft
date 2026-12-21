@@ -25,28 +25,29 @@ use luft::{
     KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_ANIMATED_PIECES,
     MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveAnimation,
-    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, NodeAnalysis, PIECE_CODES,
-    PathPickTarget, PieceSet, PointerMoveUpdate, PreferenceUpdate, Rgb, ScorePov,
-    SearchFocusBannerKind, ShortcutCategory, ShortcutScope, StyledArrowPath, UciOptionValue,
-    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, WindowConfig, arrow_layer_styled,
-    direction_from_index, direction_to_index, effective_identity_for_profile, eval_bar_view,
-    find_board_themes, find_piece_sets, format_batch_outcome_message, format_cli_args,
-    format_engine_node_limit, format_error_tally, format_loss, format_node_limit_input,
-    format_progress, format_uci_san, format_visit_share_percent, hover_is_valid, hovered_preview,
-    infer_engine_name_from_path, inferred_engine_kind, nibbler_default_for_option,
-    normalize_uci_option_override, option_invalidates_analysis_cache, outside_coordinate_labels,
-    parse_chess_url, parse_cli_args, parse_engine_node_limit, parse_image_file_paste,
-    parse_loss_input, parse_node_limit, parse_smart_paste, parse_spin_input,
-    parse_visit_share_percent_input, piece_asset_code, piece_from_asset_code,
-    piece_set_display_name, preview_arrow_layer, project_analysis_rows, project_eval_graph,
-    project_menu_state, project_move_context_menu, project_move_list, project_promotion_choices,
-    project_shortcut_cheat_sheet, project_shortcuts_overview, project_squares,
-    project_uci_option_rows, project_user_drawings, promotion_role_from_index, resolve_board_theme,
-    resolve_piece_set, sides_from_index, sides_to_index, square_to_grid, step_hash_mb_bounded,
-    threat_arrow_path, threat_banner_label, threat_position,
+    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, NodeAnalysis,
+    OpeningNamePosition, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate,
+    PreferenceUpdate, Rgb, ScorePov, SearchFocusBannerKind, ShortcutCategory, ShortcutScope,
+    StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest, VisionWorker,
+    WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
+    effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
+    format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
+    format_loss, format_node_limit_input, format_progress, format_uci_san,
+    format_visit_share_percent, hover_is_valid, hovered_preview, infer_engine_name_from_path,
+    inferred_engine_kind, nibbler_default_for_option, normalize_uci_option_override,
+    option_invalidates_analysis_cache, outside_coordinate_labels, parse_chess_url, parse_cli_args,
+    parse_engine_node_limit, parse_image_file_paste, parse_loss_input, parse_node_limit,
+    parse_smart_paste, parse_spin_input, parse_visit_share_percent_input, piece_asset_code,
+    piece_from_asset_code, piece_set_display_name, preview_arrow_layer, project_analysis_rows,
+    project_eval_graph, project_menu_state, project_move_context_menu, project_move_list,
+    project_promotion_choices, project_shortcut_cheat_sheet, project_shortcuts_overview,
+    project_squares, project_uci_option_rows, project_user_drawings, promotion_role_from_index,
+    resolve_board_theme, resolve_piece_set, sides_from_index, sides_to_index, square_to_grid,
+    step_hash_mb_bounded, threat_arrow_path, threat_banner_label, threat_position,
 };
 use luft_core::{
-    AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId, Square,
+    AutoAnnotateOptions, AutoAnnotateSummary, CastlingMode, Color, EngineKind, Nag, NodeId,
+    OpeningIndex, Square,
 };
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
@@ -1006,6 +1007,10 @@ struct UiController {
     last_board_node: NodeId,
     /// Last displayed board orientation (to cancel animations on flip).
     last_board_flipped: bool,
+    /// Lazily loaded offline ECO opening index (`None` = not yet loaded, `Some(None)` = unavailable).
+    opening_index: Option<Option<OpeningIndex>>,
+    /// One-shot off-thread ECO dataset loader channel (active only during the first lazy load).
+    opening_index_rx: Option<std::sync::mpsc::Receiver<Option<OpeningIndex>>>,
 }
 
 impl UiController {
@@ -1157,6 +1162,8 @@ impl UiController {
             ui_host: None,
             last_board_node: initial_board_node,
             last_board_flipped: initial_board_flipped,
+            opening_index: None,
+            opening_index_rx: None,
         }
     }
 
@@ -1662,6 +1669,16 @@ impl UiController {
             })
             .collect();
         window.set_eval_bar_side_choices(ModelRc::new(VecModel::from(sides)));
+        window.set_menu_show_opening_name(menu.show_opening_name);
+        let opening_positions: Vec<MenuChoice> = OpeningNamePosition::ALL
+            .into_iter()
+            .map(|pos| MenuChoice {
+                id: SharedString::from(MenuCommand::OpeningNamePosition(pos).as_id()),
+                title: SharedString::from(pos.title()),
+                active: pos == menu.opening_name_position,
+            })
+            .collect();
+        window.set_opening_name_position_choices(ModelRc::new(VecModel::from(opening_positions)));
     }
 
     fn sync_engine_menu(&self, window: &MainWindow) {
@@ -3589,6 +3606,15 @@ impl UiController {
             .and_then(|i| i32::try_from(i).ok())
             .unwrap_or(0);
         pref.set_eval_bar_index(eval_bar_idx);
+        let opening_idx = if !cfg.general.show_opening_name {
+            2
+        } else {
+            match cfg.general.opening_name_position {
+                OpeningNamePosition::AboveMoves => 0,
+                OpeningNamePosition::BelowMoves => 1,
+            }
+        };
+        pref.set_opening_name_index(opening_idx);
         pref.set_scroll_wheel_navigation(cfg.general.scroll_wheel_navigation);
         pref.set_fast_image_paste(cfg.general.fast_image_paste);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
@@ -3728,6 +3754,9 @@ impl UiController {
         let result = match update {
             PreferenceUpdate::ScorePov(pov) => Some(self.config.set_score_pov(*pov)),
             PreferenceUpdate::EvalBar(placement) => Some(self.config.set_eval_bar(*placement)),
+            PreferenceUpdate::OpeningName { show, position } => {
+                Some(self.config.set_opening_name_display(*show, *position))
+            }
             PreferenceUpdate::ScrollWheelNavigation(enabled) => {
                 self.wheel_scroll_accum = 0.0;
                 window.set_scroll_wheel_navigation(*enabled);
@@ -5325,6 +5354,7 @@ impl UiController {
             || self.active_link_import.is_some()
             || self.active_vision.is_some()
             || self.asset_catalog_rx.is_some()
+            || self.opening_index_rx.is_some()
             || self
                 .probe_cache
                 .values()
@@ -5372,6 +5402,7 @@ impl UiController {
         self.poll_vision(window);
         self.poll_engine_probes(window);
         self.poll_asset_catalog();
+        self.poll_opening_index(window);
         self.sync_background_poll_timer();
     }
 
@@ -5778,6 +5809,127 @@ impl UiController {
         window.invoke_ensure_move_visible(scroll_y, scroll_h);
 
         self.move_list = view;
+        self.sync_opening_strip(window);
+    }
+
+    fn start_opening_index_load(&mut self) {
+        if self.opening_index.is_some() || self.opening_index_rx.is_some() {
+            return;
+        }
+        let Some(dir) = self.asset_roots.openings_dir() else {
+            eprintln!("luft: bundled ECO openings directory not found");
+            self.opening_index = Some(None);
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.opening_index_rx = Some(rx);
+        let spawn = std::thread::Builder::new()
+            .name("luft-openings-load".to_owned())
+            .spawn(move || {
+                let loaded = match OpeningIndex::load_from_dir(&dir) {
+                    Ok((index, stats)) => {
+                        if stats.skipped > 0 {
+                            eprintln!(
+                                "luft: loaded {} ECO openings from {} ({} malformed rows skipped)",
+                                stats.loaded,
+                                dir.display(),
+                                stats.skipped
+                            );
+                        }
+                        Some(index)
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "luft: failed to load ECO openings from {}: {err}",
+                            dir.display()
+                        );
+                        None
+                    }
+                };
+                let _ = tx.send(loaded);
+            });
+        if spawn.is_err() {
+            self.opening_index_rx = None;
+            self.opening_index = Some(None);
+        } else {
+            self.sync_background_poll_timer();
+        }
+    }
+
+    fn poll_opening_index(&mut self, window: &MainWindow) -> bool {
+        let Some(rx) = &self.opening_index_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(loaded) => {
+                self.opening_index_rx = None;
+                self.opening_index = Some(loaded);
+                self.sync_opening_strip(window);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.opening_index_rx = None;
+                self.opening_index = Some(None);
+                false
+            }
+        }
+    }
+
+    fn sync_opening_strip(&mut self, window: &MainWindow) {
+        window.set_opening_below_moves(
+            self.state.opening_name_position() == OpeningNamePosition::BelowMoves,
+        );
+
+        let clear = |w: &MainWindow| {
+            if !w.get_opening_eco().is_empty() {
+                w.set_opening_eco(SharedString::new());
+            }
+            if !w.get_opening_name().is_empty() {
+                w.set_opening_name(SharedString::new());
+            }
+        };
+
+        if !self.state.show_opening_name() {
+            clear(window);
+            return;
+        }
+
+        let tree = self.state.tree();
+        let node = self.state.current_node_id();
+        // Fast exit before lazy disk load: Chess960 games and the unplayed standard start
+        // position never match an ECO entry, keeping startup I/O at zero.
+        if tree.castling_mode() != CastlingMode::Standard
+            || (node == tree.root() && tree.root_fen().is_none())
+        {
+            clear(window);
+            return;
+        }
+
+        if self.opening_index.is_none() {
+            self.start_opening_index_load();
+            clear(window);
+            return;
+        }
+
+        let matched = self
+            .opening_index
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|index| index.lookup_tree(self.state.tree(), node))
+            .map(|info| (info.eco.clone(), info.name.clone()));
+
+        match matched {
+            Some((eco, name)) => {
+                if window.get_opening_eco().as_str() != eco.as_str() {
+                    window.set_opening_eco(SharedString::from(eco));
+                }
+                if window.get_opening_name().as_str() != name.as_str() {
+                    window.set_opening_name(SharedString::from(name));
+                }
+            }
+            None => clear(window),
+        }
     }
 
     fn sync_move_list(&mut self, window: &MainWindow) {
@@ -7626,6 +7778,31 @@ fn wire_preferences_callbacks_borrowed(
                     &main_weak,
                     &controller,
                 );
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_opening_name_selected(move |idx| {
+            let update = match idx {
+                0 => Some(PreferenceUpdate::OpeningName {
+                    show: true,
+                    position: Some(OpeningNamePosition::AboveMoves),
+                }),
+                1 => Some(PreferenceUpdate::OpeningName {
+                    show: true,
+                    position: Some(OpeningNamePosition::BelowMoves),
+                }),
+                2 => Some(PreferenceUpdate::OpeningName {
+                    show: false,
+                    position: None,
+                }),
+                _ => None,
+            };
+            if let Some(update) = update {
+                dispatch_pref(update, &main_weak, &controller);
             }
         });
     }
@@ -18391,5 +18568,222 @@ mod tests {
             controller.borrow_mut().stop_all_timers();
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct OpeningStripPlatform;
+        impl slint::platform::Platform for OpeningStripPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(OpeningStripPlatform));
+
+        let dir = std::env::temp_dir().join(format!("luft-opening-strip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_path = dir.join("config.toml");
+
+        let store = ConfigStore::load_from_path(cfg_path.clone());
+        assert!(store.config().general.show_opening_name);
+        assert_eq!(
+            store.config().general.opening_name_position,
+            OpeningNamePosition::AboveMoves
+        );
+
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            PieceAtlas::new(),
+            store,
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::new(RefCell::new(None)),
+                read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+
+        let window = MainWindow::new().expect("MainWindow");
+        let pref = PreferencesWindow::new().expect("PreferencesWindow");
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        controller
+            .borrow_mut()
+            .sync_preferences(&pref, false, false);
+
+        // 1. At idle startup on the standard initial position: dataset is NOT loaded yet,
+        //    no timers are running, and the opening strip is hidden cleanly.
+        assert!(
+            controller.borrow().opening_index.is_none(),
+            "ECO dataset must load lazily after startup"
+        );
+        assert!(!controller.borrow().is_background_poll_timer_running());
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert_eq!(window.get_opening_eco().as_str(), "");
+        assert_eq!(window.get_opening_name().as_str(), "");
+        assert!(!window.get_opening_below_moves());
+        assert!(window.get_menu_show_opening_name());
+        assert_eq!(pref.get_opening_name_index(), 0);
+
+        // 2. Playing a standard opening lazily loads the ECO dataset once and displays it,
+        //    preserving the deepest match out of book and hiding again at root.
+        let ruy = luft_core::parse_pgn("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 h5 5. h4 *")
+            .expect("parse ruy");
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: dir.join("ruy.pgn"),
+                games: vec![ruy],
+            },
+        );
+        // Still at ply 0 (root): strip stays hidden and dataset still not loaded.
+        assert!(controller.borrow().opening_index.is_none());
+        assert!(controller.borrow().opening_index_rx.is_none());
+        assert_eq!(window.get_opening_name().as_str(), "");
+
+        // Jump to the end (out of book after Morphy Defense 3... a6 4. Ba4): kicks off
+        // non-blocking off-thread load and updates the strip once ready, then stops the timer.
+        controller.borrow_mut().dispatch(&window, Action::LastMove);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while controller.borrow().opening_index.is_none() {
+            controller.borrow_mut().poll_background(&window);
+            assert!(
+                Instant::now() < deadline,
+                "off-thread ECO opening dataset load timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            controller
+                .borrow()
+                .opening_index
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some(),
+            "ECO dataset should now be lazily loaded"
+        );
+        assert!(window.get_opening_eco().as_str().starts_with('C'));
+        assert!(
+            window.get_opening_name().as_str().contains("Ruy Lopez"),
+            "got: {} · {}",
+            window.get_opening_eco(),
+            window.get_opening_name()
+        );
+        assert!(!controller.borrow().is_background_poll_timer_running());
+        assert!(!controller.borrow().is_engine_poll_timer_running());
+
+        // Returning to root hides the strip cleanly.
+        controller.borrow_mut().dispatch(&window, Action::FirstMove);
+        assert_eq!(window.get_opening_eco().as_str(), "");
+        assert_eq!(window.get_opening_name().as_str(), "");
+
+        // 3. Transposition: Bishop's Opening move order reaching Two Knights Defense.
+        let transposed =
+            luft_core::parse_pgn("1. e4 e5 2. Bc4 Nf6 3. Nf3 Nc6 *").expect("parse transposed");
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: dir.join("transposed.pgn"),
+                games: vec![transposed],
+            },
+        );
+        controller.borrow_mut().dispatch(&window, Action::LastMove);
+        assert!(
+            window.get_opening_name().as_str().contains("Two Knights"),
+            "expected Two Knights transposition match, got: {} · {}",
+            window.get_opening_eco(),
+            window.get_opening_name()
+        );
+
+        // 4. View menu toggles visibility and Above/Below placement live.
+        window.invoke_menu_action(SharedString::from(
+            MenuCommand::OpeningNamePosition(OpeningNamePosition::BelowMoves).as_id(),
+        ));
+        assert!(window.get_opening_below_moves());
+        assert!(!window.get_opening_name().is_empty());
+
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
+        assert!(!window.get_menu_show_opening_name());
+        assert_eq!(window.get_opening_eco().as_str(), "");
+        assert_eq!(window.get_opening_name().as_str(), "");
+
+        window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
+        assert!(window.get_menu_show_opening_name());
+        assert!(window.get_opening_below_moves());
+        assert!(window.get_opening_name().as_str().contains("Two Knights"));
+
+        // 5. Preferences -> General updates live and persists to config.toml in place.
+        pref.invoke_opening_name_selected(1); // Below moves
+        assert_eq!(pref.get_opening_name_index(), 1);
+        assert!(window.get_opening_below_moves());
+        assert!(!window.get_opening_name().is_empty());
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert!(reloaded.config.general.show_opening_name);
+        assert_eq!(
+            reloaded.config.general.opening_name_position,
+            OpeningNamePosition::BelowMoves
+        );
+
+        pref.invoke_opening_name_selected(2); // Hidden
+        assert_eq!(pref.get_opening_name_index(), 2);
+        assert!(!window.get_menu_show_opening_name());
+        assert_eq!(window.get_opening_name().as_str(), "");
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert!(!reloaded.config.general.show_opening_name);
+        assert_eq!(
+            reloaded.config.general.opening_name_position,
+            OpeningNamePosition::BelowMoves
+        );
+
+        pref.invoke_opening_name_selected(0); // Above moves
+        assert_eq!(pref.get_opening_name_index(), 0);
+        assert!(window.get_menu_show_opening_name());
+        assert!(!window.get_opening_below_moves());
+        assert!(window.get_opening_name().as_str().contains("Two Knights"));
+        let reloaded = luft::load_config_from_path(&cfg_path);
+        assert!(reloaded.config.general.show_opening_name);
+        assert_eq!(
+            reloaded.config.general.opening_name_position,
+            OpeningNamePosition::AboveMoves
+        );
+
+        // 6. Chess960 and unmatched custom FEN hide the opening strip cleanly.
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_owned(),
+                castling_mode: CastlingMode::Chess960,
+            },
+        );
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+        assert_eq!(window.get_opening_eco().as_str(), "");
+        assert_eq!(window.get_opening_name().as_str(), "");
+
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::LoadFen {
+                fen: "8/8/4k3/8/8/4K3/3P4/8 w - - 0 1".to_owned(),
+                castling_mode: CastlingMode::Standard,
+            },
+        );
+        assert_eq!(window.get_opening_eco().as_str(), "");
+        assert_eq!(window.get_opening_name().as_str(), "");
+
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
