@@ -6,6 +6,7 @@ Luft is a fast, Nibbler-style desktop chess analysis GUI written in Rust with Sl
 
 - Milestones, tasks, architecture, engine rules, shortcuts, and references live in `ROADMAP.md`.
 - Current session state and the exact next task live in `HANDOFF.md`.
+- Past decisions and their details live in `DECISIONS.md` (read on demand).
 - Use [Nibbler](https://github.com/rooklift/nibbler) (GPL-3.0) as a behavioural reference; port its code only if Luft's licence is GPL-3.0-compatible.
 
 ## Session start
@@ -20,7 +21,7 @@ One milestone at a time, one task per session, one commit per task.
 
 1. **Pick:** Take the next unchecked `- [ ]` task of the current milestone in `ROADMAP.md`. Never skip ahead or bundle two tasks in one session.
 2. **Scope:** Restate the task's goal and acceptance check in 2–3 lines. If it will not fit cleanly in one session, split it in `ROADMAP.md` before coding.
-3. **Implement:** Make the smallest clean change that satisfies the task. No drive-by refactors; do not add a crate without logging it in the Decisions log below.
+3. **Implement:** Make the smallest clean change that satisfies the task. No drive-by refactors; do not add a crate without logging it in `DECISIONS.md`.
 4. **Verify:** Run:
    - `cargo fmt --all -- --check` (run `cargo fmt --all` to format)
    - `cargo clippy --all-targets -- -D warnings`
@@ -39,7 +40,8 @@ After completing a milestone's final task:
 ## Ask or decide
 
 - **Ask the user** before making choices that are costly to undo: licence, core crates, persisted file formats/schemas, and UX conventions (shortcuts, drawing colours, save semantics).
-- **Decide yourself** on local implementation details, internal types, and module structure, and record non-obvious choices in the Decisions log.
+- **Decide yourself** on local implementation details, internal types, and module structure, and record non-obvious choices in `DECISIONS.md`.
+- **Check past decisions:** `DECISIONS.md` is not read at session start. Before changing existing behaviour, defaults, shortcuts, config keys, file formats, dependencies, or packaging, search it for the area. Entries marked **(user)** are the user's decisions: ask before reversing them.
 
 ## Code and architecture rules
 
@@ -47,6 +49,7 @@ After completing a milestone's final task:
 - **Concurrency:** No async runtime. The UI thread owns all state and **never blocks** on engines, disk dialogs, or network I/O. Engines and link imports run on worker threads and communicate via channels; the UI drains engine events on a timer and throttles repaints (~100–200 ms).
 - **Single action bus & dumb UI:** Every user command goes through one `Action` enum handled by `AppState::apply`, returning side effects. Keep `.slint` files purely presentational—no game or engine logic in Slint.
 - **Stable IDs & 960-ready moves:** Game-tree node IDs stay stable across edits so caches and UI selections remain valid. Keep the move representation Chess960-ready.
+- **Undoable edits:** Every game edit in `AppState` takes `edit_snapshot()` first and ends with `record_edit(...)`, so undo and the unsaved marker stay correct.
 - **Errors:** Use `thiserror` in library crates (`core`, `engine`) and `anyhow` in `app`. No `.unwrap()` or `.expect()` outside tests except for documented invariants (`// INVARIANT: ...`). Broken config files fall back to defaults with a warning, never a crash.
 - **Engine invariants:** Always send `position startpos|fen <root> moves ...` with full move history. Store scores in White POV inside a unified `Eval` (`cp`/`mate`, bound, optional WDL permille, optional Q, derived expected score `E`). Log raw UCI traffic at `debug` level.
 
@@ -60,17 +63,3 @@ After completing a milestone's final task:
 - Keep `AGENTS.md` under ~1,200 words (`wc -w AGENTS.md`).
 - Keep `HANDOFF.md` strictly under 500 words (`wc -w HANDOFF.md`). Rewrite it from scratch each task; history belongs in git and `ROADMAP.md`.
 - Point to file paths instead of pasting large code blocks into docs.
-
-## Decisions log
-
-- 2026-12-16: **M0–M3 Core/Engine/Config:** GPL-3.0-or-later; edition 2024; `dev-mcp` debug-only; `unwrap_used`/`expect_used` denied; `NodeId(u32)` arena, `pgn-reader`, `arboard`, `rfd`+`FileIoWorker`, `serde`/`toml`/`toml_edit` (0.25)/`directories` (`version=1`, `LUFT_CONFIG`, `.bak`, in-place `patch_config_file`); pure `SearchMachine`, lazy `Space`, alpha-beta `MultiPV=3`.
-- 2026-12-16/18: **M4 & M10 Arrows/engine (user):** Nibbler loss buckets; king->dest castling; head-click plays; bar=best `E` (left); `[analysis].arrow_style` (`minimal`/`nibbler`/`classic`) + `knight_arrows` (`straight`/`elbow`); `UCI_Chess960` auto-synced (incl. restarts & batch); alpha-beta arrows always follow `MultiPV` (legacy `arrow_max_loss` ignored), MCTS keeps visit-share filter.
-- 2026-12-17: **M5–M6 Prefs/Drawings (user):** GPL-3 lichess assets; live-patching `PreferencesWindow` (`side_to_move` flips panel/labels, bar stays White-POV); off-UI `PickPath`; `uci`-only `probe_engine` (hides `UCI_*`); lichess drawing modifiers (Green `#15781B`, Red `#882020`, Blue `#003088`, Yellow `#E68F00`), plain left-click clears.
-- 2026-12-17: **M7–M8 Annotation/Import (user):** `E` loss `0.05`/`0.10`/`0.20` tagged via `[%luft ...]`; `ureq` 3 (`rustls`+`gzip`) + `serde_json` 1 with `Luft/<ver>` `User-Agent`; Chess.com via callback->PubAPI archive matching.
-- 2026-12-17/18: **M9 Shortcuts/Packaging (user):** `[shortcuts]` overrides (`Primary`, `""`=unbound), fixed `Esc`, dynamic `MenuBar` keys; Linux/macOS arm64/Windows x86_64 archives via GH Actions; `locate_bundled_assets` (`LUFT_ASSETS_DIR`/Resources/share/XDG).
-- 2026-12-18: **M11 Board Editor (user):** standalone window opening with the current board; `Load Position` leaves the engine stopped, `Load & Analyze` starts it.
-- 2026-12-19: **M12 Board Vision (user):** offline diagram-to-FEN in `crates/vision` (`image` 0.25, `thiserror` 2); own pure-Rust CNN (no ML/FFI runtime), self-trained GPL/CC0 `LVIS` v1 weights (`tools/train_vision/`), lazy-loaded; results open in the Board Editor unless `[general].fast_image_paste` (default `false`) auto-loads high-confidence ones.
-- 2026-12-19: **M13 Move Animations (user):** 2-sprite Slint overlay on an on-demand 8 ms timer; `[board].move_animation` (`off`/`fast` 70/`normal` 100, default/`smooth` 150 ms).
-- 2026-12-20: **M15 Search controls (user):** `T` "Show Threat" is a transient null-move search that runs even with analysis off; cleared by position changes, `Esc` (after selection), `Space`; crimson `#DC143C` unclickable arrow.
-- 2026-12-21: **M16 Offline ECO (user):** `[general].show_opening_name` (default `true`) + `opening_name_position` (`above_moves` default/`below_moves`); lazily loaded from CC0 `assets/openings/*.tsv` via `Zobrist64`.
-- 2026-12-21: **M17.2 Undo (user):** 200 snapshots (`history.rs`) over `Arc`-shared `GameTree` nodes; `GameTree::restore` keeps issued `NodeId`s reserved; `dirty` = content revision differs from saved; blocked during batch runs.

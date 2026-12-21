@@ -20,7 +20,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M0.3** Input & drawing spike: capture right-button drag on the board and redraw ~20 Slint `Path` arrows at 10 Hz via a `Timer`; verify smoothness and log findings in `AGENTS.md`.
 - [x] **M0.4** Engine I/O spike: spawn Stockfish and Lc0 from `crates/engine` on a worker thread, complete `uci`/`isready` handshake (including `--show-hidden` check for Lc0), stream throttled `info` lines into a Slint label, confirm clean shutdown, and log findings in `AGENTS.md`.
 
-**Done when:** Both spikes work cleanly on the dev machine and their findings are recorded in the `AGENTS.md` decisions log.
+**Done when:** Both spikes work cleanly on the dev machine and their findings are recorded in the decisions log (`DECISIONS.md`).
 
 ---
 
