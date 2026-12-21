@@ -1,22 +1,22 @@
-# Handoff: 2026-12-20, after M15.4 (M15 complete, v0.1.9)
+# Handoff: 2026-12-21, after M16.1
 
 ## State
-- Milestone: **M15: Interactive Search Controls (`searchmoves` Focus/Exclude & Show Threat)**: **complete** (`M15.1`–`M15.4`). The user passed every visual check and the milestone gate review.
-- Release baseline: **v0.1.9** (tagged and pushed; installed locally with `scripts/install-linux.sh` to `~/.local`).
-- Build and tests: green (`./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, which fails `bundled_app_icon_assets_and_desktop_targets_are_valid`. Run `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`, or ask the user to refresh or remove that install. It is not a code bug.
+- Milestone: **M16: Offline ECO Opening Classification** (`M16.1` complete; `M16.2` next).
+- Release baseline: **v0.1.9** (M15 complete).
+- Build and tests: green (`LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`, failing `bundled_app_icon_assets_and_desktop_targets_are_valid`; pass `LUFT_ASSETS_DIR=$PWD/assets` when running checks.
 
-## What landed in M15.4
-- **Shortcuts:** `T` → `ToggleThreat`, `X` → `ExcludeTopSearchMove`, `Shift+X` → `ClearSearchFocus` in `shortcut_catalog()` (`crates/app/src/keymap.rs`), wired to `MenuShortcuts`, Preferences → Shortcuts, and `?` cheat sheet.
-- **Tests:** keymap & headless tests drive `X`, `Shift+X`, and `T`; `headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts` replays real Stockfish 19 and Lc0 v0.33 recordings (`tests/fixtures/uci/*_searchmoves_threat.txt`) verifying `searchmoves` focus filtering and `T` null-move crimson threat arrow without touching tree or cache.
-- **Docs & visual check:** README, ROADMAP, and AGENTS updated; user passed all M15.4 visual checks.
+## What landed in M16.1
+- **Bundled CC0 dataset:** Added Lichess `chess-openings` TSV volumes `assets/openings/a.tsv`–`e.tsv` (3,865 unique positions, ~396 KB), attribution notice `assets/openings/LICENSE`, and full CC0-1.0 text in `assets/licenses/CC0-1.0.txt`.
+- **Core classifier (`crates/core/src/openings.rs`):** Added pure, UI-free, thread-free `OpeningIndex`, `OpeningInfo` (displays as `ECO · Name`), `OpeningLoadStats`, `OpeningError`, and `position_zobrist` keyed by `shakmaty::zobrist::Zobrist64` (`EnPassantMode::Legal`). Supports deterministic directory loading (`load_from_dir`), lenient (`load_tsv_str` / `load_tsv_file`) and strict (`from_tsv_str_strict`) TSV parsing, single-position lookup (`lookup_position`), and deepest-match ancestor walk (`lookup_tree`, `lookup_tree_with_node`, plus `GameTree::opening` in `crates/core/src/tree.rs`).
+- **Behavioural guarantees:** Recognizes transpositions and known-opening custom FENs, preserves the deepest named opening after leaving book and along variations, and cleanly returns `None` for the starting position, Chess960 games (including SP 518 in `CastlingMode::Chess960`), unmatched custom FENs, and invalid/deleted `NodeId`s.
+- **Tests:** 5 offline unit tests in `crates/core/src/openings.rs` verifying the full bundled dataset (0 skipped, 0 duplicates), CC0 licence presence, A–E lines, transpositions, legal vs pseudo-legal en passant Zobrist semantics, out-of-book persistence, variations, Chess960, custom FENs, and malformed TSV / missing or empty directory error handling.
 
 ## Next
-- Start **M16.1** (Offline ECO Opening Classification: core `OpeningIndex` + bundled CC0 Lichess `chess-openings` dataset in `crates/core` and `assets/openings/`).
-- No open user blockers for `M16.1`. Note: online opening explorers are permanently excluded per project philosophy; local Polyglot `.bin` book browsing (Layer 2) is deferred.
-- Before/during `M16.2`, confirm the exact UI placement of the passive `ECO · Opening Name` strip and config section name with the user if anything is ambiguous.
+- Start **M16.2**: lazily load `assets/openings/` via `locate_bundled_assets`, add backward-compatible `show_opening_name` TOML config toggle (default `true`, persisted via `patch_config_file`) exposed in Preferences/View, render a passive 1-line `ECO · Opening Name` strip in the right panel (hidden when unmatched), package `assets/openings/` and `CC0-1.0.txt` across Linux/macOS/Windows releases, update `README.md`, and run visual verification + M16 milestone gate.
+- Before coding `M16.2`, confirm with the user if anything is ambiguous about the exact right-panel placement of the passive opening strip or the TOML config section (`[general]` vs `[board]`/`[analysis]`).
 
 ## Open issues and gotchas
-- AGENTS.md is ~1,230 words, slightly over the ~1,200 target.
+- `AGENTS.md` is ~1,230 words, slightly over the ~1,200 target.
 - Deferred post-v1 ideas: local Polyglot `.bin` opening book explorer (Layer 2), M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, CLI file arg, unsaved-changes close guard, undo/redo.
 
 ## How to run

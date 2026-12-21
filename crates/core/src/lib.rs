@@ -9,6 +9,7 @@ pub mod draft;
 pub mod error;
 pub mod eval;
 pub mod fen;
+pub mod openings;
 pub mod pgn;
 pub mod tree;
 
@@ -31,10 +32,12 @@ pub use eval::{
     cp_to_expected_score, detect_engine_kind, expected_score_to_cp,
 };
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
+pub use openings::{OpeningError, OpeningIndex, OpeningInfo, OpeningLoadStats, position_zobrist};
 pub use pgn::{
     PgnError, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes, parse_pgn_games,
     serialize_pgn, serialize_pgn_games,
 };
+pub use shakmaty::zobrist::Zobrist64;
 pub use shakmaty::{
     Bitboard, Board, CastlingMode, CastlingSide, Color, EnPassantMode, File, KnownOutcome, Move,
     Outcome, Piece, Rank, Role, Square,

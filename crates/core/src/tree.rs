@@ -592,6 +592,19 @@ impl GameTree {
             Ok(format!("{base} moves {}", moves.join(" ")))
         }
     }
+
+    /// Look up the deepest ECO opening matching `id` or any ancestor along its path to root.
+    ///
+    /// Preserves the last named opening once the game leaves book and returns `None` for
+    /// Chess960 games, unmatched custom positions, the initial position, or invalid `NodeId`s.
+    #[must_use]
+    pub fn opening<'a>(
+        &self,
+        id: NodeId,
+        index: &'a crate::openings::OpeningIndex,
+    ) -> Option<&'a crate::openings::OpeningInfo> {
+        index.lookup_tree(self, id)
+    }
 }
 
 #[cfg(test)]
