@@ -57,6 +57,7 @@ After completing a milestone's final task:
 
 - Write unit tests for: game-tree edits/navigation, PGN and FEN round trips (including variations, comments, NAGs, `[%...]` tags), UCI and Lc0 `VerboseMoveStats` parsing from recorded transcripts in `tests/fixtures/`, `Eval` normalisation, arrow/move ranking, and move classification.
 - Default `cargo test` must be deterministic and offline: **never** require a real engine binary or network access. Put real-engine or live-network tests behind `#[ignore]`.
+- **Nested KWin (user rule):** Always start a nested `kwin_wayland` for tests inside `dbus-run-session` and with its own temporary `XDG_CONFIG_HOME`. Never let it use the user's real session bus or config: it overwrites their desktop shortcuts. Always stop the nested KWin at the end, also when the test fails, and verify that it is gone.
 
 ## Documentation size limits
 
