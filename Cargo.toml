@@ -17,3 +17,10 @@ repository = "https://github.com/tbt9czsdd4-droid/Luft"
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+# Smaller release binaries at the cost of a slower build. For quick local
+# release builds: CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+[profile.release]
+codegen-units = 1
+lto = "fat"
+strip = true
