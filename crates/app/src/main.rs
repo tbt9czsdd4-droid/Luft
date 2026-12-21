@@ -18,18 +18,18 @@ use luft::{
     AnimationChange, AnimationPolicy, AnimationTick, AppState, ArrowLabel, ArrowStyle, AssetRoots,
     AssetSource, BatchAnnotationTracker, BatchLimitKind, BoardAnimationState, BoardCoordinates,
     BoardEditorState, BoardPointerController, BoardPreview, BoardTheme, ChessLink, ClosePrompt,
-    ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, EditorTool, Effect, EngineIoLog,
-    EngineKindOverride, EngineLogFilter, EngineProbeEvent, EngineProbeKey, EngineProbeWorker,
-    EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide, EvalGraphView, FileIoEvent,
-    FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key, KeyChord, Keymap,
-    KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker, MAX_ANIMATED_PIECES,
-    MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand, Modifiers, MoveAnimation,
-    MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS, NodeAnalysis,
-    OpeningNamePosition, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate,
-    PreferenceUpdate, Rgb, ScorePov, SearchFocusBannerKind, ShortcutCategory, ShortcutScope,
-    StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest, VisionWorker,
-    WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
+    ConfigStore, DEFAULT_PIECE_SET, DEPTH_PRESETS, DrainReport, ENGINE_REPAINT_INTERVAL,
+    EditorTool, Effect, EngineIoLog, EngineKindOverride, EngineLogFilter, EngineProbeEvent,
+    EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSession, EvalBarPlacement, EvalBarSide,
+    EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, GameAnalysisForm, HeadLabel, Key,
+    KeyChord, Keymap, KnightArrowStyle, LineHover, LinkImportEvent, LinkImportWorker,
+    MAX_ANIMATED_PIECES, MAX_EVENTS_PER_DRAIN, MAX_VISIBLE_LOG_ROWS, MAX_WINDOW_HEIGHT,
+    MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MOVETIME_PRESETS, MenuCommand,
+    Modifiers, MoveAnimation, MoveContextCommand, MoveListView, MoveRowKind, NODES_PRESETS,
+    NodeAnalysis, OpeningNamePosition, PIECE_CODES, PathPickTarget, PieceSet, PointerMoveUpdate,
+    PreferenceUpdate, RepaintThrottle, Rgb, ScorePov, SearchFocusBannerKind, ShortcutCategory,
+    ShortcutScope, StyledArrowPath, UciOptionValue, VisionEvent, VisionImageSource, VisionRequest,
+    VisionWorker, WindowConfig, arrow_layer_styled, direction_from_index, direction_to_index,
     effective_identity_for_profile, eval_bar_view, find_board_themes, find_piece_sets,
     format_batch_outcome_message, format_cli_args, format_engine_node_limit, format_error_tally,
     format_loss, format_node_limit_input, format_progress, format_uci_san,
@@ -51,7 +51,7 @@ use luft_core::{
 };
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchOutcome, BatchProgress, BatchRunner, EngineIdentity,
-    EngineSpec, SearchConfig, SearchLimit, SearchRequest, SearchState, UciOptionKind,
+    EngineSpec, EngineWaker, SearchConfig, SearchLimit, SearchRequest, UciOptionKind, WakePriority,
 };
 use luft_vision::{BoardRect, PostprocessOptions, RecognitionResult, RgbaImage};
 use slint::platform::Key as SlintKey;
@@ -82,8 +82,6 @@ const WINDOW_GEOMETRY_SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 const SCROLL_WHEEL_THRESHOLD_PX: f32 = 20.0;
 /// Idle gap after which accumulated partial trackpad scroll deltas reset.
 const SCROLL_WHEEL_RESET_WINDOW: Duration = Duration::from_millis(250);
-/// Engine output is drained and the analysis view refreshed at most this often.
-const ENGINE_DRAIN_INTERVAL: Duration = Duration::from_millis(150);
 /// Prefix of `menu-action` ids that select an engine profile (`engine:<id>`).
 const ENGINE_MENU_PREFIX: &str = "engine:";
 /// Most analysis lines shown in the panel (the rest are dropped; Lc0 reports every legal move).
@@ -852,6 +850,58 @@ impl SecondaryWindows {
     }
 }
 
+/// UI parts that drained engine output has made stale, repainted together by
+/// [`UiController::paint_engine_output`].
+#[derive(Default)]
+struct EngineRefresh {
+    /// Analysis panel header only.
+    status: bool,
+    /// Analysis panel, arrows, eval bar, and eval graph.
+    analysis: bool,
+    engine_log: bool,
+    /// New I/O log rows arrived, so the log viewer scrolls to the end.
+    engine_log_rows: bool,
+    engine_preferences: bool,
+    batch_progress: bool,
+    game_analysis_dialog: bool,
+    board: bool,
+    /// The board jumped, so it must not animate.
+    snap_board: bool,
+    move_list: bool,
+    menu: bool,
+    window_title: bool,
+    /// Position the board follows a whole-game analysis to. Applied only when painting, so the
+    /// displayed position and `AppState` never disagree.
+    follow_node: Option<NodeId>,
+    /// Must not wait for the repaint throttle.
+    urgent: bool,
+}
+
+impl EngineRefresh {
+    fn is_empty(&self) -> bool {
+        !(self.status
+            || self.analysis
+            || self.engine_log
+            || self.engine_preferences
+            || self.batch_progress
+            || self.game_analysis_dialog
+            || self.board
+            || self.move_list
+            || self.menu
+            || self.window_title
+            || self.follow_node.is_some())
+    }
+}
+
+/// What one [`UiController::drain_engine`] pass found.
+#[derive(Default)]
+struct EngineDrain {
+    events_handled: usize,
+    search_started: bool,
+    /// The newest search reported a line, or ended.
+    result_received: bool,
+}
+
 /// Weak handles used by on-demand timers and lazy secondary window constructors without cycles.
 #[derive(Clone)]
 struct UiHost {
@@ -986,11 +1036,14 @@ struct UiController {
     /// On-demand timer draining background workers (file I/O, link import, vision, probes, assets).
     /// Runs only while at least one background task is in flight; stopped completely at rest.
     background_poll_timer: Option<Timer>,
-    /// On-demand timer draining live engine / batch analysis output.
-    /// Runs only while an engine handshake, search, batch job, or idle-command flush is active.
-    engine_poll_timer: Option<Timer>,
-    /// Schedules one drain tick after sending a command (`setoption`, `ucinewgame`) to an idle engine.
-    engine_idle_flush_pending: bool,
+    /// Lets engine workers announce waiting output on the UI thread (set with `ui_host`).
+    engine_waker: Option<EngineWaker>,
+    /// Paces repaints of engine output.
+    engine_throttle: RepaintThrottle,
+    /// One-shot timer painting held-back engine output; stopped while no engine is talking.
+    engine_repaint_timer: Option<Timer>,
+    /// Drained engine output not painted yet.
+    engine_refresh: EngineRefresh,
     /// Accumulated smooth-scroll delta (logical px) for mouse/trackpad move navigation.
     wheel_scroll_accum: f32,
     /// Timestamp of the last scroll-wheel move-navigation event.
@@ -1152,8 +1205,10 @@ impl UiController {
             window_geometry_pending: None,
             window_geometry_timer: None,
             background_poll_timer: None,
-            engine_poll_timer: None,
-            engine_idle_flush_pending: false,
+            engine_waker: None,
+            engine_throttle: RepaintThrottle::default(),
+            engine_repaint_timer: None,
+            engine_refresh: EngineRefresh::default(),
             wheel_scroll_accum: 0.0,
             wheel_scroll_last: None,
             board_anim: BoardAnimationState::new(),
@@ -1412,7 +1467,7 @@ impl UiController {
                 session.set_io_logging(io_logging);
                 Ok(session)
             }
-            None => EngineSession::spawn_with_logging(profile, io_logging),
+            None => EngineSession::spawn_with(profile, io_logging, self.engine_waker.clone()),
         }
     }
 
@@ -2326,7 +2381,6 @@ impl UiController {
             let report = session.set_desired(request, &mut self.analysis);
             self.handle_engine_report(&report, window);
         }
-        self.sync_engine_poll_timer();
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
@@ -2439,17 +2493,99 @@ impl UiController {
             self.sync_menu(window);
             self.sync_engine_log_window(false);
         }
-        self.sync_engine_poll_timer();
+        if self.engine.is_none() || self.active_batch.is_some() {
+            self.engine_throttle.forget_first_result();
+        } else if report.search_started {
+            self.engine_throttle.expect_first_result();
+            if let Some(waker) = &self.engine_waker {
+                waker.unmute();
+            }
+        }
     }
 
+    /// Handles a wakeup from an engine worker: reacts to its output at once (so the next search
+    /// starts without delay) and repaints now or when the throttle allows.
+    fn on_engine_output(&mut self, window: &MainWindow, now: Instant) {
+        if let Some(waker) = &self.engine_waker {
+            waker.begin_drain();
+        }
+        let drained = self.drain_engine(window);
+        if drained.events_handled == 0 && self.engine_refresh.is_empty() {
+            return;
+        }
+        let mut wait = ENGINE_REPAINT_INTERVAL;
+        if !self.engine_refresh.is_empty() {
+            let delay = self.engine_throttle.delay(now, drained.result_received);
+            if delay.is_zero() || self.engine_refresh.urgent {
+                self.paint_engine_output(window);
+                self.engine_throttle.painted(now);
+            } else if self.engine_throttle.is_awaiting_first_result()
+                && !drained.search_started
+                && self
+                    .engine_repaint_timer
+                    .as_ref()
+                    .is_some_and(Timer::running)
+            {
+                // Output without a move must not keep pushing the fallback repaint back.
+                return;
+            } else {
+                wait = delay;
+            }
+        }
+        self.hold_back_engine_output(wait);
+    }
+
+    /// Paints what was held back; without any new output the engine is quiet and the timer rests.
+    fn on_engine_repaint_due(&mut self, window: &MainWindow, now: Instant) {
+        if let Some(waker) = &self.engine_waker {
+            waker.begin_drain();
+            waker.unmute();
+        }
+        let drained = self.drain_engine(window);
+        if !self.engine_refresh.is_empty() {
+            // Consumes a first result that is painted here.
+            let _ = self.engine_throttle.delay(now, drained.result_received);
+            self.paint_engine_output(window);
+            self.engine_throttle.painted(now);
+        }
+        if drained.events_handled > 0 {
+            self.hold_back_engine_output(ENGINE_REPAINT_INTERVAL);
+        }
+    }
+
+    /// Schedules the next repaint in `delay` and mutes routine wakeups until then, unless the
+    /// first result of a new search is still due.
+    fn hold_back_engine_output(&mut self, delay: Duration) {
+        if self.start_engine_repaint_timer(delay)
+            && !self.engine_throttle.is_awaiting_first_result()
+            && let Some(waker) = &self.engine_waker
+        {
+            waker.mute();
+        }
+    }
+
+    /// Drains and paints engine output at once.
+    #[cfg(test)]
     fn poll_engine(&mut self, window: &MainWindow) {
-        self.engine_idle_flush_pending = false;
+        self.drain_engine(window);
+        self.paint_engine_output(window);
+    }
+
+    /// Handles all waiting engine and batch output, collecting stale UI parts in
+    /// `engine_refresh`.
+    fn drain_engine(&mut self, window: &MainWindow) -> EngineDrain {
+        let mut drained = EngineDrain::default();
+        let mut more_pending = false;
         let mut batch_events = Vec::new();
 
         if let Some(session) = &mut self.engine {
             let had_identity = session.identity().is_some();
             let mut report = session.drain(&mut self.analysis);
             batch_events.append(&mut report.batch_events);
+            drained.events_handled += report.events_handled;
+            drained.search_started = report.search_started;
+            drained.result_received = report.result_received;
+            more_pending |= report.more_pending;
             let newly_ready = if !had_identity {
                 session
                     .identity()
@@ -2479,32 +2615,33 @@ impl UiController {
                 if self.state.game_analysis_open() {
                     self.sync_game_analysis_dialog(window, false);
                 }
-            } else if (report.status_changed || self.engine.is_none())
-                && let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade)
-            {
-                self.sync_engine_preferences(&pref, false);
             }
-            if report.analysis_changed || report.status_changed || self.engine.is_none() {
-                self.sync_analysis_view(window);
-                if report.status_changed {
-                    self.sync_engine_log_window(false);
-                }
-            }
-            if report.analysis_changed || self.engine.is_none() {
-                self.sync_engine_arrows(window);
-                self.sync_eval_bar(window);
-                self.sync_eval_graph(window);
-            }
+            // A failed engine was just dropped: show that at once.
+            let engine_lost = self.engine.is_none();
+            let refresh = &mut self.engine_refresh;
+            refresh.urgent |= engine_lost;
+            refresh.engine_preferences |= report.status_changed || engine_lost;
+            refresh.status |= report.status_changed;
+            refresh.engine_log |= report.status_changed;
+            refresh.analysis |= report.analysis_changed || engine_lost;
         }
 
         if let Some(batch) = &mut self.active_batch
             && let BatchBackend::Dedicated { events, .. } = &mut batch.backend
         {
+            let mut batch_pending = true;
             for _ in 0..MAX_EVENTS_PER_DRAIN {
                 match events.try_recv() {
-                    Ok(ev) => batch_events.push(ev),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Ok(ev) => {
+                        batch_events.push(ev);
+                        drained.events_handled += 1;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        batch_pending = false;
+                        break;
+                    }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        batch_pending = false;
                         let already_finished = batch_events
                             .iter()
                             .any(|e| matches!(e, BatchEvent::Finished(_)));
@@ -2519,12 +2656,17 @@ impl UiController {
                     }
                 }
             }
+            more_pending |= batch_pending;
         }
 
         if !batch_events.is_empty() {
             self.process_batch_events(batch_events, window);
         }
-        self.sync_engine_poll_timer();
+        if more_pending && let Some(waker) = &self.engine_waker {
+            // Continue in the next event loop iteration, after pending user input.
+            waker.wake(WakePriority::Urgent);
+        }
+        drained
     }
 
     fn poll_engine_probes(&mut self, window: &MainWindow) {
@@ -2838,6 +2980,7 @@ impl UiController {
             });
             self.handle_engine_report(&report, window);
             self.process_batch_events(initial_events, window);
+            self.paint_engine_output(window);
         } else {
             // Pause the active interactive session so two engines never compete for CPU/GPU.
             if let Some(session) = &mut self.engine {
@@ -2857,17 +3000,22 @@ impl UiController {
                 profile_option_names: profile.uci_options.keys().cloned().collect(),
                 ..SearchConfig::default()
             };
-            let (runner, events) =
-                match BatchRunner::spawn(spec, search_config, self.state.tree(), batch_options) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        let msg = format!("Failed to start game analysis: {err}");
-                        eprintln!("luft: {msg}");
-                        Self::set_status_banner(window, &msg, true);
-                        self.sync_menu(window);
-                        return;
-                    }
-                };
+            let (runner, events) = match BatchRunner::spawn(
+                spec,
+                search_config,
+                self.state.tree(),
+                batch_options,
+                self.engine_waker.clone(),
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let msg = format!("Failed to start game analysis: {err}");
+                    eprintln!("luft: {msg}");
+                    Self::set_status_banner(window, &msg, true);
+                    self.sync_menu(window);
+                    return;
+                }
+            };
             self.analysis.clear();
             let engine_name = profile.display_name().to_owned();
             self.last_analysis_engine_name = Some(engine_name.clone());
@@ -2884,6 +3032,8 @@ impl UiController {
             });
         }
 
+        // Batch output always follows the normal repaint pace.
+        self.engine_throttle.forget_first_result();
         Self::clear_status_banner(window);
         self.sync_batch_progress(window);
         self.sync_menu(window);
@@ -2891,7 +3041,6 @@ impl UiController {
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
         self.sync_eval_graph(window);
-        self.sync_engine_poll_timer();
     }
 
     fn cancel_game_analysis(&mut self, window: &MainWindow) {
@@ -2909,6 +3058,7 @@ impl UiController {
                     let events = std::mem::take(&mut report.batch_events);
                     self.handle_engine_report(&report, window);
                     self.process_batch_events(events, window);
+                    self.paint_engine_output(window);
                 }
             }
             BatchBackend::Dedicated { runner, .. } => {
@@ -2917,13 +3067,14 @@ impl UiController {
         }
         self.sync_batch_progress(window);
         self.sync_analysis_view(window);
-        self.sync_engine_poll_timer();
     }
 
     fn abort_active_batch_for_game_change(&mut self, window: &MainWindow) {
         let Some(batch) = self.active_batch.take() else {
             return;
         };
+        // Its `NodeId`s belong to the old game.
+        self.engine_refresh.follow_node = None;
         self.state.end_batch_run();
         match batch.backend {
             BatchBackend::WarmSession => {
@@ -2938,19 +3089,11 @@ impl UiController {
             }
         }
         self.sync_batch_progress(window);
-        self.sync_engine_poll_timer();
     }
 
     fn process_batch_events(&mut self, events: Vec<BatchEvent>, window: &MainWindow) {
-        let mut needs_board = false;
-        let mut needs_move_list = false;
-        let mut needs_analysis = false;
-        let mut needs_menu = false;
-        let mut needs_progress = false;
-        let mut needs_window_title = false;
-        let mut needs_engine_log = false;
+        let mut refresh = std::mem::take(&mut self.engine_refresh);
         let mut finished_banner: Option<(String, bool)> = None;
-        let mut batch_animation_policy = AnimationPolicy::AnimateSinglePly;
 
         for event in events {
             match event {
@@ -2961,66 +3104,31 @@ impl UiController {
                         .map_or("Batch", |b| b.engine_name.as_str())
                         .to_owned();
                     self.engine_io_log.push(&source, entry);
-                    needs_engine_log = true;
+                    refresh.engine_log = true;
+                    refresh.engine_log_rows = true;
                 }
                 BatchEvent::Search(action) => {
                     if self.analysis.apply(&action).is_some() {
-                        needs_analysis = true;
+                        refresh.analysis = true;
                     }
                 }
                 BatchEvent::Started { plan, progress } => {
                     self.analysis.set_kind(plan.kind);
-                    let follow_node = if let Some(batch) = &mut self.active_batch {
+                    if let Some(batch) = &mut self.active_batch {
                         batch.tracker = Some(BatchAnnotationTracker::new(
                             plan,
                             batch.annotate_options.clone(),
                         ));
                         batch.progress = progress;
-                        needs_progress = true;
-                        batch
-                            .follow_board
-                            .then_some(progress.current_node)
-                            .flatten()
-                    } else {
-                        None
-                    };
-                    if let Some(node) = follow_node
-                        && self.state.follow_batch_node(node)
-                    {
-                        if self.preview.is_some() {
-                            batch_animation_policy = AnimationPolicy::Snap;
-                        }
-                        self.line_hover = None;
-                        self.preview = None;
-                        needs_board = true;
-                        needs_move_list = true;
-                        needs_analysis = true;
-                        needs_menu = true;
+                        refresh.batch_progress = true;
+                        refresh.follow_node = progress.current_node.or(refresh.follow_node);
                     }
                 }
                 BatchEvent::Progress(progress) => {
-                    let follow_node = if let Some(batch) = &mut self.active_batch {
+                    if let Some(batch) = &mut self.active_batch {
                         batch.progress = progress;
-                        needs_progress = true;
-                        batch
-                            .follow_board
-                            .then_some(progress.current_node)
-                            .flatten()
-                    } else {
-                        None
-                    };
-                    if let Some(node) = follow_node
-                        && self.state.follow_batch_node(node)
-                    {
-                        if self.preview.is_some() {
-                            batch_animation_policy = AnimationPolicy::Snap;
-                        }
-                        self.line_hover = None;
-                        self.preview = None;
-                        needs_board = true;
-                        needs_move_list = true;
-                        needs_analysis = true;
-                        needs_menu = true;
+                        refresh.batch_progress = true;
+                        refresh.follow_node = progress.current_node.or(refresh.follow_node);
                     }
                 }
                 BatchEvent::PositionCompleted(result) => {
@@ -3031,19 +3139,24 @@ impl UiController {
                         let update = self.state.apply_batch_position(tracker, &result);
                         batch.summary = update.summary;
                         if self.state.current_node_id() != prev_current {
-                            batch_animation_policy = AnimationPolicy::Snap;
-                            needs_board = true;
+                            // The displayed node was removed.
+                            refresh.snap_board = true;
+                            refresh.board = true;
+                            refresh.urgent = true;
                         }
                         if update.tree_changed {
-                            needs_move_list = true;
-                            needs_window_title = true;
-                            needs_menu = true;
+                            refresh.move_list = true;
+                            refresh.window_title = true;
+                            refresh.menu = true;
                         }
                     }
-                    needs_progress = true;
-                    needs_analysis = true;
+                    refresh.batch_progress = true;
+                    refresh.analysis = true;
                 }
                 BatchEvent::Finished(outcome) => {
+                    // Last chance to follow: the batch (and its follow setting) ends here.
+                    self.follow_batch(&mut refresh);
+                    refresh.urgent = true;
                     if let Some(batch) = self.active_batch.take() {
                         self.state.end_batch_run();
                         if let BatchBackend::Dedicated { runner, .. } = batch.backend {
@@ -3052,11 +3165,11 @@ impl UiController {
                         finished_banner =
                             Some(format_batch_outcome_message(&outcome, &batch.summary));
                     }
-                    needs_progress = true;
-                    needs_analysis = true;
-                    needs_board = true;
-                    needs_move_list = true;
-                    needs_menu = true;
+                    refresh.batch_progress = true;
+                    refresh.analysis = true;
+                    refresh.board = true;
+                    refresh.move_list = true;
+                    refresh.menu = true;
                 }
             }
         }
@@ -3068,40 +3181,79 @@ impl UiController {
                 self.set_banner(window, &msg, false);
             }
         }
-        if needs_progress {
+        refresh.game_analysis_dialog = true;
+        self.engine_refresh = refresh;
+    }
+
+    /// Moves the displayed position to the node the running batch is at, unless the user has
+    /// stopped following it.
+    fn follow_batch(&mut self, refresh: &mut EngineRefresh) {
+        let Some(node) = refresh.follow_node.take() else {
+            return;
+        };
+        if self.active_batch.as_ref().is_some_and(|b| b.follow_board)
+            && self.state.follow_batch_node(node)
+        {
+            refresh.snap_board |= self.preview.is_some();
+            self.line_hover = None;
+            self.preview = None;
+            refresh.board = true;
+            refresh.move_list = true;
+            refresh.analysis = true;
+            refresh.menu = true;
+        }
+    }
+
+    /// Repaints every UI part that drained engine output has made stale.
+    fn paint_engine_output(&mut self, window: &MainWindow) {
+        let mut refresh = std::mem::take(&mut self.engine_refresh);
+        self.follow_batch(&mut refresh);
+        if refresh.engine_preferences
+            && let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade)
+        {
+            self.sync_engine_preferences(&pref, false);
+        }
+        if refresh.batch_progress {
             self.sync_batch_progress(window);
         }
-        if needs_board {
-            self.reconcile_board_animation(window, batch_animation_policy, Instant::now());
-            if needs_analysis {
+        if refresh.board {
+            let policy = if refresh.snap_board {
+                AnimationPolicy::Snap
+            } else {
+                AnimationPolicy::AnimateSinglePly
+            };
+            self.reconcile_board_animation(window, policy, Instant::now());
+            if refresh.analysis {
                 self.sync_board_only(window);
             } else {
                 self.sync_board(window);
             }
         }
-        if needs_move_list {
-            if needs_analysis {
+        if refresh.move_list {
+            if refresh.analysis {
                 self.sync_move_list_only(window);
             } else {
                 self.sync_move_list(window);
             }
         }
-        if needs_window_title {
+        if refresh.window_title {
             self.sync_window_title(window);
         }
-        if needs_menu {
+        if refresh.menu {
             self.sync_menu(window);
         }
-        if needs_analysis {
+        if refresh.analysis || refresh.status {
             self.sync_analysis_view(window);
+        }
+        if refresh.analysis {
             self.sync_engine_arrows(window);
             self.sync_eval_bar(window);
             self.sync_eval_graph(window);
         }
-        if needs_engine_log {
-            self.sync_engine_log_window(true);
+        if refresh.engine_log {
+            self.sync_engine_log_window(refresh.engine_log_rows);
         }
-        if self.state.game_analysis_open() {
+        if refresh.game_analysis_dialog && self.state.game_analysis_open() {
             self.sync_game_analysis_dialog(window, false);
         }
     }
@@ -4053,13 +4205,6 @@ impl UiController {
                                     } else {
                                         DrainReport::default()
                                     };
-                                    if self
-                                        .engine
-                                        .as_ref()
-                                        .is_some_and(|s| s.state() == SearchState::Idle)
-                                    {
-                                        self.engine_idle_flush_pending = true;
-                                    }
                                     self.handle_engine_report(&report, window);
                                     self.sync_analysis_view(window);
                                     self.sync_engine_arrows(window);
@@ -5429,6 +5574,14 @@ impl UiController {
         });
     }
 
+    /// Lets engine workers post `engine-output-ready` to the UI event loop.
+    fn attach_engine_waker(&mut self, main_window: slint::Weak<MainWindow>) {
+        self.engine_waker = Some(EngineWaker::new(move || {
+            // Fails only once the event loop is gone, when nobody needs the output any more.
+            let _ = main_window.upgrade_in_event_loop(|win| win.invoke_engine_output_ready());
+        }));
+    }
+
     fn attach_secondary_windows(&mut self, secondary_windows: Weak<RefCell<SecondaryWindows>>) {
         if let Some(host) = &mut self.ui_host {
             host.secondary_windows = Some(secondary_windows);
@@ -5498,42 +5651,27 @@ impl UiController {
         self.sync_background_poll_timer();
     }
 
-    fn needs_engine_poll(&self) -> bool {
-        if self.active_batch.is_some() || self.engine_idle_flush_pending {
-            return true;
-        }
-        self.engine.as_ref().is_some_and(|session| {
-            !session.is_ready() || session.is_batch_active() || session.state() != SearchState::Idle
-        })
-    }
-
-    fn sync_engine_poll_timer(&mut self) {
-        if !self.needs_engine_poll() {
-            if let Some(timer) = &self.engine_poll_timer {
-                timer.stop();
-            }
-            return;
-        }
-        if self.engine_poll_timer.as_ref().is_some_and(Timer::running) {
-            return;
-        }
+    /// (Re)starts the one-shot repaint timer; `false` if there is no UI to run it.
+    fn start_engine_repaint_timer(&mut self, delay: Duration) -> bool {
         let Some(host) = self.ui_host.clone() else {
-            return;
+            return false;
         };
-        let win_weak = host.main_window;
-        let ctrl_weak = host.controller;
-        let timer = self.engine_poll_timer.get_or_insert_with(Timer::default);
-        timer.start(TimerMode::Repeated, ENGINE_DRAIN_INTERVAL, move || {
-            let Some(win) = win_weak.upgrade() else {
+        let timer = self.engine_repaint_timer.get_or_insert_with(Timer::default);
+        timer.start(TimerMode::SingleShot, delay, move || {
+            let Some(win) = host.main_window.upgrade() else {
                 return;
             };
-            let Some(ctrl_rc) = ctrl_weak.upgrade() else {
+            let Some(ctrl_rc) = host.controller.upgrade() else {
                 return;
             };
             if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
-                ctrl.poll_engine(&win);
+                ctrl.on_engine_repaint_due(&win, Instant::now());
+            } else {
+                // Controller busy: hand over to the handler, which retries.
+                win.invoke_engine_output_ready();
             }
         });
+        true
     }
 
     fn stop_all_timers(&mut self) {
@@ -5542,7 +5680,7 @@ impl UiController {
         if let Some(timer) = &self.background_poll_timer {
             timer.stop();
         }
-        if let Some(timer) = &self.engine_poll_timer {
+        if let Some(timer) = &self.engine_repaint_timer {
             timer.stop();
         }
     }
@@ -5596,8 +5734,10 @@ impl UiController {
     }
 
     #[cfg(test)]
-    fn is_engine_poll_timer_running(&self) -> bool {
-        self.engine_poll_timer.as_ref().is_some_and(Timer::running)
+    fn is_engine_repaint_timer_running(&self) -> bool {
+        self.engine_repaint_timer
+            .as_ref()
+            .is_some_and(Timer::running)
     }
 
     #[cfg(test)]
@@ -6274,9 +6414,6 @@ impl UiController {
                     {
                         let engine_name = session.display_name().to_owned();
                         let report = session.set_option(name, "", &mut self.analysis);
-                        if session.state() == SearchState::Idle {
-                            self.engine_idle_flush_pending = true;
-                        }
                         self.handle_engine_report(&report, window);
                         needs_analysis_view = true;
                         Some(engine_name)
@@ -6482,9 +6619,6 @@ impl UiController {
             self.analysis.clear();
             if let Some(session) = &mut self.engine {
                 let report = session.new_game(&mut self.analysis);
-                if session.state() == SearchState::Idle {
-                    self.engine_idle_flush_pending = true;
-                }
                 self.handle_engine_report(&report, window);
             }
         }
@@ -6505,7 +6639,6 @@ impl UiController {
             self.step_active_multipv(delta, window);
         }
         self.sync_background_poll_timer();
-        self.sync_engine_poll_timer();
         if close_window {
             self.close_main_window(window);
         }
@@ -6659,6 +6792,30 @@ fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>)
     controller
         .borrow_mut()
         .attach_ui_host(window.as_weak(), Rc::downgrade(&controller));
+    controller
+        .borrow_mut()
+        .attach_engine_waker(window.as_weak());
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_engine_output_ready(move || {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            if let Ok(mut ctrl) = controller.try_borrow_mut() {
+                ctrl.on_engine_output(&win, Instant::now());
+                return;
+            }
+            // Re-entrant call: the waker stays silent until this wakeup is handled, so retry.
+            let win_weak = win_weak.clone();
+            Timer::single_shot(ENGINE_REPAINT_INTERVAL, move || {
+                if let Some(win) = win_weak.upgrade() {
+                    win.invoke_engine_output_ready();
+                }
+            });
+        });
+    }
 
     {
         let win_weak = window.as_weak();
@@ -17770,7 +17927,7 @@ mod tests {
         assert!(secondary_windows.borrow().engine_log.is_none());
         assert!(secondary_windows.borrow().board_editor.is_none());
         assert!(!controller.borrow().is_background_poll_timer_running());
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
         assert!(!controller.borrow().is_window_geometry_timer_running());
         assert!(!controller.borrow().is_board_animation_timer_running());
 
@@ -17897,7 +18054,7 @@ mod tests {
 
         // Idle at startup: zero timers running.
         assert!(!controller.borrow().is_background_poll_timer_running());
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
         assert!(!controller.borrow().is_window_geometry_timer_running());
         assert!(!controller.borrow().is_board_animation_timer_running());
 
@@ -17948,8 +18105,9 @@ mod tests {
     }
 
     #[test]
-    fn headless_engine_poll_timer_stops_when_idle_and_flushes_idle_commands() {
+    fn headless_engine_wakeups_drive_search_and_throttled_repaints() {
         use luft_engine::{EngineEvent, EngineIdentity, parse_line};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         init_headless_slint_platform();
         let dir = make_temp_test_dir("on_demand_engine_timer");
@@ -18000,15 +18158,46 @@ mod tests {
         controller.borrow_mut().sync_all(&window);
 
         // No engine launched at startup -> timer is stopped.
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
 
-        // Start analysis (`Space`) -> timer starts for handshake + active search.
+        // Stand-in for the event loop: counts wakeups, which the test answers with
+        // `on_engine_output` at controlled times.
+        let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&wakes);
+        let waker = EngineWaker::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        controller.borrow_mut().engine_waker = Some(waker.clone());
+        let take_wakes = || wakes.swap(0, Ordering::SeqCst);
+        let timer_running = || controller.borrow().is_engine_repaint_timer_running();
+
+        // Starting analysis (`Space`) needs no timer: the engine announces its own output.
         controller
             .borrow_mut()
             .dispatch(&window, Action::ToggleAnalysis);
-        assert!(controller.borrow().is_engine_poll_timer_running());
+        assert!(!timer_running());
 
         let tx = launched.borrow()[0].clone();
+        let send = |line: &str| {
+            let priority = if line.starts_with("bestmove") {
+                WakePriority::Urgent
+            } else {
+                WakePriority::Routine
+            };
+            tx.send(EngineEvent::Line(parse_line(line))).expect("send");
+            waker.wake(priority);
+        };
+        let output_at = |now: Instant| controller.borrow_mut().on_engine_output(&window, now);
+        let repaint_at = |now: Instant| {
+            // The real one-shot timer has stopped by the time its callback runs.
+            if let Some(timer) = &controller.borrow().engine_repaint_timer {
+                timer.stop();
+            }
+            controller.borrow_mut().on_engine_repaint_due(&window, now);
+        };
+        let rows = || window.get_analysis_rows().row_count();
+        let ms = Duration::from_millis;
+
         tx.send(EngineEvent::Ready {
             identity: EngineIdentity {
                 pid: 1,
@@ -18022,22 +18211,80 @@ mod tests {
             restarts: 0,
         })
         .expect("send Ready");
-        controller.borrow_mut().poll_engine(&window);
-        assert!(controller.borrow().is_engine_poll_timer_running());
+        waker.wake(WakePriority::Urgent);
+        assert_eq!(take_wakes(), 1);
+        let start = Instant::now();
+        output_at(start);
+        assert!(link.take().iter().any(|l| l == "go infinite"));
 
-        // Stop analysis (`Space`) -> timer stays running while awaiting `bestmove` (`Ending`).
+        // A burst of output costs one wakeup, and the first result is painted at once.
+        send("info depth 1 multipv 1 score cp 20 nodes 30 pv e2e4");
+        send("info depth 1 multipv 2 score cp 10 nodes 60 pv d2d4");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(2));
+        assert_eq!(rows(), 2);
+
+        // Later output waits for the throttle without waking the UI again.
+        assert!(timer_running());
+        send("info depth 2 multipv 3 score cp 5 nodes 90 pv g1f3");
+        send("info depth 2 multipv 1 score cp 21 nodes 99 pv e2e4");
+        assert_eq!(take_wakes(), 0);
+        assert_eq!(rows(), 2);
+        repaint_at(start + ms(122));
+        assert_eq!(rows(), 3);
+        assert!(timer_running());
+
+        // Navigating stops the search. `bestmove` gets through although output is held back, and
+        // the next search starts in the same wakeup.
+        controller
+            .borrow_mut()
+            .dispatch(&window, Action::PlayUciMove("e2e4".to_owned()));
+        assert_eq!(link.take(), vec!["stop".to_owned()]);
+        assert_eq!(rows(), 0);
+        send("bestmove e2e4");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(130));
+        assert_eq!(
+            link.take(),
+            vec![
+                "position startpos moves e2e4".to_owned(),
+                "go infinite".to_owned()
+            ]
+        );
+
+        // The first result of the new position skips the throttle, but only the first one, and
+        // output without a move does not count.
+        send("info string NNUE evaluation using nn.nnue");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(131));
+        assert_eq!(rows(), 0);
+        send("info depth 1 multipv 1 score cp -20 nodes 30 pv e7e5");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(132));
+        assert_eq!(rows(), 1);
+        send("info depth 1 multipv 2 score cp -25 nodes 60 pv c7c5");
+        assert_eq!(take_wakes(), 0);
+
+        // An urgent wakeup inside the interval drains at once but still paints later.
+        waker.wake(WakePriority::Urgent);
+        output_at(start + ms(140));
+        assert_eq!(rows(), 1);
+        repaint_at(start + ms(252));
+        assert_eq!(rows(), 2);
+
+        // Stopping analysis: after `bestmove` the timer runs out once and nothing wakes any more.
         controller
             .borrow_mut()
             .dispatch(&window, Action::ToggleAnalysis);
-        assert!(controller.borrow().is_engine_poll_timer_running());
+        take_wakes();
+        send("bestmove e7e5");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(400));
+        repaint_at(start + ms(520));
+        assert!(!timer_running());
+        assert_eq!(take_wakes(), 0);
 
-        // Once `bestmove` arrives, engine is `Idle` and timer stops completely.
-        tx.send(EngineEvent::Line(parse_line("bestmove e2e4")))
-            .expect("send bestmove");
-        controller.borrow_mut().poll_engine(&window);
-        assert!(!controller.borrow().is_engine_poll_timer_running());
-
-        // Sending a UCI button while `Idle` schedules a single flush tick, then stops again.
+        // A UCI button pressed while idle needs no timer either; its replies announce themselves.
         controller.borrow_mut().dispatch(
             &window,
             Action::PressEngineButton {
@@ -18045,10 +18292,164 @@ mod tests {
                 name: "Clear Hash".to_owned(),
             },
         );
-        assert!(controller.borrow().is_engine_poll_timer_running());
-        controller.borrow_mut().poll_engine(&window);
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!timer_running());
+        send("info string hash cleared");
+        assert_eq!(take_wakes(), 1);
+        output_at(start + ms(600));
+        repaint_at(start + ms(720));
+        assert!(!timer_running());
 
+        controller.borrow_mut().stop_all_timers();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Live latency check on a real event loop (opt-in via `--ignored`). Prints navigation to
+    /// first arrow, the duration of a warm 40-ply batch at 100 ms/move, and idle wakeups.
+    /// Path: `LUFT_TEST_STOCKFISH`.
+    #[test]
+    #[ignore = "requires a local Stockfish binary"]
+    fn live_engine_latency() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+
+        type Task = Box<dyn FnOnce() + Send>;
+        struct Proxy(std::sync::Mutex<Sender<Task>>);
+        impl slint::platform::EventLoopProxy for Proxy {
+            fn quit_event_loop(&self) -> std::result::Result<(), slint::EventLoopError> {
+                Ok(())
+            }
+            fn invoke_from_event_loop(
+                &self,
+                event: Task,
+            ) -> std::result::Result<(), slint::EventLoopError> {
+                self.0
+                    .lock()
+                    .expect("proxy")
+                    .send(event)
+                    .map_err(|_| slint::EventLoopError::EventLoopTerminated)
+            }
+        }
+        struct LoopPlatform(Sender<Task>);
+        impl slint::platform::Platform for LoopPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                win.set_size(slint::PhysicalSize::new(1020, 700));
+                Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+            }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                Some(Box::new(Proxy(std::sync::Mutex::new(self.0.clone()))))
+            }
+        }
+        /// Runs the event loop until `done` or `timeout`; returns the number of loop wakeups.
+        fn run_until(tasks: &Receiver<Task>, timeout: Duration, done: &dyn Fn() -> bool) -> u32 {
+            let deadline = Instant::now() + timeout;
+            let mut wakeups = 0;
+            while !done() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let timer = slint::platform::duration_until_next_timer_update();
+                match tasks.recv_timeout(timer.map_or(left, |t| t.min(left))) {
+                    Ok(task) => {
+                        task();
+                        wakeups += 1;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        wakeups += u32::from(timer.is_some_and(|t| t < left));
+                    }
+                    Err(RecvTimeoutError::Disconnected) => panic!("event loop closed"),
+                }
+                slint::platform::update_timers_and_animations();
+            }
+            wakeups
+        }
+
+        let (task_tx, tasks) = channel();
+        slint::platform::set_platform(Box::new(LoopPlatform(task_tx))).expect("platform");
+        let stockfish =
+            std::env::var("LUFT_TEST_STOCKFISH").unwrap_or_else(|_| "/usr/bin/stockfish".into());
+        let dir = make_temp_test_dir("live_latency");
+        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        cfg_store
+            .upsert_engine_profile(EngineProfile {
+                id: "sf".to_owned(),
+                name: "Stockfish".to_owned(),
+                path: stockfish.into(),
+                uci_options: BTreeMap::from([("Threads".to_owned(), UciOptionValue::Int(3))]),
+                ..EngineProfile::default()
+            })
+            .expect("profile");
+        cfg_store.set_active_engine("sf").expect("active");
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            cfg_store,
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+        for uci in "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 \
+                    e8g8 h2h3 c6b8 d2d4 b8d7 b1d2 c8b7 b3c2 f8e8 d2f1 e7f8 f1g3 g7g6 a2a4 c7c5 \
+                    d4d5 c5c4 c1g5 h7h6 g5e3 d7c5 d1d2 h6h5 e3g5 f8e7"
+            .split_whitespace()
+        {
+            dispatch(Action::PlayUciMove(uci.to_owned()));
+        }
+        assert_eq!(controller.borrow().state.tree().main_line().len(), 41);
+        let _ = run_until(&tasks, Duration::from_secs(2), &|| {
+            controller.borrow().opening_index.is_some()
+        });
+
+        let arrows = || window.get_engine_arrows().row_count();
+        dispatch(Action::ToggleAnalysis);
+        run_until(&tasks, Duration::from_secs(10), &|| arrows() > 0);
+        assert!(arrows() > 0, "no analysis from Stockfish");
+        let mut latencies = Vec::new();
+        let mut first_counts = Vec::new();
+        for _ in 0..30 {
+            run_until(&tasks, Duration::from_millis(400), &|| false);
+            let start = Instant::now();
+            dispatch(Action::PrevMove);
+            assert_eq!(arrows(), 0, "a new position starts without arrows");
+            run_until(&tasks, Duration::from_secs(5), &|| arrows() > 0);
+            latencies.push(start.elapsed());
+            first_counts.push(arrows());
+        }
+        latencies.sort_unstable();
+        println!(
+            "navigation -> first arrow: median {:?}, max {:?}; arrows in first paint: {first_counts:?}",
+            latencies[latencies.len() / 2],
+            latencies[latencies.len() - 1],
+        );
+        let wakeups = run_until(&tasks, Duration::from_secs(2), &|| false);
+        println!("while analysing: {:.1} wakeups/s", f64::from(wakeups) / 2.0);
+
+        dispatch(Action::OpenGameAnalysis);
+        window.invoke_game_analysis_limit_kind_selected(0); // Time per move
+        controller.borrow_mut().game_analysis_form.movetime_text = "100ms".to_owned();
+        let start = Instant::now();
+        window.invoke_game_analysis_start_requested();
+        assert!(window.get_batch_running());
+        run_until(&tasks, Duration::from_secs(20), &|| {
+            !window.get_batch_running()
+        });
+        assert!(!window.get_batch_running(), "batch did not finish");
+        println!("warm 40-ply batch at 100 ms/move: {:?}", start.elapsed());
+
+        run_until(&tasks, Duration::from_millis(500), &|| false);
+        let idle = run_until(&tasks, Duration::from_secs(2), &|| false);
+        println!("idle wakeups in 2 s: {idle}");
+        assert_eq!(idle, 0);
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
         controller.borrow_mut().stop_all_timers();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -18447,18 +18848,17 @@ mod tests {
         assert_eq!(window.get_engine_arrows().row_count(), 0);
         assert!(link.take().iter().any(|l| l == "stop"));
 
-        // After `bestmove`, no new `go` is sent and the engine timer stops at idle.
+        // After `bestmove`, no new `go` is sent and no engine timer runs at idle.
         tx.send(EngineEvent::Line(parse_line("bestmove h8h7")))
             .expect("send bestmove");
         controller.borrow_mut().poll_engine(&window);
         assert!(link.take().is_empty());
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
         assert!(controller.borrow().state.analysis_enabled());
 
         // Clicking Clear on the pill banner immediately resumes normal unrestricted search!
         window.invoke_search_focus_clear_clicked();
         assert!(!window.get_search_focus_active());
-        assert!(controller.borrow().is_engine_poll_timer_running());
         let sent = link.take();
         assert!(sent.iter().any(|l| l == "go infinite"));
 
@@ -18964,7 +19364,7 @@ mod tests {
             "ECO dataset must load lazily after startup"
         );
         assert!(!controller.borrow().is_background_poll_timer_running());
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
         assert_eq!(window.get_opening_eco().as_str(), "");
         assert_eq!(window.get_opening_name().as_str(), "");
         assert!(!window.get_opening_below_moves());
@@ -19016,7 +19416,7 @@ mod tests {
             window.get_opening_name()
         );
         assert!(!controller.borrow().is_background_poll_timer_running());
-        assert!(!controller.borrow().is_engine_poll_timer_running());
+        assert!(!controller.borrow().is_engine_repaint_timer_running());
 
         // Returning to root hides the strip cleanly.
         controller.borrow_mut().dispatch(&window, Action::FirstMove);

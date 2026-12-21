@@ -30,6 +30,7 @@ pub mod paste;
 pub mod pgn_store;
 pub mod preferences;
 pub mod preview;
+pub mod repaint;
 pub mod state;
 pub mod themes;
 pub mod vision_worker;
@@ -142,6 +143,7 @@ pub use preferences::{
     project_shortcuts_overview, project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
+pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
 pub use state::{AppState, ClosePrompt, Effect, PendingPromotion};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,

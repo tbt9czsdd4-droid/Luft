@@ -6,6 +6,7 @@ pub mod batch;
 pub mod parse;
 pub mod process;
 pub mod search;
+pub mod wake;
 
 pub use batch::{
     BatchCoordinator, BatchDirection, BatchError, BatchEvent, BatchLimit, BatchOptions,
@@ -25,6 +26,7 @@ pub use search::{
     SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchKind, SearchLimit,
     SearchMachine, SearchRequest, SearchState, SearchVerboseStats, analysis_default_options,
 };
+pub use wake::{EngineWaker, WakePriority};
 
 /// Placeholder verification that `luft-engine` links against `luft-core`.
 pub fn core_crate_name() -> &'static str {

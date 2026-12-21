@@ -7,7 +7,7 @@
 //! killing the process if it has not exited after [`DEFAULT_QUIT_TIMEOUT`].
 //!
 //! The owner (UI thread) never blocks: commands are queued on a channel and events are drained
-//! with `try_recv`. Raw UCI traffic is logged at `debug` level.
+//! with `try_recv`, prompted by the optional [`EngineWaker`] instead of polling. Raw UCI traffic is logged at `debug` level.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ use luft_core::{EngineKind, detect_engine_kind};
 use thiserror::Error;
 
 use crate::parse::{EngineLine, UciOption, parse_line};
+use crate::wake::{EngineWaker, EventSender, WakeEvent, WakePriority};
 
 /// Time to wait for the engine to exit after `quit` before killing it.
 pub const DEFAULT_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -209,6 +210,20 @@ pub enum EngineEvent {
     Exited(ShutdownReport),
 }
 
+impl WakeEvent for EngineEvent {
+    fn wake_priority(&self) -> WakePriority {
+        match self {
+            // The next `go` waits for the owner's answer to these.
+            Self::Ready { .. }
+            | Self::Line(EngineLine::BestMove { .. })
+            | Self::Crashed { .. }
+            | Self::Error(_)
+            | Self::Exited(_) => WakePriority::Urgent,
+            Self::Line(_) | Self::Stderr(_) | Self::IoLog(_) => WakePriority::Routine,
+        }
+    }
+}
+
 enum ControlCommand {
     Send(String),
     Restart,
@@ -233,7 +248,16 @@ impl EngineProcess {
     /// Starts the worker thread, which spawns the engine and runs the handshake.
     /// Never blocks on the engine; failures arrive as [`EngineEvent::Error`].
     pub fn spawn(spec: EngineSpec) -> Result<(Self, Receiver<EngineEvent>), EngineError> {
+        Self::spawn_with_waker(spec, None)
+    }
+
+    /// Like [`Self::spawn`], poking `waker` whenever events are waiting on the receiver.
+    pub fn spawn_with_waker(
+        spec: EngineSpec,
+        waker: Option<EngineWaker>,
+    ) -> Result<(Self, Receiver<EngineEvent>), EngineError> {
         let (event_tx, event_rx) = mpsc::channel();
+        let event_tx = EventSender::new(event_tx, waker);
         let (tx, rx) = mpsc::channel();
         let io_logging = Arc::new(AtomicBool::new(spec.io_logging));
         let worker_io_logging = Arc::clone(&io_logging);
@@ -490,7 +514,7 @@ enum Flow {
 struct Worker {
     spec: EngineSpec,
     tx: Sender<WorkerMsg>,
-    events: Sender<EngineEvent>,
+    events: EventSender<EngineEvent>,
     io_logging: Arc<AtomicBool>,
     generation: u64,
     show_hidden: bool,
@@ -506,7 +530,7 @@ impl Worker {
     fn new(
         spec: EngineSpec,
         tx: Sender<WorkerMsg>,
-        events: Sender<EngineEvent>,
+        events: EventSender<EngineEvent>,
         io_logging: Arc<AtomicBool>,
     ) -> Self {
         let show_hidden = spec.args.iter().any(|a| a == SHOW_HIDDEN_FLAG)
@@ -527,7 +551,7 @@ impl Worker {
     }
 
     fn emit(&self, event: EngineEvent) {
-        let _ = self.events.send(event);
+        self.events.send(event);
     }
 
     fn emit_log(&self, direction: UciLogDirection, line: impl Into<String>) {
@@ -1076,6 +1100,42 @@ mod tests {
             next_event(&rx),
             EngineEvent::Error(EngineError::Spawn { .. })
         ));
+        assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waker_announces_every_event_and_stays_silent_at_idle() {
+        let (wake_tx, wakes) = mpsc::channel();
+        let waker = EngineWaker::new(move || {
+            let _ = wake_tx.send(());
+        });
+        let (process, rx) =
+            EngineProcess::spawn_with_waker(mock_spec(MOCK_ENGINE), Some(waker.clone()))
+                .expect("worker thread");
+
+        // Receives only what a wakeup announced: an unannounced event would time out here.
+        let drain_until = |done: &dyn Fn(&EngineEvent) -> bool| loop {
+            wakes.recv_timeout(WAIT).expect("wakeup before timeout");
+            waker.begin_drain();
+            if rx.try_iter().filter(|event| done(event)).count() > 0 {
+                break;
+            }
+        };
+        drain_until(&is_ready);
+
+        // `bestmove` gets through even while routine output is held back.
+        waker.mute();
+        process.send_line("go depth 1").expect("worker alive");
+        drain_until(&|e| matches!(e, EngineEvent::Line(EngineLine::BestMove { .. })));
+        waker.unmute();
+
+        // An idle engine causes no wakeups at all (the stderr banner may still trickle in).
+        while wakes.recv_timeout(Duration::from_millis(100)).is_ok() {
+            waker.begin_drain();
+            assert!(rx.try_iter().all(|e| matches!(e, EngineEvent::Stderr(_))));
+        }
+        assert!(wakes.recv_timeout(Duration::from_millis(200)).is_err());
         assert!(process.shutdown().clean);
     }
 

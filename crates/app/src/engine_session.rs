@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchState, EngineError, EngineEvent, EngineIdentity,
-    EngineProcess, EngineSpec, SearchAction, SearchConfig, SearchMachine, SearchRequest,
-    SearchState, UciLogEntry, probe_engine,
+    EngineProcess, EngineSpec, EngineWaker, SearchAction, SearchConfig, SearchMachine,
+    SearchRequest, SearchState, UciLogEntry, VerboseTarget, probe_engine,
 };
 
 use crate::analysis::AnalysisCache;
@@ -46,6 +46,14 @@ pub struct DrainReport {
     pub analysis_changed: bool,
     /// Engine identity, state, or health changed.
     pub status_changed: bool,
+    /// A new search started (its results replace what was shown before).
+    pub search_started: bool,
+    /// The newest search reported at least one line, or ended.
+    pub result_received: bool,
+    /// Engine events handled.
+    pub events_handled: usize,
+    /// The per-drain limit was reached: more events may be waiting.
+    pub more_pending: bool,
     /// User-facing problems (crash, start failure, `info string ERROR`).
     pub errors: Vec<String>,
     /// Batch analysis lifecycle, progress, and position-completion events.
@@ -70,11 +78,16 @@ pub struct EngineSession {
 impl EngineSession {
     /// Launches `profile` with raw I/O logging disabled (returns at once; handshake runs in background).
     pub fn spawn(profile: &EngineProfile) -> Result<Self> {
-        Self::spawn_with_logging(profile, false)
+        Self::spawn_with(profile, false, None)
     }
 
-    /// Launches `profile` with optional raw UCI I/O capture (`io_logging`).
-    pub fn spawn_with_logging(profile: &EngineProfile, io_logging: bool) -> Result<Self> {
+    /// Launches `profile` with optional raw UCI I/O capture (`io_logging`), poking `waker`
+    /// whenever [`Self::drain`] has something to do.
+    pub fn spawn_with(
+        profile: &EngineProfile,
+        io_logging: bool,
+        waker: Option<EngineWaker>,
+    ) -> Result<Self> {
         if profile.path.as_os_str().is_empty() {
             bail!(
                 "Engine profile \"{}\" has no path — set its executable in Preferences → Engines",
@@ -89,7 +102,7 @@ impl EngineSession {
             .collect();
         spec.kind_override = profile.kind.forced_kind();
         spec.io_logging = io_logging;
-        let (process, events) = EngineProcess::spawn(spec)?;
+        let (process, events) = EngineProcess::spawn_with_waker(spec, waker)?;
         Ok(Self::with_link(profile, Box::new(process), events))
     }
 
@@ -256,12 +269,19 @@ impl EngineSession {
 
     /// Handles pending engine events (at most [`MAX_EVENTS_PER_DRAIN`]).
     pub fn drain(&mut self, cache: &mut AnalysisCache) -> DrainReport {
-        let mut report = DrainReport::default();
+        let mut report = DrainReport {
+            more_pending: true,
+            ..DrainReport::default()
+        };
         for _ in 0..MAX_EVENTS_PER_DRAIN {
             let event = match self.events.try_recv() {
                 Ok(event) => event,
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => {
+                    report.more_pending = false;
+                    break;
+                }
                 Err(TryRecvError::Disconnected) => {
+                    report.more_pending = false;
                     if self.failure.is_none() {
                         self.fail("Engine worker stopped unexpectedly".to_owned(), &mut report);
                     }
@@ -269,6 +289,7 @@ impl EngineSession {
                     break;
                 }
             };
+            report.events_handled += 1;
             if let EngineEvent::IoLog(entry) = event {
                 report.io_logs.push(entry);
                 continue;
@@ -388,12 +409,28 @@ impl EngineSession {
                     cache.apply(&action);
                     report.analysis_changed = true;
                     report.status_changed = true;
+                    let started = matches!(action, SearchAction::Started { .. });
+                    report.search_started |= started;
+                    report.result_received = !started;
                 }
                 SearchAction::Info(_) | SearchAction::VerboseStats(_) => {
-                    report.analysis_changed |= cache.apply(&action).is_some();
+                    let changed = cache.apply(&action).is_some();
+                    report.analysis_changed |= changed;
+                    report.result_received |= changed && reports_a_move(&action);
                 }
             }
         }
+    }
+}
+
+/// Whether an analysis action carries a move to show, not just counters.
+fn reports_a_move(action: &SearchAction) -> bool {
+    match action {
+        SearchAction::Info(info) => !info.info.pv.is_empty(),
+        SearchAction::VerboseStats(verbose) => {
+            matches!(verbose.stats.target, VerboseTarget::Move(_))
+        }
+        _ => false,
     }
 }
 

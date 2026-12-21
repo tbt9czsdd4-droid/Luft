@@ -31,6 +31,7 @@ use crate::search::{
     SearchAction, SearchConfig, SearchEnd, SearchId, SearchInfo, SearchKind, SearchLimit,
     SearchMachine, SearchRequest, SearchVerboseStats,
 };
+use crate::wake::{EngineWaker, EventSender, WakeEvent, WakePriority};
 
 /// Polling cadence inside [`BatchRunner`]'s worker thread while awaiting engine output or cancel.
 const RUNNER_POLL_INTERVAL: Duration = Duration::from_millis(15);
@@ -571,6 +572,20 @@ pub enum BatchEvent {
     PositionCompleted(BatchPositionResult),
     /// Batch analysis ended (terminal event).
     Finished(BatchOutcome),
+}
+
+impl WakeEvent for BatchEvent {
+    fn wake_priority(&self) -> WakePriority {
+        match self {
+            Self::Finished(_) => WakePriority::Urgent,
+            // [`BatchRunner`] starts the next search itself; the owner only displays these.
+            Self::Started { .. }
+            | Self::Search(_)
+            | Self::IoLog(_)
+            | Self::Progress(_)
+            | Self::PositionCompleted(_) => WakePriority::Routine,
+        }
+    }
 }
 
 /// Result of one [`BatchCoordinator`] transition.
@@ -1208,15 +1223,17 @@ pub struct BatchRunner {
 }
 
 impl BatchRunner {
-    /// Launches a batch analysis over the main line of `tree` on a background thread.
+    /// Launches a batch analysis over the main line of `tree` on a background thread, poking
+    /// `waker` (if any) whenever events are waiting on the receiver.
     pub fn spawn(
         spec: EngineSpec,
         search_config: SearchConfig,
         tree: &GameTree,
         options: BatchOptions,
+        waker: Option<EngineWaker>,
     ) -> Result<(Self, Receiver<BatchEvent>), BatchError> {
         let line = tree.main_line();
-        Self::spawn_for_line(spec, search_config, tree, &line, options)
+        Self::spawn_for_line(spec, search_config, tree, &line, options, waker)
     }
 
     /// Launches a batch analysis over an explicit contiguous line in `tree` on a background thread.
@@ -1226,6 +1243,7 @@ impl BatchRunner {
         tree: &GameTree,
         line: &[NodeId],
         options: BatchOptions,
+        waker: Option<EngineWaker>,
     ) -> Result<(Self, Receiver<BatchEvent>), BatchError> {
         if let Some(kind) = spec.kind_override {
             options.validate_for_kind(kind)?;
@@ -1233,6 +1251,7 @@ impl BatchRunner {
         let coordinator = BatchCoordinator::for_line(tree, line, options)?;
         let (control_tx, control_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let event_tx = EventSender::new(event_tx, waker);
         let quit_timeout = spec.quit_timeout;
 
         let worker = thread::Builder::new()
@@ -1296,7 +1315,7 @@ fn run_batch_worker(
     search_config: SearchConfig,
     mut coordinator: BatchCoordinator,
     control_rx: Receiver<RunnerControl>,
-    event_tx: Sender<BatchEvent>,
+    event_tx: EventSender<BatchEvent>,
     quit_timeout: Duration,
 ) {
     let mut machine = SearchMachine::new(search_config);
@@ -1336,7 +1355,7 @@ fn run_batch_worker(
             log::warn!("batch cancel timed out waiting for bestmove; forcing shutdown");
             let total = coordinator.plan().map_or(0, BatchPlan::total_steps);
             let completed = coordinator.progress().completed;
-            let _ = event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
+            event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
                 completed,
                 total,
             }));
@@ -1346,7 +1365,7 @@ fn run_batch_worker(
         // 3. Wait briefly for the next engine event.
         match engine_rx.recv_timeout(RUNNER_POLL_INTERVAL) {
             Ok(EngineEvent::IoLog(entry)) => {
-                let _ = event_tx.send(BatchEvent::IoLog(entry));
+                event_tx.send(BatchEvent::IoLog(entry));
             }
             Ok(event) => {
                 let actions = machine.handle_event(&event);
@@ -1372,7 +1391,7 @@ fn run_batch_worker(
                 if coordinator.state() == BatchState::Cancelling {
                     let total = coordinator.plan().map_or(0, BatchPlan::total_steps);
                     let completed = coordinator.progress().completed;
-                    let _ = event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
+                    event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
                         completed,
                         total,
                     }));
@@ -1397,7 +1416,7 @@ fn handle_control(
     process: &EngineProcess,
     machine: &mut SearchMachine,
     coordinator: &mut BatchCoordinator,
-    event_tx: &Sender<BatchEvent>,
+    event_tx: &EventSender<BatchEvent>,
     quit_timeout: Duration,
     cancel_deadline: &mut Option<Instant>,
 ) -> bool {
@@ -1422,7 +1441,7 @@ fn handle_control(
                     if !coordinator.is_finished() {
                         let total = coordinator.plan().map_or(0, BatchPlan::total_steps);
                         let completed = coordinator.progress().completed;
-                        let _ = event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
+                        event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
                             completed,
                             total,
                         }));
@@ -1438,23 +1457,23 @@ fn handle_control(
 
 fn dispatch_search_actions(
     process: &EngineProcess,
-    event_tx: &Sender<BatchEvent>,
+    event_tx: &EventSender<BatchEvent>,
     actions: &[SearchAction],
 ) -> Result<(), EngineError> {
     for action in actions {
         match action {
             SearchAction::Send(line) => process.send_line(line.clone())?,
             other => {
-                let _ = event_tx.send(BatchEvent::Search(other.clone()));
+                event_tx.send(BatchEvent::Search(other.clone()));
             }
         }
     }
     Ok(())
 }
 
-fn emit_batch_events(event_tx: &Sender<BatchEvent>, events: Vec<BatchEvent>) {
+fn emit_batch_events(event_tx: &EventSender<BatchEvent>, events: Vec<BatchEvent>) {
     for event in events {
-        let _ = event_tx.send(event);
+        event_tx.send(event);
     }
 }
 
@@ -2294,7 +2313,7 @@ mod tests {
         };
 
         let (runner, rx) =
-            BatchRunner::spawn(mock_spec(MOCK), SearchConfig::default(), &tree, opts)
+            BatchRunner::spawn(mock_spec(MOCK), SearchConfig::default(), &tree, opts, None)
                 .expect("spawn batch runner");
 
         let mut completed_nodes = Vec::new();
@@ -2367,6 +2386,7 @@ mod tests {
             SearchConfig::default(),
             &tree,
             opts,
+            None,
         )
         .expect("spawn batch runner");
 

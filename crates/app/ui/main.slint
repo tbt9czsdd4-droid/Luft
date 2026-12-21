@@ -634,6 +634,8 @@ export component MainWindow inherits Window {
     callback analysis-context-action(/* uci */ string, /* command */ string);
     callback search-focus-clear-clicked();
     callback threat-clear-clicked();
+    // Posted by the engine worker (through the event loop) when engine output is waiting.
+    callback engine-output-ready();
 
     // Multi-game PGN store & game picker dialog state.
     in property <string> game-badge-label: "";
