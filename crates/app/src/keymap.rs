@@ -696,7 +696,7 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             category: FileAndEdit,
             label: "Save PGN As",
             action: SavePgnAs,
-            default_chord: None,
+            default_chord: Some(KeyChord::primary_shift(Key::char('s'))),
             editable: true,
         },
         ShortcutSpec {
@@ -1086,6 +1086,7 @@ mod tests {
             (KeyChord::primary(Key::char('e')), Action::OpenBoardEditor),
             (KeyChord::primary(Key::char('o')), Action::OpenPgn),
             (KeyChord::primary(Key::char('s')), Action::SavePgn),
+            (KeyChord::primary_shift(Key::char('s')), Action::SavePgnAs),
             (KeyChord::primary(Key::char('c')), Action::CopyFen),
             (KeyChord::primary_shift(Key::char('c')), Action::CopyPgn),
             (KeyChord::primary(Key::char('v')), Action::SmartPaste),
@@ -1214,6 +1215,10 @@ mod tests {
         assert_eq!(
             keymap.lookup(KeyChord::primary(Key::char('s')), true),
             Some(&Action::SavePgn)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::primary_shift(Key::char('s')), true),
+            Some(&Action::SavePgnAs)
         );
         assert_eq!(
             keymap.lookup(KeyChord::primary_shift(Key::char('c')), true),

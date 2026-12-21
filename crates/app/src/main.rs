@@ -11279,6 +11279,25 @@ mod tests {
         window.invoke_status_banner_dismissed();
         assert_eq!(window.get_status_banner_text().as_str(), "");
 
+        // Ctrl+Shift+S opens the Save As dialog exactly once and does not also trigger Ctrl+S.
+        file_requests.borrow_mut().clear();
+        let shift = SharedString::from(SlintKey::Shift);
+        for text in [primary_key.into(), shift.clone(), SharedString::from("S")] {
+            sw_window.dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        for text in [SharedString::from("S"), shift, primary_key.into()] {
+            sw_window.dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert!(
+            matches!(
+                file_requests.borrow().as_slice(),
+                [FileIoRequest::SavePgnDialog { suggested_name, .. }]
+                    if suggested_name == "lichess_study.pgn"
+            ),
+            "Ctrl+Shift+S must submit SavePgnDialog once, got {:?}",
+            file_requests.borrow()
+        );
+
         // Worker error shows error banner.
         file_events
             .borrow_mut()

@@ -694,7 +694,6 @@ mod tests {
                 cmd,
                 MenuCommand::ImportLink
                     | MenuCommand::ImportImage
-                    | MenuCommand::SavePgnAs
                     | MenuCommand::ChooseGame
                     | MenuCommand::ShowEngineStats
                     | MenuCommand::ShowNextMoveArrow

@@ -123,7 +123,7 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | Whole-game analysis | `Ctrl+Shift+A` |
 | Smart paste (FEN / PGN / URL / screenshot image) | `Ctrl+V` |
 | Copy FEN / Copy PGN | `Ctrl+C`, `Ctrl+Shift+C` |
-| New game / Open PGN / Save PGN | `Ctrl+N`, `Ctrl+O`, `Ctrl+S` |
+| New game / Open PGN / Save PGN / Save PGN As | `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S` |
 | Preferences / Shortcut cheat sheet / Cancel (fixed) | `Ctrl+,`, `?`, `Esc` |
 
 - **Board Editor:** `F` flips the board, `Ctrl+C` copies FEN, `Ctrl+V` pastes FEN or chessboard screenshots/image paths, `Enter` recognizes an adjusted crop, `Esc` exits crop mode / blurs / closes.

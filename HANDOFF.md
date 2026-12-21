@@ -13,10 +13,10 @@
 
 ## Verification
 - The user passed the manual M17.1 check on 2026-12-21, using File -> Save PGN As... with the mouse.
-- `Save PGN As` has no default shortcut (`default_chord: None` in `crates/app/src/keymap.rs`). The user tried `Ctrl+Shift+S` and expected it to work; the chord is unused by default. Adding it awaits the user's decision.
+- `Save PGN As` had no default shortcut; at the user's request it is now `Ctrl+Shift+S` (`crates/app/src/keymap.rs`, README, ROADMAP).
 
 ## Next
-- **M17.2** (undo/redo for game edits). **Blocker:** confirm the shortcuts with the user first (proposed `Ctrl+Z` / `Ctrl+Shift+Z`).
+- **M17.2** (undo/redo for game edits). Shortcuts confirmed by the user: `Ctrl+Z` undo, `Ctrl+Y` redo (both unused so far). No open blockers.
 - **M17.3 note:** when a retained store is restored by undo, restore its `store_id` with it (do not go through `install_store`'s fresh id), so a save still in flight for that store is matched again; a late save for a retained, not displayed store should update that store's path and `dirty` state.
 
 ## Open issues and gotchas
