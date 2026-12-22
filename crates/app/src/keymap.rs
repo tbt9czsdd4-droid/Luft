@@ -488,6 +488,14 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "retry_mistakes",
+            category: Navigation,
+            label: "Retry mistakes (side at the bottom)",
+            action: RetryBottomSide,
+            default_chord: Some(KeyChord::unmodified(Key::char('r'))),
+            editable: true,
+        },
+        ShortcutSpec {
             id: "prev_game",
             category: Navigation,
             label: "Previous game",
@@ -1129,6 +1137,10 @@ mod tests {
             (KeyChord::primary(Key::char('r')), Action::ReturnToMainLine),
             (KeyChord::shift(Key::char('m')), Action::PrevMistake),
             (KeyChord::unmodified(Key::char('m')), Action::NextMistake),
+            (
+                KeyChord::unmodified(Key::char('r')),
+                Action::RetryBottomSide,
+            ),
             (KeyChord::primary(Key::Left), Action::PrevGame),
             (KeyChord::primary(Key::Right), Action::NextGame),
             (KeyChord::primary(Key::Up), Action::PromoteVariation),

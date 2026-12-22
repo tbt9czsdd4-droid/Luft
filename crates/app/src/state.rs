@@ -92,12 +92,19 @@ pub fn is_navigation_note(text: &str) -> bool {
     .contains(&text)
 }
 
+/// What stopping a retry session brings back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ViewBeforeRetry {
+    node: NodeId,
+    search_focus: SearchFocus,
+    show_threat: bool,
+}
+
 /// The retry session together with what it needs from the displayed game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveRetry {
     session: RetrySession,
-    /// Node displayed before the session, where stopping returns to.
-    return_to: NodeId,
+    before: ViewBeforeRetry,
     /// Content revision and game index the session was started for; it ends when they change.
     revision: u64,
     game_index: usize,
@@ -189,7 +196,7 @@ pub enum Effect {
     /// Collect the best lines of the analysed main-line positions; the UI shell reads them from its
     /// analysis cache and applies [`Action::StartRetry`] for this side.
     RetryMistakes(Color),
-    /// The retry session started, changed, or ended.
+    /// The retry session started, changed, or ended. The engine pauses while there is one.
     SyncRetry,
     /// Active per-position `searchmoves` Focus/Exclude filter changed; clear transient restricted
     /// analysis, re-sync engine search, board arrows, eval bar, and analysis header pill.
@@ -730,6 +737,11 @@ impl AppState {
         self.retry.as_ref().map(|retry| &retry.session)
     }
 
+    /// Whether moves can be entered on the board; not while a retried mistake is already solved.
+    pub fn board_accepts_moves(&self) -> bool {
+        self.retry().is_none_or(RetrySession::is_open)
+    }
+
     /// Legal destination squares for the currently selected square (for UI legal-move dots).
     pub fn legal_targets_for_selection(&self) -> Vec<Square> {
         match self.selected_square {
@@ -753,6 +765,13 @@ impl AppState {
 
     /// Apply a single [`Action`] to `self` and return the resulting ordered [`Effect`]s.
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
+        let action = match self.retry() {
+            Some(session) => match session.redirect(action) {
+                Some(action) => action,
+                None => return Vec::new(),
+            },
+            None => action,
+        };
         let mut effects = self.apply_action(action);
         if self.end_outdated_retry() {
             effects.push(Effect::SyncRetry);
@@ -981,6 +1000,13 @@ impl AppState {
             Action::PlayUciLine(moves) => self.play_uci_line(&moves),
             Action::PlaySanMove(san) => self.play_san_move(&san),
             Action::CancelInteraction => self.cancel_interaction(),
+            Action::Deselect => {
+                if self.clear_interaction_state() {
+                    vec![Effect::SyncBoard]
+                } else {
+                    Vec::new()
+                }
+            }
 
             Action::PrevMove => {
                 let target = self
@@ -1053,6 +1079,11 @@ impl AppState {
             }
 
             Action::RetryMistakes(side) => vec![Effect::RetryMistakes(side)],
+            Action::RetryBottomSide => vec![Effect::RetryMistakes(if self.board_flipped {
+                Color::Black
+            } else {
+                Color::White
+            })],
             Action::StartRetry { side, analysed } => self.start_retry(side, &analysed),
             Action::AnswerRetry(uci) => {
                 self.change_retry(|session, tree| session.answer(tree, &uci))
@@ -1725,6 +1756,9 @@ impl AppState {
             self.game_picker_open = false;
             return vec![Effect::SyncGamePicker];
         }
+        if self.retry.is_some() && self.pending_promotion.is_none() {
+            return self.stop_retry();
+        }
         if self.clear_interaction_state() {
             vec![Effect::SyncBoard]
         } else if std::mem::take(&mut self.show_threat) {
@@ -2150,13 +2184,17 @@ impl AppState {
             Ok(session) => session,
             Err(reason) => return vec![Effect::ShowStatus(reason.note(side).to_owned())],
         };
-        let return_to = self
-            .retry
-            .as_ref()
-            .map_or(self.current, |retry| retry.return_to);
+        let before = match self.retry.take() {
+            Some(running) => running.before,
+            None => ViewBeforeRetry {
+                node: self.current,
+                search_focus: std::mem::replace(&mut self.search_focus, SearchFocus::All),
+                show_threat: std::mem::take(&mut self.show_threat),
+            },
+        };
         self.retry = Some(ActiveRetry {
             session,
-            return_to,
+            before,
             revision: self.edit_revision,
             game_index: self.store.active_index(),
         });
@@ -2192,9 +2230,28 @@ impl AppState {
         let Some(retry) = self.retry.take() else {
             return Vec::new();
         };
-        let mut effects = self.display_node(retry.return_to);
+        let mut effects = self.display_node(retry.before.node);
+        self.search_focus = retry.before.search_focus;
+        self.show_threat = retry.before.show_threat;
         effects.push(Effect::SyncRetry);
         effects
+    }
+
+    /// Answer the open mistake with a move entered on the board.
+    fn answer_from_board(
+        &mut self,
+        from: Square,
+        to: Square,
+        promotion: Option<Role>,
+    ) -> Vec<Effect> {
+        let position = self.current_position();
+        match position
+            .resolve_ui_move(from, to, promotion)
+            .and_then(|mv| position.play(mv))
+        {
+            Ok((_, record)) => self.apply_action(Action::AnswerRetry(record.uci)),
+            Err(err) => vec![Effect::SyncBoard, Effect::ShowError(err.to_string())],
+        }
     }
 
     /// End the retry session if the game was edited or replaced, or another position is displayed.
@@ -2250,6 +2307,9 @@ impl AppState {
         // in both Standard and Chess960 modes.
         if let Ok(mv) = position.resolve_ui_move(from, square, None) {
             self.selected_square = None;
+            if self.retry.is_some() {
+                return self.answer_from_board(from, square, None);
+            }
             let before = self.edit_snapshot();
             return match self.store.active_game_mut().add_move(self.current, mv) {
                 Ok(next_id) => self.finish_move(next_id, before),
@@ -2280,6 +2340,9 @@ impl AppState {
             });
             return vec![Effect::SyncBoard];
         }
+        if self.retry.is_some() {
+            return self.answer_from_board(from, to, promotion);
+        }
 
         let before = self.edit_snapshot();
         match self
@@ -2304,6 +2367,9 @@ impl AppState {
             return Vec::new();
         };
         self.selected_square = None;
+        if self.retry.is_some() {
+            return self.answer_from_board(pending.from, pending.to, Some(role));
+        }
 
         let before = self.edit_snapshot();
         match self.store.active_game_mut().add_move_from_ui(
@@ -2599,6 +2665,120 @@ mod tests {
     }
 
     #[test]
+    fn board_moves_answer_a_retry_and_escape_restores_the_view() {
+        let click = |state: &mut AppState, from, to| {
+            state.apply(Action::ClickSquare(from));
+            state.apply(Action::ClickSquare(to))
+        };
+        let mut state = retry_state();
+        state.apply(Action::ToggleDrawing(BoardDrawing::from_squares(
+            DrawingColor::Green,
+            Square::E2,
+            Square::E4,
+        )));
+        state.apply(Action::FocusSearchMove("e7e6".to_owned()));
+        state.apply(Action::ToggleThreat);
+        assert!(state.search_focus().is_active() && state.show_threat());
+        let before = state.clone();
+
+        // The key retries the side at the bottom.
+        assert_eq!(
+            state.apply(Action::RetryBottomSide),
+            [Effect::RetryMistakes(Color::White)]
+        );
+        state.apply(start_retry(Color::Black));
+        assert!(!state.search_focus().is_active() && !state.show_threat());
+
+        // A wrong move leaves everything as it was; nothing else reacts.
+        assert_eq!(
+            click(&mut state, Square::A7, Square::A6),
+            [Effect::SyncRetry]
+        );
+        assert_eq!(state.selected_square(), None);
+        let answered = state.clone();
+        for action in [
+            Action::ToggleDrawing(BoardDrawing::from_squares(
+                DrawingColor::Green,
+                Square::E7,
+                Square::E5,
+            )),
+            Action::ClearDrawings,
+            Action::PlayEngineLine(0),
+            Action::ExcludeTopSearchMove,
+            Action::FocusSearchMove("e7e5".to_owned()),
+            Action::ToggleThreat,
+            Action::IncreaseMultiPv,
+            Action::RetryBottomSide,
+        ] {
+            assert_eq!(state.apply(action), []);
+        }
+        assert_eq!(state, answered);
+
+        // A drag gives the right answer; then the board takes no moves until the next mistake.
+        state.apply(Action::PlayMove {
+            from: Square::E7,
+            to: Square::E5,
+            promotion: None,
+        });
+        assert_eq!(state.retry().map(RetrySession::found), Some(1));
+        assert!(!state.board_accepts_moves());
+        assert_eq!(state.apply(Action::ClickSquare(Square::A7)), []);
+
+        // The analysis key shows the solution, goes on, and finally leaves.
+        state.apply(Action::ToggleAnalysis);
+        assert!(state.board_accepts_moves());
+        state.apply(Action::ToggleAnalysis);
+        assert!(!state.board_accepts_moves());
+        state.apply(Action::ToggleAnalysis);
+        assert_eq!(state.retry().and_then(RetrySession::mistake), None);
+        assert_eq!(
+            state.apply(Action::RetryBottomSide),
+            [Effect::RetryMistakes(Color::White)]
+        );
+        state.apply(Action::ToggleAnalysis);
+        assert_eq!(state, before);
+
+        // Escape leaves at once, even with a selected piece, but first closes a dialog.
+        state.apply(start_retry(Color::Black));
+        state.apply(Action::ClickSquare(Square::A7));
+        assert_eq!(state.apply(Action::Deselect), [Effect::SyncBoard]);
+        assert!(state.retry().is_some());
+        state.apply(Action::ClickSquare(Square::A7));
+        state.apply(Action::ToggleShortcutHelp);
+        state.apply(Action::CancelInteraction);
+        assert!(state.retry().is_some());
+        state.apply(Action::ClickSquare(Square::A7));
+        state.apply(Action::CancelInteraction);
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_retry_asks_for_the_promotion_piece() {
+        let mut state = AppState::new();
+        state.apply(load_pgn(
+            "[FEN \"7k/P7/8/8/8/8/8/K7 w - - 0 1\"]\n\n1. Kb1? { Mistake. a8=Q+ was best. } *",
+        ));
+        let retry = |state: &mut AppState| {
+            state.apply(start_retry(Color::White));
+            state.apply(Action::ClickSquare(Square::A7));
+            state.apply(Action::ClickSquare(Square::A8));
+            assert!(state.pending_promotion().is_some());
+        };
+        // Escape closes the picker before it leaves the session.
+        retry(&mut state);
+        state.apply(Action::CancelInteraction);
+        assert_eq!(state.pending_promotion(), None);
+        assert!(state.board_accepts_moves() && state.retry().is_some());
+
+        for (role, found) in [(Role::Knight, 0), (Role::Queen, 1)] {
+            retry(&mut state);
+            state.apply(Action::ChoosePromotion(role));
+            assert_eq!(state.retry().map(RetrySession::found), Some(found));
+        }
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
     fn retry_explains_why_it_cannot_start() {
         let mut state = retry_state();
         let before = state.clone();
@@ -2626,11 +2806,6 @@ mod tests {
         let ending = [
             Action::SetComment("note".to_owned()),
             Action::SetMoveNag(None),
-            Action::ToggleDrawing(BoardDrawing::from_squares(
-                DrawingColor::Green,
-                Square::E2,
-                Square::E4,
-            )),
             Action::PlaySanMove("a6".to_owned()),
             // Exists already, so this only changes the position.
             Action::PlaySanMove("f6".to_owned()),

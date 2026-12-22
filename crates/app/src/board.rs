@@ -349,8 +349,11 @@ impl BoardPointerController {
         };
         let flipped = state.board_flipped();
         let Some(square) = normalized_to_square(nx, ny, flipped) else {
-            return finalize(state.apply(Action::CancelInteraction));
+            return finalize(state.apply(Action::Deselect));
         };
+        if !state.board_accepts_moves() {
+            return finalize(Vec::new());
+        }
 
         // Clicking the board while a promotion picker is open dismisses it.
         if state.pending_promotion().is_some() {
@@ -439,7 +442,8 @@ impl BoardPointerController {
         shift: bool,
         state: &AppState,
     ) -> bool {
-        if state.pending_promotion().is_some() {
+        // Drawings are saved in the game, which a retry session leaves alone.
+        if state.pending_promotion().is_some() || state.retry().is_some() {
             return self.right_drag.take().is_some();
         }
         let Some(square) = normalized_to_square(nx, ny, state.board_flipped()) else {
@@ -551,7 +555,7 @@ impl BoardPointerController {
                     })
                 } else {
                     // Dropped onto an illegal square: snap piece back and clear selection.
-                    let mut effects = state.apply(Action::CancelInteraction);
+                    let mut effects = state.apply(Action::Deselect);
                     if !effects.contains(&Effect::SyncBoard) {
                         effects.push(Effect::SyncBoard);
                     }
@@ -560,7 +564,7 @@ impl BoardPointerController {
             }
             None => {
                 // Released outside the board: cancel drag and clear selection.
-                let mut effects = state.apply(Action::CancelInteraction);
+                let mut effects = state.apply(Action::Deselect);
                 if !effects.contains(&Effect::SyncBoard) {
                     effects.push(Effect::SyncBoard);
                 }

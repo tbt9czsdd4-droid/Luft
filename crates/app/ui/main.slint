@@ -95,6 +95,24 @@ export struct SideReportLine {
     blunders: int,
 }
 
+// Card of a retry session, projected from Rust `RetryCardView`.
+export struct RetryCard {
+    title: string,
+    prompt: string,
+    // 0 = none, 1 = wrong answer, 2 = found, 3 = solution shown
+    feedback-kind: int,
+    feedback: string,
+    // Solution line; empty while the mistake is open.
+    solution: string,
+    next-label: string,
+    // Shortcut of the next step; empty if unbound.
+    next-key: string,
+    // A mistake waits for an answer.
+    is-open: bool,
+    // The result is shown.
+    is-finished: bool,
+}
+
 export struct PromotionChoice {
     col: int,
     row: int,
@@ -556,7 +574,7 @@ component MistakeCount inherits HorizontalLayout {
     in property <int> count;
     in property <color> mark-color;
 
-    width: 34px;
+    width: 32px;
     spacing: 4px;
     alignment: end;
     opacity: root.count == 0 ? 0.4 : 1.0;
@@ -578,10 +596,12 @@ component MistakeCount inherits HorizontalLayout {
     }
 }
 
-// Accuracy and mistake counts of one side, headed by a dot in that side's colour.
+// Accuracy and mistake counts of one side, headed by a dot in that side's colour, and the button
+// to retry its `?` and `??` moves.
 component SideReportRow inherits HorizontalLayout {
     in property <SideReportLine> report;
     in property <bool> is-white;
+    callback retry();
 
     height: 18px;
     spacing: 4px;
@@ -624,6 +644,99 @@ component SideReportRow inherits HorizontalLayout {
     MistakeCount { mark: "?!"; count: root.report.inaccuracies; mark-color: #f59e0b; }
     MistakeCount { mark: "?"; count: root.report.mistakes; mark-color: #f97316; }
     MistakeCount { mark: "??"; count: root.report.blunders; mark-color: #ef4444; }
+
+    VerticalLayout {
+        alignment: center;
+
+        NagChip {
+            width: 34px;
+            height: 16px;
+            label: "Retry";
+            enabled: root.report.mistakes + root.report.blunders > 0;
+            clicked => {
+                root.retry();
+            }
+        }
+    }
+}
+
+// Card of a retry session in place of the engine lines and move list.
+component RetryPanel inherits Rectangle {
+    in property <RetryCard> card;
+    callback next();
+    callback leave();
+
+    background: #242830;
+
+    VerticalLayout {
+        padding: 10px;
+        alignment: start;
+
+        Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #39414e;
+            background: #1b2028;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                Text {
+                    text: root.card.title;
+                    color: #94a3b8;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.card.prompt;
+                    color: #f1f5f9;
+                    font-size: 14px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                if root.card.feedback != "" : Text {
+                    text: root.card.feedback;
+                    color: root.card.feedback-kind == 1 ? #fca5a5
+                        : (root.card.feedback-kind == 2 ? #86efac : #cbd5e1);
+                    font-size: 12px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                if root.card.solution != "" : Text {
+                    text: root.card.solution;
+                    color: #e2e8f0;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    padding-top: 2px;
+                    spacing: 6px;
+
+                    NavButton {
+                        horizontal-stretch: 2;
+                        label: root.card.next-label + (root.card.next-key != "" ? " (" + root.card.next-key + ")" : "");
+                        clicked => {
+                            root.next();
+                        }
+                    }
+
+                    // On the result, the first button leaves.
+                    if !root.card.is-finished : NavButton {
+                        horizontal-stretch: 1;
+                        label: "Leave (Esc)";
+                        clicked => {
+                            root.leave();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 export component MainWindow inherits Window {
@@ -703,6 +816,10 @@ export component MainWindow inherits Window {
     in property <SideReportLine> report-white;
     in property <SideReportLine> report-black;
 
+    // Retry session: the card hides everything that could give the answer away.
+    in property <bool> retry-active: false;
+    in property <RetryCard> retry-card;
+
     // Move-list right-click ContextMenu state (populated synchronously before `show()`).
     in property <int> context-menu-node-id: -1;
     in property <bool> context-menu-can-promote: false;
@@ -731,6 +848,7 @@ export component MainWindow inherits Window {
     in property <bool> menu-is-in-variation: false;
     in property <bool> menu-can-delete-from-here: false;
     in-out property <bool> menu-analysis-enabled: false;
+    in property <bool> menu-retrying: false;
     in property <bool> menu-has-search-focus: false;
     in-out property <bool> menu-show-threat: false;
     in property <bool> menu-can-exclude-top-move: false;
@@ -885,6 +1003,9 @@ export component MainWindow inherits Window {
     callback promotion-chosen(int);
     callback promotion-cancelled();
     callback move-selected(int);
+    callback retry-requested(/* white */ bool);
+    callback retry-continued();
+    callback retry-left();
     callback nav-first();
     callback nav-prev();
     callback nav-next();
@@ -1361,10 +1482,10 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Analyse";
-                enabled: !root.modal-open;
+                enabled: !root.modal-open && !root.menu-retrying;
                 checkable: true;
                 checked <=> root.menu-analysis-enabled;
-                shortcut: (root.modal-open || (root.menu-shortcuts.toggle-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.toggle-analysis.keys;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.toggle-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.toggle-analysis.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("toggle-analysis");
@@ -1395,8 +1516,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play Best Move";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-1.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-1.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-1.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-1.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-1");
@@ -1405,8 +1526,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 2nd Line";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-2.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-2.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-2.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-2.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-2");
@@ -1415,8 +1536,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 3rd Line";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-3.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-3.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-3.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-3.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-3");
@@ -1425,8 +1546,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Play 4th Line";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.play-engine-line-4.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-4.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-4.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-4.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("play-engine-line-4");
@@ -1457,10 +1578,10 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Show Threat";
-                enabled: !root.modal-open;
+                enabled: !root.modal-open && !root.menu-retrying;
                 checkable: true;
                 checked <=> root.menu-show-threat;
-                shortcut: (root.modal-open || (root.menu-shortcuts.show-threat.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-threat.keys;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.show-threat.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-threat.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("show-threat");
@@ -1599,8 +1720,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Previous Mistake";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.prev-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-mistake.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.prev-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-mistake.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("prev-mistake");
@@ -1609,8 +1730,8 @@ export component MainWindow inherits Window {
 
             MenuItem {
                 title: "Next Mistake";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.next-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-mistake.keys;
+                enabled: !root.modal-open && !root.menu-retrying;
+                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.next-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-mistake.keys;
                 activated => {
                     key-handler.focus();
                     root.menu-action("next-mistake");
@@ -2424,7 +2545,7 @@ export component MainWindow inherits Window {
                                         height: 6px;
                                         border-radius: 3px;
                                         background: root.active-engine-name == "" ? #475569
-                                            : (root.menu-analysis-enabled ? #3b82f6 : #64748b);
+                                            : (root.menu-analysis-enabled && !root.retry-active ? #3b82f6 : #64748b);
                                     }
                                 }
 
@@ -3406,7 +3527,7 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                     clip: true;
 
-                    if root.move-rows.length == 0 : Text {
+                    if root.move-rows.length == 0 && !root.retry-active : Text {
                         width: parent.width - 24px;
                         x: 12px;
                         y: 24px;
@@ -3417,7 +3538,22 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                     }
 
+                    if root.retry-active : RetryPanel {
+                        width: parent.width;
+                        height: parent.height;
+                        card: root.retry-card;
+                        next => {
+                            key-handler.focus();
+                            root.retry-continued();
+                        }
+                        leave => {
+                            key-handler.focus();
+                            root.retry-left();
+                        }
+                    }
+
                     move-scroll := ScrollView {
+                        visible: !root.retry-active;
                         x: 0px;
                         y: 0px;
                         width: parent.width;
@@ -3652,13 +3788,28 @@ export component MainWindow inherits Window {
                         padding-right: 10px;
                         padding-top: 6px;
 
-                        SideReportRow { report: root.report-white; is-white: true; }
-                        SideReportRow { report: root.report-black; is-white: false; }
+                        SideReportRow {
+                            report: root.report-white;
+                            is-white: true;
+                            retry => {
+                                key-handler.focus();
+                                root.retry-requested(true);
+                            }
+                        }
+                        SideReportRow {
+                            report: root.report-black;
+                            is-white: false;
+                            retry => {
+                                key-handler.focus();
+                                root.retry-requested(false);
+                            }
+                        }
                     }
                 }
 
-                // Clickable move-number vs evaluation (`E`) graph across the main line.
-                if root.eval-graph.visible : eval-graph-panel := Rectangle {
+                // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
+                // evaluation bar during a retry session, as it shows the same evaluation.
+                if root.eval-graph.visible && !root.retry-active : eval-graph-panel := Rectangle {
                     height: 100px;
                     background: #1b2028;
 
@@ -3900,7 +4051,8 @@ export component MainWindow inherits Window {
 
                 // Node comment editor & quick NAG bar.
                 comment-panel := Rectangle {
-                    height: 108px;
+                    visible: !root.retry-active;
+                    height: root.retry-active ? 0px : 108px;
                     background: #1f242c;
 
                     Rectangle {
@@ -4147,7 +4299,8 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: "Arrows: nav/var · Alt+1–6: NAG · Right-click move: menu";
+                            text: root.retry-active ? (root.retry-card.is-open ? "Play your answer on the board" : "")
+                                : "Arrows: nav/var · Alt+1–6: NAG · Right-click move: menu";
                             color: #7c8798;
                             font-size: 10px;
                             horizontal-alignment: center;

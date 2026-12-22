@@ -103,8 +103,10 @@ impl UiController {
             self.sync_eval_graph(window);
             return;
         }
-        // "Show Threat" runs the engine on its own, even while continuous analysis is off.
-        let wants_search = self.state.analysis_enabled() || self.state.show_threat();
+        // "Show Threat" runs the engine on its own, even while continuous analysis is off. A retry
+        // session pauses it.
+        let wants_search = (self.state.analysis_enabled() || self.state.show_threat())
+            && self.state.retry().is_none();
         if wants_search && self.engine.is_none() {
             self.start_engine(window);
         }

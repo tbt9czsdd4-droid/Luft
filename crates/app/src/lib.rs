@@ -57,7 +57,7 @@ pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
     ArrowOptions, ArrowShape, ArrowStyle, EngineArrow, HeadLabel, KnightArrowStyle,
     StyledArrowPath, THREAT_RGB, arrow_layer, arrow_layer_styled, arrow_shape, arrow_shape_styled,
-    engine_arrows, is_knight_move, preview_arrow_layer, threat_arrow_path,
+    engine_arrows, is_knight_move, preview_arrow_layer, single_arrow_path, threat_arrow_path,
 };
 pub use batch_analysis::{
     BatchAnnotationTracker, BatchAnnotationUpdate, BatchLimitKind, DEPTH_PRESETS, GameAnalysisForm,
@@ -156,7 +156,10 @@ pub use preferences::{
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
-pub use retry::{AnalysedLines, RetryMistake, RetrySession, RetryStatus, RetryUnavailable};
+pub use retry::{
+    AnalysedLines, RetryCardView, RetryFeedback, RetryMistake, RetrySession, RetryStatus,
+    RetryUnavailable, project_retry_card,
+};
 pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_note};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,

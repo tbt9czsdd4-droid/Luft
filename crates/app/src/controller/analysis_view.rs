@@ -9,7 +9,7 @@ use luft::{
     hover_is_valid, hovered_preview, project_analysis_rows, project_eval_graph,
     project_user_drawings, threat_arrow_path, threat_banner_label, threat_position,
 };
-use luft_core::{Color, GameReport, SideReport};
+use luft_core::{GameReport, SideReport};
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::update_model_in_place;
@@ -50,8 +50,12 @@ fn pv_moves_for_panel_width(panel_width: f32) -> usize {
 
 impl UiController {
     /// Active analysis entry to display for the current position (transient restricted slot while
-    /// a `searchmoves` Focus/Exclude filter is active, normal cache slot otherwise).
+    /// a `searchmoves` Focus/Exclude filter is active, normal cache slot otherwise). None during a
+    /// retry session, so that no arrow, evaluation, or engine move gives the answer away.
     fn current_node_analysis(&self) -> Option<&NodeAnalysis> {
+        if self.state.retry().is_some() {
+            return None;
+        }
         let current = self.state.current_node_id();
         if self.state.search_focus().is_active() {
             if self.state.search_focus_all_excluded() {
@@ -89,7 +93,9 @@ impl UiController {
             String::new()
         };
 
-        let header_status = if let Some(session) = &self.engine {
+        let header_status = if self.state.retry().is_some() {
+            None
+        } else if let Some(session) = &self.engine {
             let state_label = match session.state_label() {
                 "analysing" if threat_active => "threat search",
                 _ if all_excluded && !threat_active => "paused",
@@ -281,18 +287,6 @@ impl UiController {
         }
     }
 
-    /// Starts retrying the mistakes of `side` with the best lines analysed so far.
-    pub(super) fn start_retry(&mut self, side: Color, window: &MainWindow) {
-        let analysed = self
-            .state
-            .tree()
-            .main_line()
-            .into_iter()
-            .filter_map(|id| Some((id, self.analysis.get(id)?.best_line()?.pv.clone())))
-            .collect();
-        self.dispatch(window, Action::StartRetry { side, analysed });
-    }
-
     /// Excludes the top ranked move of the current node's displayed analysis, if any.
     pub(super) fn exclude_top_search_move(&mut self, window: &MainWindow) {
         if self.active_batch.is_some() {
@@ -309,9 +303,10 @@ impl UiController {
         }
     }
 
-    /// User-drawn arrows and circles on Layer 4 (beneath engine arrows), hidden during line preview.
+    /// User-drawn arrows and circles on Layer 4 (beneath engine arrows), hidden during line preview
+    /// and retry sessions, where drawings saved in the game may show the answer.
     pub(crate) fn sync_user_drawings(&self, _window: &MainWindow) {
-        let paths: Vec<BoardArrow> = if self.preview.is_some() {
+        let paths: Vec<BoardArrow> = if self.preview.is_some() || self.state.retry().is_some() {
             Vec::new()
         } else {
             project_user_drawings(
@@ -391,6 +386,7 @@ impl UiController {
         if let Some(threat) = self.current_threat_arrow() {
             paths.push(Self::styled_arrow_to_slint(threat));
         }
+        paths.extend(self.retry_solution_arrow().map(Self::styled_arrow_to_slint));
         let labels: Vec<ArrowHeadLabel> = layer
             .labels
             .into_iter()

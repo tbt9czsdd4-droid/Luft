@@ -459,17 +459,17 @@ impl MenuCommand {
             | Self::ShowOpeningName
             | Self::OpeningNamePosition(_)
             | Self::ShowEngineStats
-            | Self::ToggleAnalysis
             | Self::WholeGameAnalysis
             | Self::ToggleEngineIoLog
             | Self::OpenEngineIoLog
+            | Self::ShortcutHelp
+            | Self::About => true,
+            Self::ToggleAnalysis
             | Self::PlayEngineLine(_)
             | Self::ExcludeTopSearchMove
             | Self::ShowThreat
             | Self::PrevMistake
-            | Self::NextMistake
-            | Self::ShortcutHelp
-            | Self::About => true,
+            | Self::NextMistake => !menu_state.retrying,
             Self::Undo => menu_state.can_undo,
             Self::Redo => menu_state.can_redo,
             Self::ClearSearchFocus => menu_state.has_search_focus,
@@ -681,6 +681,8 @@ pub struct MenuState {
     pub can_next_variation: bool,
     pub is_in_variation: bool,
     pub can_delete_from_here: bool,
+    /// A retry session is running: engine lines, threats, and navigation are off.
+    pub retrying: bool,
 }
 
 /// Project enabled and checked states for the top-level `MenuBar` from `state`.
@@ -688,13 +690,14 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
     let tree = state.tree();
     let current = state.current_node_id();
     let is_at_root = current == tree.root();
+    let retrying = state.retry().is_some();
 
     MenuState {
         has_multiple_games: state.game_count() > 1,
         board_flipped: state.board_flipped(),
         can_undo: state.can_undo(),
         can_redo: state.can_redo(),
-        has_drawings: !state.current_annotations().drawings.is_empty(),
+        has_drawings: !retrying && !state.current_annotations().drawings.is_empty(),
         has_auto_annotations: state.has_auto_annotations(),
         analysis_enabled: state.analysis_enabled(),
         has_search_focus: state.search_focus().is_active(),
@@ -710,12 +713,13 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         show_opening_name: state.show_opening_name(),
         opening_name_position: state.opening_name_position(),
         show_engine_stats: state.show_engine_stats(),
-        can_go_back: !is_at_root,
-        can_go_forward: tree.main_child(current).ok().flatten().is_some(),
-        can_prev_variation: tree.prev_variation(current).ok().flatten().is_some(),
-        can_next_variation: tree.next_variation(current).ok().flatten().is_some(),
+        can_go_back: !retrying && !is_at_root,
+        can_go_forward: !retrying && tree.main_child(current).ok().flatten().is_some(),
+        can_prev_variation: !retrying && tree.prev_variation(current).ok().flatten().is_some(),
+        can_next_variation: !retrying && tree.next_variation(current).ok().flatten().is_some(),
         is_in_variation: tree.variation_entry(current).ok().flatten().is_some(),
         can_delete_from_here: !is_at_root,
+        retrying,
     }
 }
 
@@ -871,6 +875,28 @@ mod tests {
         assert!(e6_menu.can_prev_variation);
         assert!(!e6_menu.can_next_variation);
         assert!(e6_menu.is_in_variation);
+
+        // A retry session turns off engine commands and navigation.
+        let mut retrying = AppState::new();
+        retrying.apply(Action::ApplySmartPaste(
+            "1. e4 f6? { Mistake. e5 was best. } 2. d4 *".to_owned(),
+        ));
+        retrying.apply(Action::StartRetry {
+            side: luft_core::Color::Black,
+            analysed: crate::AnalysedLines::new(),
+        });
+        let retry_menu = project_menu_state(&retrying);
+        for cmd in [
+            MenuCommand::ToggleAnalysis,
+            MenuCommand::PlayEngineLine(0),
+            MenuCommand::ShowThreat,
+            MenuCommand::NextMistake,
+            MenuCommand::PrevMove,
+            MenuCommand::NextMove,
+        ] {
+            assert!(!cmd.is_enabled(&retry_menu), "{cmd:?}");
+        }
+        assert!(MenuCommand::FlipBoard.is_enabled(&retry_menu));
 
         // Flipping board reflects in MenuState.
         state.apply(MenuCommand::FlipBoard.to_action());

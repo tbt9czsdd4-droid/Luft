@@ -9,7 +9,7 @@ use luft::{
     LineHover, MenuCommand, Modifiers, PointerMoveUpdate, direction_from_index,
     promotion_role_from_index, sides_from_index,
 };
-use luft_core::Nag;
+use luft_core::{Color, Nag};
 use slint::{ComponentHandle, SharedString, Timer};
 
 use crate::UiController;
@@ -267,6 +267,39 @@ pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiCo
         window.on_eval_graph_unhovered(move || {
             if let Some(win) = win_weak.upgrade() {
                 controller.borrow_mut().handle_eval_graph_unhover(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_retry_requested(move |white| {
+            if let Some(win) = win_weak.upgrade() {
+                let side = if white { Color::White } else { Color::Black };
+                controller
+                    .borrow_mut()
+                    .dispatch(&win, Action::RetryMistakes(side));
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_retry_continued(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().continue_retry(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_retry_left(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().dispatch(&win, Action::StopRetry);
             }
         });
     }

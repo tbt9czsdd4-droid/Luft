@@ -153,8 +153,11 @@ pub enum Action {
     PlayUciLine(Vec<String>),
     /// Play a move given in SAN notation (e.g. `"Nf3"`, `"O-O"`, `"e8=Q"`).
     PlaySanMove(String),
-    /// Cancel any in-progress board selection or pending promotion picker (`Esc`).
+    /// Close the open dialog or promotion picker, leave a retry session, or drop the selection,
+    /// threat, or move filter (`Esc`).
     CancelInteraction,
+    /// Drop the selected piece or close the promotion picker, e.g. after an illegal drop.
+    Deselect,
 
     // --- Tree navigation ---
     /// Step back to the parent position (`Left`).
@@ -183,6 +186,8 @@ pub enum Action {
     // --- Retrying mistakes ---
     /// Retry this side's main-line moves marked `?` or `??`.
     RetryMistakes(Color),
+    /// Retry the mistakes of the side at the bottom of the board (`R`).
+    RetryBottomSide,
     /// Start the retry session of `side`; `analysed` holds the best lines of the engine analysis.
     StartRetry {
         side: Color,

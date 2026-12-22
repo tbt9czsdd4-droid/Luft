@@ -10,6 +10,9 @@ use luft_core::{
     saved_best_line,
 };
 
+use crate::action::Action;
+use crate::analysis::format_san_line;
+
 /// Best known line of each analysed position, as UCI moves.
 pub type AnalysedLines = HashMap<NodeId, Vec<String>>;
 
@@ -30,8 +33,9 @@ pub struct RetryMistake {
 pub enum RetryStatus {
     /// Waiting for an answer. Holds the latest wrong one (SAN), if any.
     Open { wrong_answer: Option<String> },
-    /// Answered correctly with this move (SAN).
-    Found { answer: String },
+    /// Answered correctly with the move `answer` (SAN). `line` is the best line, or only the
+    /// answer itself if that is another checkmate.
+    Found { answer: String, line: Vec<String> },
     /// The solution was shown before a correct answer.
     Shown,
 }
@@ -140,6 +144,64 @@ impl RetrySession {
         &self.status
     }
 
+    /// Whether a mistake waits for an answer.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.mistake().is_some() && matches!(self.status, RetryStatus::Open { .. })
+    }
+
+    /// UCI moves of the line to show, once the open mistake is solved or given up.
+    #[must_use]
+    pub fn solution(&self) -> Option<&[String]> {
+        let mistake = self.mistake()?;
+        match &self.status {
+            RetryStatus::Open { .. } => None,
+            RetryStatus::Found { line, .. } => Some(line),
+            RetryStatus::Shown => Some(&mistake.best_line),
+        }
+    }
+
+    /// What the analysis key (`Space`) and the main button of the card do: show the solution,
+    /// go on to the next mistake or the result, and finally leave.
+    #[must_use]
+    pub fn next_step(&self) -> Action {
+        if self.is_open() {
+            Action::ShowRetrySolution
+        } else if self.mistake().is_some() {
+            Action::NextRetry
+        } else {
+            Action::StopRetry
+        }
+    }
+
+    /// What `action` does during the session: nothing if it would give the answer away, change
+    /// the drawings or engine settings, or enter a move when none is expected.
+    pub(crate) fn redirect(&self, action: Action) -> Option<Action> {
+        match action {
+            Action::ToggleAnalysis => Some(self.next_step()),
+            Action::ClickSquare(_) | Action::PlayMove { .. } | Action::ChoosePromotion(_) => {
+                self.is_open().then_some(action)
+            }
+            // A slip of the finger must not restart an unfinished round.
+            Action::RetryBottomSide => self.mistake().is_none().then_some(action),
+            Action::PrevMistake
+            | Action::NextMistake
+            | Action::ToggleDrawing(_)
+            | Action::ClearDrawings
+            | Action::PlayEngineLine(_)
+            | Action::FocusSearchMove(_)
+            | Action::AddFocusSearchMove(_)
+            | Action::ExcludeSearchMove(_)
+            | Action::ExcludeTopSearchMove
+            | Action::ClearSearchFocus
+            | Action::ToggleThreat
+            | Action::ClearThreat
+            | Action::IncreaseMultiPv
+            | Action::DecreaseMultiPv => None,
+            other => Some(other),
+        }
+    }
+
     /// Position to display: the one before the open mistake, or before the last one at the end.
     pub(crate) fn position_id(&self) -> Option<NodeId> {
         self.mistake()
@@ -165,7 +227,14 @@ impl RetrySession {
         let (after, record) = position.play(mv)?;
         self.status = if mv == mistake.best_move || after.is_checkmate() {
             self.found += 1;
-            RetryStatus::Found { answer: record.san }
+            RetryStatus::Found {
+                answer: record.san,
+                line: if mv == mistake.best_move {
+                    mistake.best_line.clone()
+                } else {
+                    vec![record.uci]
+                },
+            }
         } else {
             RetryStatus::Open {
                 wrong_answer: Some(record.san),
@@ -176,7 +245,7 @@ impl RetrySession {
 
     /// Give up on the open mistake. Returns whether the session changed.
     pub(crate) fn show_solution(&mut self) -> bool {
-        let open = self.mistake().is_some() && matches!(self.status, RetryStatus::Open { .. });
+        let open = self.is_open();
         if open {
             self.status = RetryStatus::Shown;
         }
@@ -191,6 +260,95 @@ impl RetrySession {
         self.index += 1;
         self.status = UNANSWERED;
         true
+    }
+}
+
+/// Most moves of the solution line on the card.
+const CARD_LINE_MOVES: usize = 12;
+
+/// How the feedback line of the card is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryFeedback {
+    None,
+    Wrong,
+    Found,
+    Shown,
+}
+
+/// Texts of the card shown in place of the engine lines and move list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryCardView {
+    pub title: String,
+    pub prompt: String,
+    pub feedback_kind: RetryFeedback,
+    pub feedback: String,
+    /// Solution line with move numbers; empty while the mistake is open.
+    pub solution: String,
+    /// Label of the button for [`RetrySession::next_step`].
+    pub next_label: &'static str,
+}
+
+/// Project the card of `session` on the game `tree`.
+#[must_use]
+pub fn project_retry_card(session: &RetrySession, tree: &GameTree) -> RetryCardView {
+    let total = session.total();
+    let open_mistake = session.mistake().and_then(|mistake| {
+        let position = tree.node(mistake.position_id)?.position();
+        let played = tree.node(mistake.move_id)?.incoming()?;
+        Some((position, played))
+    });
+    let Some((position, played)) = open_mistake else {
+        return RetryCardView {
+            title: "Round finished".to_owned(),
+            prompt: format!("{} of {total} found", session.found()),
+            feedback_kind: RetryFeedback::None,
+            feedback: String::new(),
+            solution: String::new(),
+            next_label: "Done",
+        };
+    };
+
+    let played_move = format_san_line(position, std::slice::from_ref(&played.uci), 1);
+    let solution = session.solution().unwrap_or_default();
+    let (feedback_kind, feedback) = match session.status() {
+        RetryStatus::Open { wrong_answer: None } => (RetryFeedback::None, String::new()),
+        RetryStatus::Open {
+            wrong_answer: Some(san),
+        } if *san == played.san => (
+            RetryFeedback::Wrong,
+            format!("{san} is the move you played. Try again."),
+        ),
+        RetryStatus::Open {
+            wrong_answer: Some(san),
+        } => (
+            RetryFeedback::Wrong,
+            format!("{san} is not the best move. Try again."),
+        ),
+        RetryStatus::Found { answer, .. } if answer.ends_with('#') => {
+            (RetryFeedback::Found, format!("{answer} is checkmate!"))
+        }
+        RetryStatus::Found { answer, .. } => {
+            (RetryFeedback::Found, format!("{answer} is the best move!"))
+        }
+        RetryStatus::Shown => (RetryFeedback::Shown, "The best move was:".to_owned()),
+    };
+    RetryCardView {
+        title: format!("Mistake {} of {total}", session.index() + 1),
+        prompt: if session.is_open() {
+            format!("You played {played_move}. Find a better move.")
+        } else {
+            format!("You played {played_move}.")
+        },
+        feedback_kind,
+        feedback,
+        solution: format_san_line(position, solution, CARD_LINE_MOVES),
+        next_label: if session.is_open() {
+            "Show solution"
+        } else if session.index() + 1 < total {
+            "Next mistake"
+        } else {
+            "Show result"
+        },
     }
 }
 
@@ -271,6 +429,7 @@ mod tests {
         assert_eq!(session.answer(&tree, "b8c6"), Ok(true));
         let found = RetryStatus::Found {
             answer: "Nc6".to_owned(),
+            line: mistake.best_line,
         };
         assert_eq!((session.status(), session.found()), (&found, 1));
 
@@ -295,6 +454,52 @@ mod tests {
         assert!(!session.advance());
         assert!(!session.show_solution());
         assert_eq!(session.answer(&tree, "d6e5"), Ok(false));
+    }
+
+    #[test]
+    fn the_card_gives_nothing_away_before_the_solution() {
+        let tree = parse_pgn(GAME).expect("valid PGN");
+        let mut session =
+            RetrySession::new(&tree, Color::Black, &AnalysedLines::new()).expect("session");
+        let card = project_retry_card(&session, &tree);
+        assert_eq!(card.title, "Mistake 1 of 2");
+        assert_eq!(card.prompt, "You played 4... g6. Find a better move.");
+        assert_eq!((card.feedback.as_str(), card.solution.as_str()), ("", ""));
+        assert_eq!(card.next_label, "Show solution");
+        assert_eq!(session.solution(), None);
+
+        for (answer, feedback) in [
+            ("a7a6", "a6 is not the best move. Try again."),
+            ("g7g6", "g6 is the move you played. Try again."),
+        ] {
+            assert_eq!(session.answer(&tree, answer), Ok(true));
+            let card = project_retry_card(&session, &tree);
+            assert_eq!(card.feedback_kind, RetryFeedback::Wrong);
+            assert_eq!(card.feedback, feedback);
+            assert_eq!(card.solution, "");
+        }
+
+        assert_eq!(session.answer(&tree, "b8c6"), Ok(true));
+        let card = project_retry_card(&session, &tree);
+        assert_eq!(card.feedback_kind, RetryFeedback::Found);
+        assert_eq!(card.feedback, "Nc6 is the best move!");
+        assert_eq!(card.solution, "4... Nc6 5. h3 Bh5");
+        assert_eq!(card.next_label, "Next mistake");
+        assert_eq!(session.next_step(), Action::NextRetry);
+
+        assert!(session.advance());
+        assert_eq!(session.next_step(), Action::ShowRetrySolution);
+        assert!(session.show_solution());
+        let card = project_retry_card(&session, &tree);
+        assert_eq!(card.prompt, "You played 5... Bxd1.");
+        assert_eq!(card.solution, "5... dxe5");
+        assert_eq!(card.next_label, "Show result");
+
+        assert!(session.advance());
+        let card = project_retry_card(&session, &tree);
+        assert_eq!(card.prompt, "1 of 2 found");
+        assert_eq!(card.next_label, "Done");
+        assert_eq!(session.next_step(), Action::StopRetry);
     }
 
     #[test]
@@ -345,7 +550,8 @@ mod tests {
         assert_eq!(
             session.status(),
             &RetryStatus::Found {
-                answer: "Qxf7#".to_owned()
+                answer: "Qxf7#".to_owned(),
+                line: vec!["h5f7".to_owned()],
             }
         );
 

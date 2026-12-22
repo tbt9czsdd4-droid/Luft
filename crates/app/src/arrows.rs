@@ -1119,19 +1119,39 @@ pub fn threat_arrow_path(
     flipped: bool,
 ) -> Option<StyledArrowPath> {
     let line = threat.ranked_lines().into_iter().next()?;
-    let mv = threat_position.parse_uci(&line.first_move).ok()?;
-    if !threat_position.legal_moves().contains(&mv) {
+    single_arrow_path(
+        &line.first_move,
+        threat_position,
+        ArrowClass::Threat,
+        style,
+        knight_style,
+        flipped,
+    )
+}
+
+/// Arrow of the legal move `uci` in `position` alone, without a head label or click target.
+#[must_use]
+pub fn single_arrow_path(
+    uci: &str,
+    position: &PositionState,
+    class: ArrowClass,
+    style: ArrowStyle,
+    knight_style: KnightArrowStyle,
+    flipped: bool,
+) -> Option<StyledArrowPath> {
+    let mv = position.parse_uci(uci).ok()?;
+    if !position.legal_moves().contains(&mv) {
         return None;
     }
-    let mut threat_arrow = arrow(mv, line.first_move.clone(), None, ArrowClass::Threat, None);
-    threat_arrow.has_head = true;
-    threat_arrow.loss = Some(0.0);
-    let shape = arrow_shape_styled(&threat_arrow, style, knight_style, flipped)?;
+    let mut single = arrow(mv, uci.to_owned(), None, class, None);
+    single.has_head = true;
+    single.loss = Some(0.0);
+    let shape = arrow_shape_styled(&single, style, knight_style, flipped)?;
     Some(StyledArrowPath {
         commands: shape.path,
-        class: ArrowClass::Threat,
-        fill_argb: style.fill_argb(ArrowClass::Threat),
-        stroke_argb: style.stroke_argb(ArrowClass::Threat),
+        class,
+        fill_argb: style.fill_argb(class),
+        stroke_argb: style.stroke_argb(class),
         stroke_width: style.stroke_width(),
     })
 }

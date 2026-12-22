@@ -240,6 +240,8 @@ impl UiController {
                 }
             };
 
+        self.dispatch(window, Action::StopRetry);
+
         // Close dialog and pause any active interactive analysis / move filters.
         self.state.apply(Action::CloseGameAnalysis);
         self.state.apply(Action::ClearSearchFocus);

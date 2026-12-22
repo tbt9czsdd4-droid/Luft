@@ -81,6 +81,13 @@ fn build_move_list_row(row: &luft::MoveListRowView, zebra: bool) -> MoveListRow 
 
 impl UiController {
     pub(super) fn sync_move_list_only(&mut self, window: &MainWindow) {
+        if self.state.retry().is_some() {
+            // The card covers the move list, which keeps its scroll position for the way back.
+            window.set_move_can_go_back(false);
+            window.set_move_can_go_forward(false);
+            self.sync_opening_strip(window);
+            return;
+        }
         let view = project_move_list(&self.state);
         let (scroll_y, scroll_h) = view.active_scroll_target();
         let current_node = self.state.current_node_id();

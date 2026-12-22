@@ -191,6 +191,8 @@ impl UiController {
             delete_from_here: bind(Action::DeleteFromHere),
             shortcut_help: bind(Action::ToggleShortcutHelp),
         });
+        // The card names the analysis key.
+        self.sync_retry_card(window);
     }
 
     pub(super) fn sync_shortcut_help(&self, window: &MainWindow) {
@@ -249,6 +251,7 @@ impl UiController {
         window.set_menu_is_in_variation(menu.is_in_variation);
         window.set_menu_can_delete_from_here(menu.can_delete_from_here);
         window.set_menu_analysis_enabled(menu.analysis_enabled);
+        window.set_menu_retrying(menu.retrying);
         window.set_menu_has_search_focus(menu.has_search_focus);
         window.set_menu_show_threat(menu.show_threat);
         window.set_menu_engine_io_logging(menu.engine_io_logging);

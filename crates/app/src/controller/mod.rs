@@ -13,6 +13,7 @@ mod import;
 mod menu;
 mod move_list;
 mod preferences;
+mod retry;
 mod window;
 
 use std::cell::RefCell;
@@ -555,8 +556,18 @@ impl UiController {
                 Effect::OpenBoardEditor => self.open_board_editor(),
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
                 Effect::RetryMistakes(side) => retry_side = Some(*side),
-                // A wrong answer leaves the position as it was: put the dragged piece back.
-                Effect::SyncRetry => needs_board = true,
+                Effect::SyncRetry => {
+                    self.sync_retry_card(window);
+                    self.handle_eval_graph_unhover(window);
+                    self.analysis.clear_restricted();
+                    self.analysis.clear_threat();
+                    self.line_hover = None;
+                    self.preview = None;
+                    // A wrong answer leaves the position as it was: put the dragged piece back.
+                    needs_board = true;
+                    needs_move_list = true;
+                    needs_engine = true;
+                }
                 Effect::StepMultiPv(delta) => step_multipv = Some(*delta),
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::SyncShortcutHelp => self.sync_shortcut_help(window),

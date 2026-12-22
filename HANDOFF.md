@@ -1,33 +1,32 @@
-# Handoff: 2026-12-22, M19.3 done
+# Handoff: 2026-12-22, M19.4 done
 
 ## State
-- Milestone: **M19: Learn from Your Games**, planned and approved by the user. M19.1 to M19.3 are done, M19.4 is next.
+- Milestone: **M19: Learn from Your Games**, planned and approved by the user. M19.1 to M19.4 are done, M19.5 is next and the last task.
 - Latest release: **v0.1.12** (M18), published.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed (M19.3)
-- `crates/app/src/retry.rs`: `RetrySession` (open mistake, status, found count). `AppState::retry()` exposes it; actions `RetryMistakes(side)`, `AnswerRetry(uci)`, `ShowRetrySolution`, `NextRetry`, `StopRetry`.
-- `saved_best_line` in `crates/core/src/annotate.rs`.
-- Nothing in the UI starts a session yet, so there is nothing to check by hand.
+## What landed (M19.4)
+- Start with the Retry button in the report strip or `R` (`Action::RetryBottomSide`). Card: `project_retry_card` in `crates/app/src/retry.rs`, `RetryPanel` in `ui/main.slint`, synced in `controller/retry.rs`.
+- `RetrySession::redirect` decides what each action does during a session; `answer_from_board` in `state.rs` turns board moves into `AnswerRetry`.
+- The engine pauses during a session; position, move filter, and threat come back on `Esc`.
 
 ## Not yet released
-- M19.1 to M19.3, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
+- M19.1 to M19.4, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Visual checks
-- The user confirmed the look of the M19.2 report strip on 2026-12-22. No visual checks are open.
-- Known limit: at the minimum window height (420 px) the strip leaves no room for the move list while a status message is shown.
+- **Open:** the user has not yet seen M19.4 (card, solution arrow, Retry buttons). Checked headless with screenshots at 1020x700 and 640x420.
+- Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next
-- **M19.4**: retry in the main window. No open user decisions; the choices for M19 are in `DECISIONS.md`. Consider splitting it (board input and hiding, then card and shortcuts).
-- Board moves still go into the game: `click_square`, `play_ui_move`, and `choose_promotion` must answer the retry instead. Until then a board move ends the session.
-- A plain left-click clears drawings, which is an edit and would end the session too.
-- `Effect::SyncRetry` only redraws the board so far; the card belongs there. `begin_batch_run` ends a session without an effect.
-- `StopRetry` restores the position only. View and engine state (analysis on/off, `searchmoves` filter, threat) are still to do.
-- `SetAnalysis` still works during a session; `Space` must be redirected.
+- **M19.5**: accept other good moves with one short `searchmoves` search. No open user decisions.
+- `sync_engine` stops every search while `state.retry()` is set; the comparison search needs its own way in. `answer` judges at once, so a "checking" status is needed in `RetryStatus`.
+- `RetryStatus::Found` already carries its own line for answers other than the best move; the card text "is the best move!" must change for those.
+- `RetrySession::new` skips mistakes without a known best move; the card must say when only the known best move is accepted.
+- Then the milestone gate: check the "Done when" line, summarise, and wait for the user's review.
 
 ## Open issues and gotchas
 - `cargo clippy --all-targets` covers only `crates/app`. On `luft-core` it reports three older errors in `crates/core/tests/pgn_fixtures.rs`.
-- For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tool `take_screenshot` works there.
+- For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tools `take_screenshot`, `dispatch_key_event`, and `drag_element` work there.
 - Tests must not search the real computer: `UiController::with_sinks` uses `NoEngineFinder`; script one with `with_engine_finder`.
 - GitHub's macOS runners can be out of capacity: a CI job `cancelled` after 15 minutes without starting is not a test failure; rerun it.
 - Release builds are slow (fat LTO). For quick local ones, set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
