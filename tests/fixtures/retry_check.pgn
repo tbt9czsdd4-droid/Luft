@@ -1,0 +1,18 @@
+[Event "Retry check for M19.4"]
+[Site "?"]
+[Date "2026.12.22"]
+[Round "?"]
+[White "Anna"]
+[Black "Ben"]
+[Result "0-1"]
+
+1. e4 { [%eval 0.28] } e5 { [%eval 0.22] } 2. Bc4 { [%eval -0.02] } Nc6 { [%eval 0.19] }
+3. Qh5 { [%eval -0.25] } Nf6?? { [%eval #1] Blunder. g6 was best. } (3... g6 4. Qf3 Nf6 5. Ne2 Bg7)
+4. Qf3?? { [%eval -2.89] Blunder. Qxf7# was best. } (4. Qxf7#)
+4... d6? { [%eval -0.51] Mistake. Nd4 was best. } (4... Nd4 5. Qd1 Nxe4)
+5. d3?! { [%eval -1.25] Inaccuracy. Ne2 was best. } (5. Ne2 Be6 6. Bxe6 fxe6)
+5... Bg4?! { [%eval -0.51] Inaccuracy. d5 was best. } (5... d5 6. exd5 Nd4 7. Qd1 b5)
+6. Qg3 { [%eval -0.48] } Nh5?? { [%eval 7.57] [%cal Gg3g4] Blunder. Qd7 was best. The bishop on g4 now hangs! } (6... Qd7 7. Bb5 Nh5 8. Qe3)
+7. Qe3?? { [%eval -1.08] Blunder. Qxg4 was best. } (7. Qxg4 Nf6 8. Qd1 d5 9. exd5 Nxd5)
+7... Nd4 { [%eval -0.95] } 8. Nf3?? { [%eval -9.38] Blunder. Bb3 was best. } (8. Bb3 c6 9. c3 Nxb3 10. axb3)
+8... Nxc2+ { [%eval -9.33] } 9. Kd1 { [%eval -9.46] } Nxe3+ { [%eval -8.98] } 0-1

@@ -819,6 +819,11 @@ export component MainWindow inherits Window {
     // Retry session: the card hides everything that could give the answer away.
     in property <bool> retry-active: false;
     in property <RetryCard> retry-card;
+    // Whether leaving the session shows the move from before it again, so that the move list goes
+    // back to where it was scrolled to.
+    in property <bool> retry-restores-scroll: false;
+    property <length> move-scroll-before-retry;
+    out property <length> move-list-scroll-y: move-scroll.content-y;
 
     // Move-list right-click ContextMenu state (populated synchronously before `show()`).
     in property <int> context-menu-node-id: -1;
@@ -1065,6 +1070,12 @@ export component MainWindow inherits Window {
     callback side-panel-resized();
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
+    // Runs once the panels hidden during the session have their size again.
+    changed retry-active => {
+        if (!root.retry-active && root.retry-restores-scroll) {
+            move-scroll.content-y = root.move-scroll-before-retry;
+        }
+    }
     changed width => {
         root.window-geometry-changed();
     }
@@ -1123,6 +1134,10 @@ export component MainWindow inherits Window {
         } else if ((row-y + row-h) * 1px > -move-scroll.content-y + move-scroll.visible-height) {
             move-scroll.content-y = -((row-y + row-h) * 1px - move-scroll.visible-height);
         }
+    }
+
+    public function remember-move-scroll() {
+        root.move-scroll-before-retry = move-scroll.content-y;
     }
 
     public function focus-comment-editor() {

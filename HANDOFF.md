@@ -14,7 +14,7 @@
 - M19.1 to M19.4, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Visual checks
-- **Open:** the user has not yet seen M19.4 (card, solution arrow, Retry buttons). Checked headless with screenshots at 1020x700 and 640x420.
+- **Open:** the user has not yet seen M19.4 (card, solution arrow, Retry buttons). Game for it: `tests/fixtures/retry_check.pgn` (3 mistakes per side). Checked headless, also with real Stockfish.
 - Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next

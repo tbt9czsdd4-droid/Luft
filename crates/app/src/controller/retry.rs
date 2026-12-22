@@ -30,9 +30,16 @@ impl UiController {
     /// Card in place of the engine lines and move list.
     pub(super) fn sync_retry_card(&self, window: &MainWindow) {
         let Some(session) = self.state.retry() else {
+            // The move list was last updated for the move displayed before the session.
+            window.set_retry_restores_scroll(
+                self.last_comment_node == Some(self.state.current_node_id()),
+            );
             window.set_retry_active(false);
             return;
         };
+        if !window.get_retry_active() {
+            window.invoke_remember_move_scroll();
+        }
         let card = project_retry_card(session, self.state.tree());
         let next_key = self
             .keymap

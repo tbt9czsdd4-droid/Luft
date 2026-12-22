@@ -326,3 +326,49 @@ fn headless_retry_round_with_board_and_keyboard() {
     assert!(!window.get_retry_active());
     let _ = std::fs::remove_dir_all(config_dir);
 }
+
+#[test]
+fn headless_retry_keeps_the_move_list_scroll_position() {
+    init_headless_slint_platform();
+    let config_dir = make_temp_test_dir("m194_scroll");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(config_dir.join("config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show");
+    let dispatch = |action| {
+        controller.borrow_mut().dispatch(&window, action);
+        slint::platform::update_timers_and_animations();
+    };
+
+    // Longer than the panel, but short enough to fit while the card has the panel to itself.
+    let shuffle: String = (2..=18)
+        .map(|n| match n % 2 {
+            0 => format!("{n}. Nf3 Nh6 "),
+            _ => format!("{n}. Ng1 Ng8 "),
+        })
+        .collect();
+    dispatch(Action::ApplySmartPaste(format!(
+        "1. e4 f6? {{ Mistake. e5 was best. }} (1... e5) {shuffle}*"
+    )));
+    dispatch(Action::LastMove);
+    // From the last move the list would scroll back by itself, to keep that move visible.
+    for _ in 0..12 {
+        dispatch(Action::PrevMove);
+    }
+    let scroll = window.get_move_list_scroll_y();
+    assert!(scroll < 0.0, "{scroll}");
+    dispatch(Action::RetryMistakes(Color::Black));
+    assert!(window.get_retry_active());
+    dispatch(Action::CancelInteraction);
+    assert_eq!(window.get_move_list_scroll_y(), scroll);
+    let _ = std::fs::remove_dir_all(config_dir);
+}
