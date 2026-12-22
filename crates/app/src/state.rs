@@ -59,9 +59,9 @@ enum HistoryStep {
     Redo,
 }
 
-/// Direction of a jump between moves marked as mistakes.
+/// Direction of a jump between games or between moves marked as mistakes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MistakeStep {
+enum StepDirection {
     Previous,
     Next,
 }
@@ -69,15 +69,21 @@ enum MistakeStep {
 const NO_MISTAKES_NOTE: &str = "No moves marked ?!, ?, or ?? on the main line.";
 const NO_LATER_MISTAKES_NOTE: &str = "No later mistakes on the main line.";
 const NO_EARLIER_MISTAKES_NOTE: &str = "No earlier mistakes on the main line.";
+const SINGLE_GAME_NOTE: &str = "Only one game is open.";
+const LAST_GAME_NOTE: &str = "This is the last game.";
+const FIRST_GAME_NOTE: &str = "This is the first game.";
 
-/// Whether `text` is a note from a mistake jump that found nothing. It describes the position it
-/// was shown for, so the UI removes it once the position changes.
+/// Whether `text` is a note from a mistake or game jump that found nothing. It describes the
+/// position it was shown for, so the UI removes it once the position changes.
 #[must_use]
-pub fn is_mistake_jump_note(text: &str) -> bool {
+pub fn is_navigation_note(text: &str) -> bool {
     [
         NO_MISTAKES_NOTE,
         NO_LATER_MISTAKES_NOTE,
         NO_EARLIER_MISTAKES_NOTE,
+        SINGLE_GAME_NOTE,
+        LAST_GAME_NOTE,
+        FIRST_GAME_NOTE,
     ]
     .contains(&text)
 }
@@ -816,6 +822,8 @@ impl AppState {
                 }
             }
             Action::SelectGame(index) => self.select_game(index),
+            Action::PrevGame => self.step_to_game(StepDirection::Previous),
+            Action::NextGame => self.step_to_game(StepDirection::Next),
             Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
             Action::LoadSetupPosition {
                 position,
@@ -993,8 +1001,8 @@ impl AppState {
                     .unwrap_or(self.current);
                 self.navigate_to(target)
             }
-            Action::PrevMistake => self.step_to_mistake(MistakeStep::Previous),
-            Action::NextMistake => self.step_to_mistake(MistakeStep::Next),
+            Action::PrevMistake => self.step_to_mistake(StepDirection::Previous),
+            Action::NextMistake => self.step_to_mistake(StepDirection::Next),
             Action::SelectNode(id) => {
                 if self.tree().contains(id) {
                     self.navigate_to(id)
@@ -1831,6 +1839,26 @@ impl AppState {
         ]
     }
 
+    /// Switch to the neighbouring game of the file, or explain why there is none.
+    fn step_to_game(&mut self, step: StepDirection) -> Vec<Effect> {
+        let active = self.store.active_index();
+        let target = match step {
+            StepDirection::Previous => active.checked_sub(1),
+            StepDirection::Next => Some(active + 1).filter(|index| *index < self.store.len()),
+        };
+        if let Some(index) = target {
+            return self.select_game(index);
+        }
+        let note = if !self.store.is_multi_game() {
+            SINGLE_GAME_NOTE
+        } else if step == StepDirection::Next {
+            LAST_GAME_NOTE
+        } else {
+            FIRST_GAME_NOTE
+        };
+        vec![Effect::ShowStatus(note.to_owned())]
+    }
+
     fn load_fen(&mut self, fen: &str, castling_mode: CastlingMode) -> Vec<Effect> {
         match GameTree::from_fen(fen, castling_mode) {
             Ok(tree) => self.replace_game(tree),
@@ -2015,7 +2043,7 @@ impl AppState {
     ///
     /// A variation counts as directly after the main-line move it replaces: from the better line
     /// added to a mistake, "next" moves on and "previous" returns to that mistake.
-    fn step_to_mistake(&mut self, step: MistakeStep) -> Vec<Effect> {
+    fn step_to_mistake(&mut self, step: StepDirection) -> Vec<Effect> {
         let tree = self.tree();
         let line = tree.main_line();
         let anchor = tree.main_line_ancestor(self.current).unwrap_or(tree.root());
@@ -2034,8 +2062,8 @@ impl AppState {
         };
 
         let target = match step {
-            MistakeStep::Previous => line.iter().take(earlier_end).rfind(|id| is_mistake(id)),
-            MistakeStep::Next => line.iter().skip(later_start).find(|id| is_mistake(id)),
+            StepDirection::Previous => line.iter().take(earlier_end).rfind(|id| is_mistake(id)),
+            StepDirection::Next => line.iter().skip(later_start).find(|id| is_mistake(id)),
         };
         if let Some(&target) = target {
             return self.navigate_to(target);
@@ -2043,7 +2071,7 @@ impl AppState {
 
         let note = if !line.iter().any(is_mistake) {
             NO_MISTAKES_NOTE
-        } else if step == MistakeStep::Next {
+        } else if step == StepDirection::Next {
             NO_LATER_MISTAKES_NOTE
         } else {
             NO_EARLIER_MISTAKES_NOTE
@@ -2353,6 +2381,44 @@ mod tests {
         state.apply(Action::FirstMove);
         state.apply(Action::NextMistake);
         assert_eq!(san(&state), Some("e4"));
+    }
+
+    #[test]
+    fn game_steps_visit_every_game_and_keep_edits() {
+        fn note(text: &str) -> Vec<Effect> {
+            vec![Effect::ShowStatus(text.to_owned())]
+        }
+
+        let mut state = AppState::new();
+        assert_eq!(state.apply(Action::NextGame), note(SINGLE_GAME_NOTE));
+        assert_eq!(state.apply(Action::PrevGame), note(SINGLE_GAME_NOTE));
+
+        state.apply(load_pgn(
+            "[White \"A\"]\n\n1. e4 *\n\n[White \"B\"]\n\n1. d4 *\n\n[White \"C\"]\n\n1. c4 *\n",
+        ));
+        state.apply(Action::CloseGamePicker);
+        assert_eq!(state.apply(Action::PrevGame), note(FIRST_GAME_NOTE));
+
+        state.apply(Action::LastMove);
+        state.apply(Action::PlaySanMove("e5".to_owned()));
+        for expected in [1, 2] {
+            let effects = state.apply(Action::NextGame);
+            assert!(effects.contains(&Effect::GameReplaced));
+            assert_eq!(state.active_game_index(), expected);
+            assert_eq!(state.current_node_id(), state.tree().root());
+        }
+        assert_eq!(state.apply(Action::NextGame), note(LAST_GAME_NOTE));
+        assert_eq!(state.active_game_index(), 2);
+
+        // The edit of the first game survives the round trip.
+        state.apply(Action::PrevGame);
+        state.apply(Action::PrevGame);
+        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.tree().main_line().len(), 3);
+        assert!(state.is_dirty());
+        for text in [SINGLE_GAME_NOTE, LAST_GAME_NOTE, FIRST_GAME_NOTE] {
+            assert!(is_navigation_note(text));
+        }
     }
 
     #[test]

@@ -1,21 +1,21 @@
-# Handoff: 2026-12-22, M18.5 complete
+# Handoff: 2026-12-22, M18.6 complete
 
 ## State
-- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.5` done, `M18.6` next.
+- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.6` done, `M18.7` next.
 - Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
-- Working tree is clean. The user's About dialog edit (32 px footer, no Close button) is committed.
 
-## What landed in M18.5
-- `Action::NextMistake` / `PrevMistake` (`M` / `Shift+M`, remappable), Navigate menu entries, cheat sheet, README, and ROADMAP shortcut tables.
-- `AppState::step_to_mistake` (`state.rs`) and `Nag::is_mistake` (`crates/core`). Rules for variations and the status notes are in `DECISIONS.md`.
+## What landed in M18.6
+- `Action::NextGame` / `PrevGame` (`Ctrl+Right` / `Ctrl+Left`, remappable), Navigate menu entries, cheat sheet, README and ROADMAP shortcut tables.
+- Game picker filter: `crates/app/src/game_picker.rs` (matching and selection), `controller/import.rs` (sync), `ui/main.slint` (field, key handling, scrolling with `ensure-row-visible`). Rules are in `DECISIONS.md`.
 
 ## Verification
-- `fmt`, `clippy`, and all tests pass, including state tests and a headless keyboard/menu test.
-- The user checked M18.4, M18.5, and the About dialog in the real app on 2026-12-22: all pass.
+- `fmt`, `clippy`, and all tests pass, including a headless test that types into the filter and steps through games by keyboard.
+- `perf_stress_benchmark` on 1,000 games: picker opens in 2 ms, filtering under 0.3 ms, drawing about 5 ms.
+- Rendered frames of the picker and cheat sheet were inspected. **The user has not yet checked it in the real app:** run `cargo run --release`, open a PGN with several games, type part of a name, use `Up`/`Down` and `Enter`, then `Ctrl+Right` / `Ctrl+Left` on the board. The same keys in the comment field must only move the text cursor.
 
 ## Next
-- **M18.6** (faster multi-game files). **Open user decision:** default shortcuts for next/previous game. Proposal: `Ctrl+Right` next, `Ctrl+Left` previous; check that both are free and not taken by text editing. The filter field sits at the top of the game picker, focused when it opens, `Up`/`Down` select and `Enter` opens.
+- **M18.7** (open PGNs from outside the app). Nothing is blocking. The path argument should go through `FileIoWorker`, so loading stays off the UI thread and errors use the existing banner.
 
 ## Open issues and gotchas
 - Flaky under load, both in `crates/engine` `process::tests`: `handshake_sends_advertised_options_and_flushes_queued_commands` and `probe_engine_discovers_options_and_relaunches_lc0_with_show_hidden`. The mock's stderr arrives on a separate reader thread and can be missed. Run the engine tests alone. The probe case may also drop the stderr text from a real error message; worth a small fix.

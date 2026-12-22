@@ -215,6 +215,8 @@ export struct MenuShortcuts {
     return-to-main-line: MenuShortcut,
     prev-mistake: MenuShortcut,
     next-mistake: MenuShortcut,
+    prev-game: MenuShortcut,
+    next-game: MenuShortcut,
     promote-variation: MenuShortcut,
     promote-to-main-line: MenuShortcut,
     delete-from-here: MenuShortcut,
@@ -704,6 +706,10 @@ export component MainWindow inherits Window {
     in property <bool> game-picker-open: false;
     in property <string> game-picker-subtitle: "";
     in property <[GamePickerItem]> game-picker-items;
+    in-out property <string> game-picker-filter;
+    in property <int> game-picker-selected-row: -1;
+    // Changes whenever the selected row must be scrolled into view.
+    in property <int> game-picker-scroll-gen;
 
     // Whole-Game Analysis dialog state.
     in property <bool> game-analysis-open: false;
@@ -800,6 +806,9 @@ export component MainWindow inherits Window {
     callback menu-action(string);
     callback game-picker-requested();
     callback game-picker-selected(int);
+    callback game-picker-filter-changed(string);
+    callback game-picker-selection-moved(int);
+    callback game-picker-accepted();
     callback game-picker-closed();
     callback link-import-url-changed(string);
     callback link-import-paste-requested();
@@ -1520,6 +1529,28 @@ export component MainWindow inherits Window {
                     root.menu-action("next-mistake");
                 }
             }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Previous Game";
+                enabled: !root.modal-open && root.menu-has-multiple-games;
+                shortcut: (root.modal-open || (root.menu-shortcuts.prev-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-game.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("prev-game");
+                }
+            }
+
+            MenuItem {
+                title: "Next Game";
+                enabled: !root.modal-open && root.menu-has-multiple-games;
+                shortcut: (root.modal-open || (root.menu-shortcuts.next-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-game.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("next-game");
+                }
+            }
         }
 
         Menu {
@@ -1597,6 +1628,25 @@ export component MainWindow inherits Window {
                 }
                 return accept;
             }
+            if (root.game-picker-open) {
+                if (event.text == Key.Escape) {
+                    key-handler.focus();
+                    root.game-picker-closed();
+                } else if (event.text == Key.Return) {
+                    root.game-picker-accepted();
+                } else if (event.text == Key.UpArrow) {
+                    root.game-picker-selection-moved(-1);
+                } else if (event.text == Key.DownArrow) {
+                    root.game-picker-selection-moved(1);
+                } else if (event.text == Key.PageUp) {
+                    root.game-picker-selection-moved(-6);
+                } else if (event.text == Key.PageDown) {
+                    root.game-picker-selection-moved(6);
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
             if (root.link-import-open) {
                 if (event.text == Key.Escape) {
                     key-handler.focus();
@@ -1634,7 +1684,7 @@ export component MainWindow inherits Window {
                 event.modifiers.meta,
                 event.modifiers.alt,
                 event.modifiers.shift,
-                comment-input.has-focus || root.game-analysis-open || root.link-import-open
+                comment-input.has-focus || root.game-picker-open || root.game-analysis-open || root.link-import-open
             )) {
                 accept
             } else {
@@ -4135,10 +4185,36 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // Filter field.
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 5px;
+
+                        DialogTextField {
+                            auto-focus: true;
+                            text <=> root.game-picker-filter;
+                            placeholder: "Filter by player, event, date, or result";
+                            edited(val) => {
+                                root.game-picker-filter-changed(val);
+                            }
+                        }
+                    }
+
                     // Scrollable list of games.
                     Rectangle {
                         vertical-stretch: 1;
                         clip: true;
+
+                        if root.game-picker-items.length == 0 : Text {
+                            y: 24px;
+                            width: parent.width;
+                            text: "No matching games";
+                            color: #94a3b8;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
 
                         picker-list := ListView {
                             x: 0px;
@@ -4146,7 +4222,17 @@ export component MainWindow inherits Window {
                             width: parent.width;
                             height: parent.height;
 
-                            for item in root.game-picker-items : Rectangle {
+                            property <int> scroll-gen: root.game-picker-scroll-gen;
+
+                            init => {
+                                self.ensure-row-visible(root.game-picker-selected-row, ScrollBehavior.instant);
+                            }
+
+                            changed scroll-gen => {
+                                self.ensure-row-visible(root.game-picker-selected-row, ScrollBehavior.instant);
+                            }
+
+                            for item[row] in root.game-picker-items : Rectangle {
                                 width: picker-list.visible-width;
                                 height: 54px;
 
@@ -4157,8 +4243,8 @@ export component MainWindow inherits Window {
                                     height: 48px;
                                     border-radius: 5px;
                                     background: item.is-active ? #1e3a8a : (item-touch.has-hover ? #2d3440 : #242933);
-                                    border-width: 1px;
-                                    border-color: item.is-active ? #3b82f6 : #323946;
+                                    border-width: row == root.game-picker-selected-row ? 2px : 1px;
+                                    border-color: row == root.game-picker-selected-row ? #93c5fd : (item.is-active ? #3b82f6 : #323946);
 
                                     HorizontalLayout {
                                         padding-left: 10px;
@@ -4235,7 +4321,7 @@ export component MainWindow inherits Window {
                         Text {
                             width: parent.width;
                             height: parent.height;
-                            text: "Click a game to load it · Esc to close";
+                            text: "Click a game or press Enter to open it · Up / Down to select · Esc to close";
                             color: #7c8798;
                             font-size: 11px;
                             horizontal-alignment: center;

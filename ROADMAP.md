@@ -239,7 +239,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 - [x] **M18.3** Resizable side panel (`crates/app`, `ui/main.slint`): replace the fixed 340 px cap with a draggable divider that has sensible minimum board and panel sizes, resets on double-click, and persists its width in `[window]` via `patch_config_file`; let engine lines and the status text use the extra width.
 - [x] **M18.4** Players, result & clocks (`crates/app`, `ui/main.slint`): show a compact name/rating line for each side beside the board, following board flips, with the result and the clock at the displayed node from `[%clk]`; hide it cleanly when the data is missing, and add a persisted on/off toggle in Preferences and the View menu.
 - [x] **M18.5** Jump to next/previous mistake (`crates/app`): add remappable actions and Navigate menu entries that step through main-line moves marked `?!`, `?`, or `??` (manual or generated), with a short status note when there are none, and headless tests.
-- [ ] **M18.6** Faster multi-game files (`crates/app`, `ui/main.slint`): add remappable next/previous game actions and a type-to-filter field in the game picker (players, event, date, result) with keyboard selection, staying responsive on a 1,000-game PGN.
+- [x] **M18.6** Faster multi-game files (`crates/app`, `ui/main.slint`): add remappable next/previous game actions and a type-to-filter field in the game picker (players, event, date, result) with keyboard selection, staying responsive on a 1,000-game PGN.
 - [ ] **M18.7** Open PGNs from outside the app (`crates/app`, `assets/`, `scripts/`): accept a PGN path as a command-line argument, loaded off the UI thread with friendly errors, and register the PGN file type for Linux (`MimeType`, `Exec=luft %f`); investigate macOS and Windows "Open with" and window file drop, documenting anything Slint does not support.
 - [ ] **M18.8** One-click engine setup (`crates/app`, `ui/preferences.slint`): when no engine is configured, look for Stockfish and Lc0 on `PATH` and in common install folders off the UI thread and offer to add them, never adding or launching one without a click; suggest `Threads` and `Hash` values based on the machine for new alpha-beta profiles, shown before they are applied.
 
@@ -300,6 +300,7 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 | Back to variation branch point | `Backspace` |
 | Return to main line | `Ctrl+R` |
 | Next / previous mistake on the main line (`?!`, `?`, `??`) | `M`, `Shift+M` |
+| Next / previous game of the file | `Ctrl+Right`, `Ctrl+Left` |
 | Promote variation one level / to main line | `Ctrl+Up`, `Ctrl+L` |
 | Delete move and following line | `Ctrl+Backspace` |
 | Undo / redo game edits (including New Game, Open, and paste) | `Ctrl+Z`, `Ctrl+Y` |

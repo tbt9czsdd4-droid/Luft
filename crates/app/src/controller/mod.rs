@@ -26,7 +26,7 @@ use luft::{
     BoardEditorState, BoardPointerController, BoardTheme, ChessLink, ConfigStore, Effect,
     EngineIoLog, EngineLogFilter, EngineProbeWorker, EvalGraphView, FileIoRequest, FileIoWorker,
     GameAnalysisForm, Keymap, LinkImportWorker, MAX_ANIMATED_PIECES, PathPickTarget,
-    RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker, is_mistake_jump_note,
+    RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker, is_navigation_note,
     project_move_list,
 };
 use luft_engine::EngineWaker;
@@ -214,6 +214,7 @@ impl UiController {
             eval_graph_ticks_model: Rc::new(VecModel::default()),
             eval_graph_initialized: false,
             last_eval_bar: None,
+            game_picker: None,
             game_picker_items_model: Rc::new(VecModel::default()),
             analysis_rows_model: Rc::new(VecModel::default()),
             pv_models: Vec::new(),
@@ -597,6 +598,7 @@ impl UiController {
                     self.preview = None;
                     self.eval_graph_hover = None;
                     self.last_comment_node = None;
+                    self.game_picker = None;
                     game_replaced = true;
                     needs_engine = true;
                     needs_board = true;
@@ -713,7 +715,7 @@ impl UiController {
         if let Some((msg, is_error)) = status_update {
             self.set_banner(window, msg, is_error);
         } else if game_replaced
-            || (position_changed && is_mistake_jump_note(&window.get_status_banner_text()))
+            || (position_changed && is_navigation_note(&window.get_status_banner_text()))
         {
             self.clear_banner(window);
         }

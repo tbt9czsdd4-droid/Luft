@@ -184,6 +184,8 @@ impl UiController {
             return_to_main_line: bind(Action::ReturnToMainLine),
             prev_mistake: bind(Action::PrevMistake),
             next_mistake: bind(Action::NextMistake),
+            prev_game: bind(Action::PrevGame),
+            next_game: bind(Action::NextGame),
             promote_variation: bind(Action::PromoteVariation),
             promote_to_main_line: bind(Action::PromoteToMainLine),
             delete_from_here: bind(Action::DeleteFromHere),

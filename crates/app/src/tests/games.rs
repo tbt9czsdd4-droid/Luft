@@ -680,3 +680,147 @@ fn headless_player_lines_follow_the_game_and_take_height_only_when_shown() {
     controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
+    use slint::platform::WindowEvent;
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+    };
+
+    let sw_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    sw_window.set_size(slint::PhysicalSize::new(1020, 700));
+    let _ = slint::platform::set_platform(Box::new(HeadlessPlatform {
+        window: Rc::clone(&sw_window),
+    }));
+
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show window");
+
+    let frame = RefCell::new(vec![PremultipliedRgbaColor::default(); 1020 * 700]);
+    // Lays out the dialog, which also moves the keyboard focus into its filter field.
+    let render = || {
+        slint::platform::update_timers_and_animations();
+        sw_window.request_redraw();
+        sw_window.draw_if_needed(|renderer| {
+            renderer.render(&mut frame.borrow_mut(), 1020);
+        });
+    };
+    let press = |key: SharedString| {
+        sw_window.dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        sw_window.dispatch_event(WindowEvent::KeyReleased { text: key });
+        render();
+    };
+    let press_primary = |key: SlintKey| {
+        let primary = SharedString::from(if cfg!(target_os = "macos") {
+            SlintKey::Meta
+        } else {
+            SlintKey::Control
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: primary.clone(),
+        });
+        press(key.into());
+        sw_window.dispatch_event(WindowEvent::KeyReleased { text: primary });
+    };
+    let type_text = |text: &str| {
+        for ch in text.chars() {
+            press(ch.into());
+        }
+    };
+    let active_game = || controller.borrow().state.active_game_index();
+    let numbers = || -> Vec<String> {
+        window
+            .get_game_picker_items()
+            .iter()
+            .map(|item| item.number_label.to_string())
+            .collect()
+    };
+    let banner = || window.get_status_banner_text().to_string();
+
+    let games = luft_core::parse_pgn_bytes(generate_thousand_game_pgn(50).as_bytes())
+        .expect("parse 50 games");
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::PgnFileLoaded {
+            path: PathBuf::from("fifty.pgn"),
+            games,
+        },
+    );
+    render();
+
+    // Typing filters at once, including letters that are board shortcuts.
+    let flipped = controller.borrow().state.board_flipped();
+    type_text("playerb4");
+    assert_eq!(window.get_game_picker_filter(), "playerb4");
+    assert_eq!(controller.borrow().state.board_flipped(), flipped);
+    assert_eq!(numbers().len(), 11);
+    assert_eq!(numbers()[..3], ["4", "40", "41"]);
+    assert_eq!(
+        window.get_game_picker_subtitle(),
+        "fifty.pgn · 11 of 50 games"
+    );
+
+    // The arrows select within the matches; Enter opens the selected game.
+    assert_eq!(window.get_game_picker_selected_row(), 0);
+    press(SlintKey::UpArrow.into());
+    assert_eq!(window.get_game_picker_selected_row(), 0);
+    press(SlintKey::PageDown.into());
+    press(SlintKey::PageDown.into());
+    assert_eq!(window.get_game_picker_selected_row(), 10);
+    press(SlintKey::UpArrow.into());
+    press(SlintKey::Return.into());
+    assert!(!window.get_game_picker_open());
+    assert_eq!(active_game(), 47);
+
+    // The board has the keyboard again: each press moves exactly one game.
+    press_primary(SlintKey::RightArrow);
+    assert_eq!(active_game(), 48);
+    press_primary(SlintKey::RightArrow);
+    assert_eq!(active_game(), 49);
+    press_primary(SlintKey::RightArrow);
+    assert_eq!(active_game(), 49);
+    assert_eq!(banner(), "This is the last game.");
+    press(SlintKey::RightArrow.into());
+    assert_eq!(banner(), "", "the note belongs to the old position");
+    press_primary(SlintKey::LeftArrow);
+    assert_eq!(active_game(), 48);
+    window.invoke_menu_action(SharedString::from(MenuCommand::PrevGame.as_id()));
+    assert_eq!(active_game(), 47);
+    window.invoke_menu_action(SharedString::from(MenuCommand::NextGame.as_id()));
+    assert_eq!(active_game(), 48);
+
+    // In the comment field the same keys move the text cursor.
+    window.invoke_focus_comment_editor();
+    press_primary(SlintKey::LeftArrow);
+    assert_eq!(active_game(), 48);
+    window.invoke_focus_main_keys();
+
+    // It reopens unfiltered with the active game selected. Without a match Enter does nothing.
+    window.invoke_game_picker_requested();
+    render();
+    assert_eq!(window.get_game_picker_filter(), "");
+    assert_eq!(numbers().len(), 50);
+    assert_eq!(window.get_game_picker_selected_row(), 48);
+    type_text("nobody");
+    assert_eq!(numbers().len(), 0);
+    assert_eq!(window.get_game_picker_selected_row(), -1);
+    press(SlintKey::Return.into());
+    assert!(window.get_game_picker_open());
+    press(SlintKey::Escape.into());
+    assert!(!window.get_game_picker_open());
+    assert_eq!(active_game(), 48);
+    press_primary(SlintKey::LeftArrow);
+    assert_eq!(active_game(), 47);
+}

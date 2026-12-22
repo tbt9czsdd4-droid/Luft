@@ -525,6 +525,40 @@ pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiCo
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_game_picker_filter_changed(move |filter| {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .filter_game_picker(filter.as_str(), &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_picker_selection_moved(move |rows| {
+            if let Some(win) = win_weak.upgrade() {
+                controller
+                    .borrow_mut()
+                    .move_game_picker_selection(rows, &win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
+        window.on_game_picker_accepted(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().accept_game_picker_selection(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_game_picker_closed(move || {
             if let Some(win) = win_weak.upgrade() {
                 controller

@@ -172,6 +172,27 @@ fn perf_stress_benchmark() {
         (rss_after_picker.saturating_sub(rss_after_parse)) as f64 / 1024.0
     );
 
+    for filter in ["p", "playerw9", "0-1 playerb99", ""] {
+        let t0 = Instant::now();
+        window.set_game_picker_filter(filter.into());
+        window.invoke_game_picker_filter_changed(filter.into());
+        let d_filter = t0.elapsed();
+        let t0 = Instant::now();
+        slint::platform::update_timers_and_animations();
+        render_main(&mut framebuffer);
+        println!(
+            "Picker filter {filter:?}: filter={:?}, render={:?} ({} rows)",
+            d_filter,
+            t0.elapsed(),
+            window.get_game_picker_items().row_count()
+        );
+    }
+    let t0 = Instant::now();
+    window.invoke_game_picker_selection_moved(500);
+    slint::platform::update_timers_and_animations();
+    render_main(&mut framebuffer);
+    println!("Picker selection +500 + render: {:?}", t0.elapsed());
+
     let t0 = Instant::now();
     controller
         .borrow_mut()

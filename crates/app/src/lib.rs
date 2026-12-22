@@ -20,6 +20,7 @@ pub mod engine_session;
 pub mod eval_bar;
 pub mod eval_graph;
 pub mod file_io;
+pub mod game_picker;
 pub mod history;
 pub mod keymap;
 pub mod link_fetch;
@@ -104,6 +105,7 @@ pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, describe_io_error,
     read_and_parse_pgn_file, write_pgn_file,
 };
+pub use game_picker::GamePicker;
 pub use history::{
     EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame, MAX_REPLACED_GAMES,
     MAX_UNDO_STEPS,
@@ -146,7 +148,7 @@ pub use preferences::{
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
-pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_mistake_jump_note};
+pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_note};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,

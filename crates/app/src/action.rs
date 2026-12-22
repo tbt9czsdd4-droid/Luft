@@ -51,6 +51,10 @@ pub enum Action {
     CancelClose,
     /// Open the multi-game picker dialog when the store holds more than one game.
     OpenGamePicker,
+    /// Switch to the previous game of the file (`Ctrl+Left`).
+    PrevGame,
+    /// Switch to the next game of the file (`Ctrl+Right`).
+    NextGame,
     /// Close the multi-game picker dialog without switching games.
     CloseGamePicker,
     /// Switch the active game to the 0-based `index` in the in-memory PGN store and close the picker.

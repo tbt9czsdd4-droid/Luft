@@ -1,10 +1,9 @@
 //! Clipboard paste, link import, file I/O results, and the game picker.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use luft::{
-    Action, ChessLink, FileIoEvent, LinkImportEvent, PathPickTarget, PreferenceUpdate,
+    Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, PathPickTarget, PreferenceUpdate,
     UciOptionValue, infer_engine_name_from_path, parse_chess_url, parse_smart_paste,
 };
 use slint::{Model, SharedString};
@@ -13,43 +12,99 @@ use crate::ui::{GamePickerItem, MainWindow};
 use crate::{ActiveLinkImport, UiController};
 
 impl UiController {
-    pub(super) fn sync_game_picker(&self, window: &MainWindow) {
-        let store = self.state.store();
+    pub(super) fn sync_game_picker(&mut self, window: &MainWindow) {
         let open = self.state.game_picker_open();
+        let was_open = window.get_game_picker_open();
         window.set_game_picker_open(open);
-        window.set_game_badge_label(SharedString::from(store.game_badge_label()));
+        window.set_game_badge_label(SharedString::from(self.state.store().game_badge_label()));
 
         if !open {
+            self.game_picker = None;
             if self.game_picker_items_model.row_count() > 0 {
                 self.game_picker_items_model.set_vec(Vec::new());
+            }
+            if was_open {
+                window.invoke_focus_main_keys();
             }
             return;
         }
 
-        let subtitle = match store
-            .file_path()
-            .and_then(Path::file_name)
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-        {
-            Some(name) => format!("{name} · {} games", store.len()),
-            None => format!("{} games", store.len()),
+        if self.game_picker.is_none() {
+            self.game_picker = Some(GamePicker::new(self.state.store()));
+            window.set_game_picker_filter(SharedString::new());
+            self.sync_game_picker_items(window);
+        }
+    }
+
+    /// Show the games that match the picker's filter.
+    fn sync_game_picker_items(&self, window: &MainWindow) {
+        let Some(picker) = &self.game_picker else {
+            return;
+        };
+        let games = picker.visible_games();
+        let count = if games.len() == picker.total() {
+            format!("{} games", picker.total())
+        } else {
+            format!("{} of {} games", games.len(), picker.total())
+        };
+        let subtitle = match self.state.store().file_name() {
+            Some(name) => format!("{name} · {count}"),
+            None => count,
         };
         window.set_game_picker_subtitle(SharedString::from(subtitle));
 
-        let items: Vec<GamePickerItem> = store
-            .summaries()
-            .into_iter()
+        let items: Vec<GamePickerItem> = games
             .map(|summary| GamePickerItem {
                 index: i32::try_from(summary.index).unwrap_or(0),
-                number_label: SharedString::from(summary.number_label),
-                title: SharedString::from(summary.title),
-                subtitle: SharedString::from(summary.subtitle),
-                result: SharedString::from(summary.result),
+                number_label: SharedString::from(summary.number_label.as_str()),
+                title: SharedString::from(summary.title.as_str()),
+                subtitle: SharedString::from(summary.subtitle.as_str()),
+                result: SharedString::from(summary.result.as_str()),
                 is_active: summary.is_active,
             })
             .collect();
         self.game_picker_items_model.set_vec(items);
+        self.sync_game_picker_selection(window);
+    }
+
+    /// Highlight the picker's selected row and scroll it into view.
+    fn sync_game_picker_selection(&self, window: &MainWindow) {
+        let row = self
+            .game_picker
+            .as_ref()
+            .and_then(GamePicker::selected_row)
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1);
+        window.set_game_picker_selected_row(row);
+        // A new filter often keeps the row number, so the row alone cannot trigger the scroll.
+        window.set_game_picker_scroll_gen(window.get_game_picker_scroll_gen().wrapping_add(1));
+    }
+
+    pub(crate) fn filter_game_picker(&mut self, filter: &str, window: &MainWindow) {
+        if let Some(picker) = &mut self.game_picker {
+            picker.set_filter(filter);
+            self.sync_game_picker_items(window);
+        }
+    }
+
+    pub(crate) fn move_game_picker_selection(&mut self, rows: i32, window: &MainWindow) {
+        if let Some(picker) = &mut self.game_picker
+            && let Ok(rows) = isize::try_from(rows)
+        {
+            picker.move_selection(rows);
+            self.sync_game_picker_selection(window);
+        }
+    }
+
+    /// Open the selected game; without a match the picker stays open.
+    pub(crate) fn accept_game_picker_selection(&mut self, window: &MainWindow) {
+        if let Some(index) = self
+            .game_picker
+            .as_ref()
+            .and_then(GamePicker::selected_game)
+        {
+            self.dispatch(window, Action::SelectGame(index));
+        }
     }
 
     pub(super) fn sync_link_import_dialog(&mut self, window: &MainWindow, opened_or_closed: bool) {

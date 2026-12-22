@@ -16,9 +16,9 @@ use luft::{
     BoardAnimationState, BoardEditorState, BoardPointerController, BoardPreview, BoardTheme,
     ChessLink, ConfigStore, EngineIoLog, EngineLogFilter, EngineProbeEvent, EngineProbeKey,
     EngineProbeWorker, EngineProfile, EngineSession, EvalGraphView, FileIoEvent, FileIoRequest,
-    FileIoWorker, GameAnalysisForm, Keymap, LineHover, LinkImportEvent, LinkImportWorker,
-    MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, VisionEvent, VisionRequest,
-    VisionWorker, WindowConfig, resolve_board_theme,
+    FileIoWorker, GameAnalysisForm, GamePicker, Keymap, LineHover, LinkImportEvent,
+    LinkImportWorker, MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, VisionEvent,
+    VisionRequest, VisionWorker, WindowConfig, resolve_board_theme,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, NodeId, OpeningIndex, Square};
 use luft_engine::{BatchEvent, BatchProgress, BatchRunner, EngineIdentity, EngineWaker};
@@ -485,6 +485,8 @@ struct UiController {
     eval_graph_ticks_model: Rc<VecModel<EvalGraphTickItem>>,
     eval_graph_initialized: bool,
     last_eval_bar: Option<EvalBar>,
+    /// Filter and selection of the game picker while it is open.
+    game_picker: Option<GamePicker>,
     game_picker_items_model: Rc<VecModel<GamePickerItem>>,
     /// Slint model of `analysis_rows`, updated in place (see `controller::update_model_in_place`).
     analysis_rows_model: Rc<VecModel<AnalysisRow>>,
