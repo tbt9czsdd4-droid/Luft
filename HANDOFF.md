@@ -15,15 +15,13 @@
 - M19.1 to M19.5, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Visual checks
-- M19.5 was checked in the real app without a display (Stockfish, Lc0, no engine, broken engine). **The user has not looked at it yet.** Run `target/release/luft tests/fixtures/retry_check.pgn`, press `F`, then `R`:
-  - `d7d5`: "Checking d5…", after about 1 s "d5 is not good enough. Try again."
-  - `Qe7`: "Qe7 is good too! The best move was g6.", with an arrow and its line.
-  - `Esc`: back at the start position, engine off.
+- M19.5: the user confirmed the visual check in the real window (2026-12-22). Game for it: `tests/fixtures/retry_check.pgn`.
+- **Open question to the user:** an accepted answer is not played on the board; the piece snaps back and an arrow shows the move (own choice, M19.4). Should the board show the move played until the next mistake?
 - The installed `~/.local/bin/luft` is older and has no retry.
 - Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next
-- The user reviews M19. Then: a release (v0.1.13), or planning the next milestone.
+- Settle the open question above. Then: a release (v0.1.13), or planning the next milestone.
 
 ## Open issues and gotchas
 - `luft` has no `--version`: unknown options only warn, and the window opens.
