@@ -21,7 +21,9 @@ use luft::{
     MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, SuggestedSettings, VisionEvent,
     VisionRequest, VisionWorker, WindowConfig, parse_startup_args, resolve_board_theme,
 };
-use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, NodeId, OpeningIndex, Square};
+use luft_core::{
+    AutoAnnotateOptions, AutoAnnotateSummary, GameReport, NodeId, OpeningIndex, Square,
+};
 use luft_engine::{BatchEvent, BatchProgress, BatchRunner, EngineIdentity, EngineWaker};
 use luft_vision::RgbaImage;
 use slint::{ComponentHandle, Image, SharedString, Timer, VecModel};
@@ -545,6 +547,8 @@ struct UiController {
     eval_graph_markers_model: Rc<VecModel<EvalGraphMarkerItem>>,
     eval_graph_ticks_model: Rc<VecModel<EvalGraphTickItem>>,
     eval_graph_initialized: bool,
+    /// Report shown in the strip above the evaluation graph, if any.
+    shown_report: Option<GameReport>,
     last_eval_bar: Option<EvalBar>,
     /// Filter and selection of the game picker while it is open.
     game_picker: Option<GamePicker>,

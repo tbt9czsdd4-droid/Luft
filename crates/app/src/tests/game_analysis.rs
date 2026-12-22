@@ -513,3 +513,163 @@ fn headless_eval_graph_updates_live_hovers_and_clicks_to_navigate() {
 
     let _ = std::fs::remove_file(&config_path);
 }
+
+/// The report strip as shown: accuracy and `?!`, `?`, `??` counts for White, then Black.
+fn shown_report(window: &MainWindow) -> Option<[(String, [i32; 3]); 2]> {
+    window.get_report_visible().then(|| {
+        [window.get_report_white(), window.get_report_black()].map(|side| {
+            (
+                side.accuracy.to_string(),
+                [side.inaccuracies, side.mistakes, side.blunders],
+            )
+        })
+    })
+}
+
+#[test]
+fn headless_report_strip_follows_annotations_undo_and_game_switches() {
+    init_headless_slint_platform();
+    let config_dir = make_temp_test_dir("m192_strip");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(config_dir.join("config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+    assert_eq!(shown_report(&window), None);
+
+    // An imported game with evaluations shows its report at once, without an engine.
+    let evaluated = "[Event \"A\"]\n\n1. f3 { [%eval -0.50] } 1... e5 { [%eval 0.10] } \
+         2. g4?? { [%eval #-1] [%luft eval=#-1;nag=4] } 2... Qh4# 0-1\n";
+    let bare = "[Event \"B\"]\n\n1. e4 e5 *\n";
+    dispatch(Action::ApplySmartPaste(format!("{evaluated}\n{bare}")));
+    dispatch(Action::SelectGame(0));
+    let report = shown_report(&window).expect("report");
+    assert_eq!((report[0].1, report[1].1), ([0, 0, 1], [0, 0, 0]));
+    assert_ne!(report[0].0, "100%");
+
+    // It does not depend on the displayed move, even inside a variation.
+    dispatch(Action::LastMove);
+    dispatch(Action::FirstMove);
+    dispatch(Action::PlaySanMove("d4".to_owned()));
+    assert_eq!(shown_report(&window), Some(report.clone()));
+
+    // Removing the annotations removes an evaluation, undo brings it back.
+    dispatch(Action::RemoveAutoAnnotations);
+    assert!(window.get_eval_graph().visible);
+    assert_eq!(shown_report(&window), None);
+    dispatch(Action::Undo);
+    assert_eq!(shown_report(&window), Some(report.clone()));
+
+    // Marks set by hand count.
+    let f3 = controller.borrow().state.tree().main_line()[1];
+    dispatch(Action::SelectNode(f3));
+    dispatch(Action::SetMoveNag(Some(Nag::DUBIOUS)));
+    assert_eq!(shown_report(&window).expect("report")[0].1, [1, 0, 1]);
+
+    // The other game of the file has no evaluations.
+    dispatch(Action::NextGame);
+    assert_eq!(shown_report(&window), None);
+    dispatch(Action::PrevGame);
+    assert!(shown_report(&window).is_some());
+    dispatch(Action::NewGame);
+    assert_eq!(shown_report(&window), None);
+    let _ = std::fs::remove_dir_all(config_dir);
+}
+
+#[test]
+fn headless_report_strip_stays_up_while_a_new_last_move_awaits_the_engine() {
+    use luft_engine::{EngineEvent, parse_line};
+
+    init_headless_slint_platform();
+    let config_dir = make_temp_test_dir("m192_live");
+    let mut cfg_store = ConfigStore::in_memory(config_dir.join("config.toml"));
+    cfg_store
+        .upsert_engine_profile(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: PathBuf::from("/fake/stockfish"),
+            ..EngineProfile::default()
+        })
+        .expect("add engine");
+    cfg_store.set_active_engine("sf").expect("set active");
+    let launched = Rc::new(RefCell::new(Vec::new()));
+    let launched_for_factory = Rc::clone(&launched);
+    let factory: EngineFactory = Box::new(move |profile| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        launched_for_factory.borrow_mut().push(tx);
+        Ok(EngineSession::with_link(
+            profile,
+            Box::new(RecordingLink::default()),
+            rx,
+        ))
+    });
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            HashMap::new(),
+            cfg_store,
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )
+        .with_engine_factory(factory),
+    ));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+
+    let pgn = "1. e4 { [%eval 0.20] } 1... e5 { [%eval 0.20] } *";
+    dispatch(Action::ApplySmartPaste(pgn.to_owned()));
+    dispatch(Action::LastMove);
+    let before = shown_report(&window).expect("report");
+    dispatch(Action::ToggleAnalysis);
+    let tx = launched.borrow()[0].clone();
+    let send = |event| {
+        tx.send(event).expect("send");
+        controller.borrow_mut().poll_engine(&window);
+    };
+    send(EngineEvent::Ready {
+        identity: EngineIdentity {
+            pid: 1,
+            name: Some("Stockfish 17".to_owned()),
+            author: None,
+            kind: EngineKind::AlphaBeta,
+            options: Vec::new(),
+            show_hidden: false,
+            skipped_options: Vec::new(),
+        },
+        restarts: 0,
+    });
+    send(EngineEvent::Line(parse_line(
+        "info depth 10 multipv 1 score cp 20 pv g1f3",
+    )));
+
+    // A losing move: the old report stays until the engine has judged the new position.
+    dispatch(Action::PlaySanMove("Ba6".to_owned()));
+    assert_eq!(shown_report(&window), Some(before.clone()));
+    send(EngineEvent::Line(parse_line("bestmove g1f3")));
+    assert_eq!(shown_report(&window), Some(before.clone()));
+    send(EngineEvent::Line(parse_line(
+        "info depth 10 multipv 1 score cp 350 pv b7a6",
+    )));
+    let after = shown_report(&window).expect("report");
+    assert_ne!(after[0].0, before[0].0);
+    assert_eq!(after[1].0, before[1].0);
+
+    // Without a running engine nothing is on its way, so an incomplete game has no report.
+    dispatch(Action::PlaySanMove("bxa6".to_owned()));
+    assert_eq!(shown_report(&window), Some(after));
+    dispatch(Action::ToggleAnalysis);
+    assert_eq!(shown_report(&window), None);
+    let _ = std::fs::remove_dir_all(config_dir);
+}

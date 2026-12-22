@@ -1,26 +1,26 @@
-# Handoff: 2026-12-22, M19.1 done
+# Handoff: 2026-12-22, M19.2 done
 
 ## State
-- Milestone: **M19: Learn from Your Games**, planned and approved by the user. M19.1 is done, M19.2 is next.
+- Milestone: **M19: Learn from Your Games**, planned and approved by the user. M19.1 and M19.2 are done, M19.3 is next.
 - Latest release: **v0.1.12** (M18), published.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed in M19.1
-- `crates/core/src/report.rs`: `game_report(tree, evals)` returns a `GameReport` with one `SideReport` per side (`accuracy: Option<f64>`, `inaccuracies`, `mistakes`, `blunders`).
-- `crates/app/src/eval_graph.rs`: `project_game_report(tree, analysis)`; it shares the evaluation lookup `main_line_evals` with the graph.
-- `NodeAnnotations::marked_mistake` is now the one definition of a marked move for the `M` key, graph, and report.
-- Nothing is visible in the UI yet.
+## What landed
+- M19.1: `crates/core/src/report.rs`, `game_report(tree, evals)`: accuracy and mistake counts per side. `NodeAnnotations::marked_mistake` is the one definition of a marked move for the `M` key, graph, and report.
+- M19.2: `EvalGraphView::report`, computed with the graph; `sync_report_strip` in `controller/analysis_view.rs`; `SideReportRow` in `ui/main.slint`.
 
 ## Not yet released
-- M19.1, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
+- M19.1, M19.2, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Verification
-- `fmt`, `clippy`, and all tests pass. No manual check: the task has no UI.
-- `cargo clippy --all-targets` covers only `crates/app` (the default member). Run on `luft-core`, it reports three older errors in `crates/core/tests/pgn_fixtures.rs`; left alone.
+- `fmt`, `clippy`, and all tests pass. Checked by headless screenshot at 640x420 and 1020x700 with a 260 px panel.
+- **Not yet confirmed by the user:** the look of the strip. Run `cargo run -- tests/fixtures/lichess_game.pgn`; above the graph it shows White 99% and Black 76% with one `?!`, `?`, and `??` each for Black.
+- At the minimum window height (420 px) the strip leaves no room for the move list while a status message is shown.
+- `cargo clippy --all-targets` covers only `crates/app`. Run on `luft-core`, it reports three older errors in `crates/core/tests/pgn_fixtures.rs`; left alone.
 
 ## Next
-- **M19.2**: report strip above the eval graph. No open user decisions; the choices for M19 are in `DECISIONS.md`.
-- Hints: a side without moves has `accuracy: None`. A custom start position without its own evaluation gives no report, for example after saving and reopening such a game. Counts come from the marks, so they are zero if a game is fully evaluated but was never annotated.
+- **M19.3**: retry session logic, without UI. No open user decisions; the choices for M19 are in `DECISIONS.md`.
+- Hint: a custom start position without its own evaluation gives no report, and a game that was evaluated but never annotated has zero counts.
 
 ## Open issues and gotchas
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tool `take_screenshot` works there.
@@ -31,5 +31,6 @@
 - Deferred post-v1 ideas: Polyglot `.bin` book explorer, M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR, file drop once Slint supports it.
 
 ## How to run
+- Fastest full test run: build with `cargo test --workspace --no-run`, then start the crates (and each `luft-vision` test file) in parallel.
 - `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`
 - `cargo run --release -- tests/fixtures/lichess_study.pgn`

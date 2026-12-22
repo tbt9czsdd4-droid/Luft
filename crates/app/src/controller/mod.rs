@@ -217,6 +217,7 @@ impl UiController {
             eval_graph_markers_model: Rc::new(VecModel::default()),
             eval_graph_ticks_model: Rc::new(VecModel::default()),
             eval_graph_initialized: false,
+            shown_report: None,
             last_eval_bar: None,
             game_picker: None,
             game_picker_items_model: Rc::new(VecModel::default()),

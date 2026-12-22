@@ -148,6 +148,9 @@ pub struct EvalGraphView {
     pub cursor_on_main_line: bool,
     /// Index into `points` for the active node (or nearest main-line ancestor in a variation).
     pub active_index: usize,
+    /// Accuracy and mistake counts of both sides, once the whole main line is evaluated. Uses the
+    /// same evaluations and mistake marks as the graph itself.
+    pub report: Option<GameReport>,
 }
 
 impl Default for EvalGraphView {
@@ -167,6 +170,7 @@ impl Default for EvalGraphView {
             cursor_y: None,
             cursor_on_main_line: false,
             active_index: 0,
+            report: None,
         }
     }
 }
@@ -198,6 +202,19 @@ impl EvalGraphView {
         self.index_for_x(x_norm)
             .and_then(|idx| self.points.get(idx))
             .map(|p| p.node_id)
+    }
+
+    /// Whether the displayed position is the last of the main line and the only one that still
+    /// lacks an evaluation, as after playing a move at the end of an evaluated game.
+    #[must_use]
+    pub fn lacks_only_active_end(&self) -> bool {
+        let Some((last, earlier)) = self.points.split_last() else {
+            return false;
+        };
+        self.cursor_on_main_line
+            && self.active_index == earlier.len()
+            && last.eval.is_none()
+            && earlier.iter().skip(1).all(|point| point.eval.is_some())
     }
 
     /// Compute the compact header readout for `hovered_index` (or the active cursor when `None`).
@@ -274,13 +291,14 @@ fn main_line_evals(
     has_real_eval.then_some(evals)
 }
 
-/// Accuracy and mistake counts of both sides, or `None` until the whole main line is evaluated.
-///
-/// Uses the same evaluations and mistake marks as [`project_eval_graph`].
+/// Average accuracy in whole percent; `100%` is kept for sides that lost nothing at all.
 #[must_use]
-pub fn project_game_report(tree: &GameTree, analysis: &AnalysisCache) -> Option<GameReport> {
-    let evals = main_line_evals(tree, &tree.main_line(), analysis)?;
-    game_report(tree, &evals)
+pub fn format_accuracy(accuracy: Option<f64>) -> String {
+    match accuracy {
+        Some(accuracy) if accuracy < 100.0 => format!("{:.0}%", accuracy.min(99.0)),
+        Some(_) => "100%".to_owned(),
+        None => "—".to_owned(),
+    }
 }
 
 /// Project the main-line evaluation graph from `tree`, `current` node, and engine `analysis`.
@@ -297,6 +315,7 @@ pub fn project_eval_graph(
     let Some(evals) = main_line_evals(tree, &main_line, analysis) else {
         return EvalGraphView::default();
     };
+    let report = game_report(tree, &evals);
 
     let last_idx = main_line.len() - 1;
     let resolved_scores: Vec<Option<f64>> = evals
@@ -397,6 +416,7 @@ pub fn project_eval_graph(
         cursor_y,
         cursor_on_main_line,
         active_index,
+        report,
     }
 }
 
@@ -1087,8 +1107,8 @@ mod tests {
         let mut cache = AnalysisCache::new();
 
         // Imported evaluations are enough; only the start and the final checkmate lack a tag.
-        let report = project_game_report(&tree, &cache).expect("report");
         let view = project_eval_graph(&tree, tree.root(), &cache);
+        let report = view.report.expect("report");
         let marks = |kind| {
             let marked = view.points.iter().filter(|p| p.error_kind == Some(kind));
             marked.count()
@@ -1106,14 +1126,18 @@ mod tests {
         // Engine analysis overrides the imported evaluation, as in the graph.
         let e4 = tree.main_line()[1];
         cache_cp(&mut cache, e4, mint_search_id(), "e7e5", -300);
-        let analysed = project_game_report(&tree, &cache).expect("report");
+        let analysed = project_eval_graph(&tree, e4, &cache)
+            .report
+            .expect("report");
         assert!(analysed.white.accuracy < report.white.accuracy);
 
         // One missing evaluation hides the report but not the graph.
         let nf3 = tree.main_line()[3];
         tree.annotations_mut(nf3).expect("node").set_eval(None);
-        assert_eq!(project_game_report(&tree, &cache), None);
-        assert!(project_eval_graph(&tree, nf3, &cache).visible);
+        let incomplete = project_eval_graph(&tree, nf3, &cache);
+        assert!(incomplete.visible);
+        assert_eq!(incomplete.report, None);
+        assert!(!incomplete.lacks_only_active_end());
     }
 
     #[test]
@@ -1123,7 +1147,31 @@ mod tests {
         let mut tree = GameTree::from_fen(fen, CastlingMode::Standard).expect("fen");
         let kd2 = tree.add_san_move(tree.root(), "Kd2").expect("Kd2");
         let cache = AnalysisCache::new();
-        assert_eq!(project_game_report(&tree, &cache), None);
-        assert!(!project_eval_graph(&tree, kd2, &cache).visible);
+        let view = project_eval_graph(&tree, kd2, &cache);
+        assert!(!view.visible);
+        assert_eq!(view.report, None);
+    }
+
+    #[test]
+    fn detects_a_new_last_move_that_awaits_its_evaluation() {
+        let mut tree = GameTree::new();
+        let e4 = tree.add_san_move(tree.root(), "e4").expect("e4");
+        let e5 = tree.add_san_move(e4, "e5").expect("e5");
+        let mut cache = AnalysisCache::new();
+        cache_cp(&mut cache, e4, mint_search_id(), "e7e5", 20);
+
+        assert!(project_eval_graph(&tree, e5, &cache).lacks_only_active_end());
+        assert!(!project_eval_graph(&tree, e4, &cache).lacks_only_active_end());
+        let nf3 = tree.add_san_move(e5, "Nf3").expect("Nf3");
+        assert!(!project_eval_graph(&tree, nf3, &cache).lacks_only_active_end());
+    }
+
+    #[test]
+    fn accuracy_is_rounded_but_never_up_to_a_perfect_score() {
+        assert_eq!(format_accuracy(Some(100.0)), "100%");
+        assert_eq!(format_accuracy(Some(99.9)), "99%");
+        assert_eq!(format_accuracy(Some(86.6)), "87%");
+        assert_eq!(format_accuracy(Some(0.0)), "0%");
+        assert_eq!(format_accuracy(None), "—");
     }
 }

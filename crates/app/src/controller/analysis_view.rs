@@ -3,20 +3,31 @@
 use std::rc::Rc;
 
 use luft::{
-    ARROW_VIEWBOX_SIZE, Action, AnalysisContextCommand, EvalBarSide, HeadLabel, LineHover,
-    NodeAnalysis, SearchFocusBannerKind, StyledArrowPath, arrow_layer_styled, eval_bar_view,
-    format_catch_up_progress, format_progress, format_uci_san, hover_is_valid, hovered_preview,
-    project_analysis_rows, project_eval_graph, project_user_drawings, threat_arrow_path,
-    threat_banner_label, threat_position,
+    ARROW_VIEWBOX_SIZE, Action, AnalysisContextCommand, EvalBarSide, EvalGraphView, HeadLabel,
+    LineHover, NodeAnalysis, SearchFocusBannerKind, StyledArrowPath, arrow_layer_styled,
+    eval_bar_view, format_accuracy, format_catch_up_progress, format_progress, format_uci_san,
+    hover_is_valid, hovered_preview, project_analysis_rows, project_eval_graph,
+    project_user_drawings, threat_arrow_path, threat_banner_label, threat_position,
 };
+use luft_core::{GameReport, SideReport};
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::update_model_in_place;
 use crate::UiController;
 use crate::ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, EvalBar, EvalGraph, EvalGraphMarkerItem,
-    EvalGraphTickItem, MainWindow, PvMove,
+    EvalGraphTickItem, MainWindow, PvMove, SideReportLine,
 };
+
+fn slint_report_line(side: &SideReport) -> SideReportLine {
+    let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    SideReportLine {
+        accuracy: SharedString::from(format_accuracy(side.accuracy)),
+        inaccuracies: count(side.inaccuracies),
+        mistakes: count(side.mistakes),
+        blunders: count(side.blunders),
+    }
+}
 
 /// Most analysis lines shown in the panel (the rest are dropped; Lc0 reports every legal move).
 const MAX_ANALYSIS_ROWS: usize = 12;
@@ -418,6 +429,7 @@ impl UiController {
             self.state.current_node_id(),
             &self.analysis,
         );
+        self.sync_report_strip(&view, window);
         if self.eval_graph_initialized && view == self.eval_graph {
             return;
         }
@@ -450,6 +462,27 @@ impl UiController {
         update_model_in_place(&self.eval_graph_markers_model, markers);
         update_model_in_place(&self.eval_graph_ticks_model, ticks);
         self.push_eval_graph_struct(window);
+    }
+
+    /// Shows or hides the report strip above the graph.
+    ///
+    /// A move played at the end of the game has no evaluation until the running engine sends its
+    /// first result. The previous report stays up for that moment, so the panel does not jump
+    /// with every move.
+    fn sync_report_strip(&mut self, view: &EvalGraphView, window: &MainWindow) {
+        let awaits_engine = self.state.analysis_enabled() && view.lacks_only_active_end();
+        let report = view
+            .report
+            .or_else(|| self.shown_report.filter(|_| awaits_engine));
+        if report == self.shown_report {
+            return;
+        }
+        self.shown_report = report;
+        if let Some(GameReport { white, black }) = report {
+            window.set_report_white(slint_report_line(&white));
+            window.set_report_black(slint_report_line(&black));
+        }
+        window.set_report_visible(report.is_some());
     }
 
     /// Pushes scalar/path/readout fields of `self.eval_graph` (also used for O(1) hover updates).

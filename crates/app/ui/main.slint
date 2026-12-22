@@ -87,6 +87,14 @@ export struct EvalGraph {
     header-right: string,
 }
 
+// How one side played, projected from Rust `SideReport`.
+export struct SideReportLine {
+    accuracy: string,
+    inaccuracies: int,
+    mistakes: int,
+    blunders: int,
+}
+
 export struct PromotionChoice {
     col: int,
     row: int,
@@ -542,6 +550,82 @@ component OpeningStrip inherits Rectangle {
     }
 }
 
+// Number of moves with one mistake mark; dimmed when there are none.
+component MistakeCount inherits HorizontalLayout {
+    in property <string> mark;
+    in property <int> count;
+    in property <color> mark-color;
+
+    width: 34px;
+    spacing: 4px;
+    alignment: end;
+    opacity: root.count == 0 ? 0.4 : 1.0;
+
+    Text {
+        text: root.mark;
+        color: root.mark-color;
+        font-size: 11px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+
+    Text {
+        text: root.count;
+        color: #e2e8f0;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// Accuracy and mistake counts of one side, headed by a dot in that side's colour.
+component SideReportRow inherits HorizontalLayout {
+    in property <SideReportLine> report;
+    in property <bool> is-white;
+
+    height: 18px;
+    spacing: 4px;
+
+    accessible-role: text;
+    accessible-label: (root.is-white ? "White: " : "Black: ") + root.report.accuracy + " accuracy, "
+        + root.report.inaccuracies + " ?!, " + root.report.mistakes + " ?, " + root.report.blunders + " ??";
+
+    VerticalLayout {
+        alignment: center;
+        padding-right: 3px;
+
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: #94a3b8;
+            background: root.is-white ? #f1f5f9 : #0c0f16;
+        }
+    }
+
+    Text {
+        text: root.report.accuracy;
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: "accuracy";
+        color: #94a3b8;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    MistakeCount { mark: "?!"; count: root.report.inaccuracies; mark-color: #f59e0b; }
+    MistakeCount { mark: "?"; count: root.report.mistakes; mark-color: #f97316; }
+    MistakeCount { mark: "??"; count: root.report.blunders; mark-color: #ef4444; }
+}
+
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
@@ -615,6 +699,9 @@ export component MainWindow inherits Window {
     in property <EvalGraph> eval-graph;
     in property <[EvalGraphMarkerItem]> eval-graph-markers;
     in property <[EvalGraphTickItem]> eval-graph-ticks;
+    in property <bool> report-visible: false;
+    in property <SideReportLine> report-white;
+    in property <SideReportLine> report-black;
 
     // Move-list right-click ContextMenu state (populated synchronously before `show()`).
     in property <int> context-menu-node-id: -1;
@@ -3548,12 +3635,34 @@ export component MainWindow inherits Window {
                     top-divider: true;
                 }
 
+                // How both sides played, once the whole game is evaluated.
+                if root.report-visible : Rectangle {
+                    height: 43px;
+                    background: #1b2028;
+
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #333944;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+
+                        SideReportRow { report: root.report-white; is-white: true; }
+                        SideReportRow { report: root.report-black; is-white: false; }
+                    }
+                }
+
                 // Clickable move-number vs evaluation (`E`) graph across the main line.
                 if root.eval-graph.visible : eval-graph-panel := Rectangle {
                     height: 100px;
                     background: #1b2028;
 
-                    Rectangle {
+                    if !root.report-visible : Rectangle {
                         y: 0px;
                         width: parent.width;
                         height: 1px;
