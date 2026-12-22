@@ -1,0 +1,587 @@
+//! Game import, the game picker, and the opening strip.
+
+use super::*;
+
+#[test]
+fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct MultiWindowPlatform;
+    impl slint::platform::Platform for MultiWindowPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+    let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
+    let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
+    let clipboard_content = Rc::new(RefCell::new(None));
+    let link_requests = Rc::new(RefCell::new(Vec::new()));
+    let link_events = Rc::new(RefCell::new(Vec::new()));
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            pieces,
+            ConfigStore::in_memory(PathBuf::from("test-link-import.toml")),
+            Box::new(RecordingClipboard {
+                writes: Rc::new(RefCell::new(Vec::new())),
+                next_read: Rc::clone(&clipboard_content),
+                read_count: Rc::new(RefCell::new(0)),
+                ..RecordingClipboard::default()
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::new(RefCell::new(Vec::new())),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }),
+        )
+        .with_link_import(Box::new(RecordingLinkImport::new(
+            Rc::clone(&link_requests),
+            Rc::clone(&link_events),
+        ))),
+    ));
+
+    let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+    controller.borrow_mut().sync_all(&window);
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+
+    // 1. Smart Paste of a Chess.com URL submits off-UI fetch, streams progress, and loads game.
+    *clipboard_content.borrow_mut() =
+        Some("https://www.chess.com/game/live/123456789012".to_string());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert!(window.get_link_import_running());
+    assert_eq!(link_requests.borrow().len(), 1);
+    let (req1, link1) = link_requests.borrow()[0].clone();
+    assert_eq!(
+        link1,
+        ChessLink::ChessComGame {
+            kind: luft::ChessComGameKind::Live,
+            id: "123456789012".to_string(),
+        }
+    );
+
+    link_events.borrow_mut().push(LinkImportEvent::Progress {
+        request_id: req1,
+        message: "Fetching Chess.com archive for hikaru (2024-06)...".to_string(),
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert!(window.get_link_import_running());
+    assert_eq!(
+        window.get_link_import_status().as_str(),
+        "Fetching Chess.com archive for hikaru (2024-06)..."
+    );
+
+    let chesscom_games =
+        luft_core::parse_pgn_games("[White \"Hikaru\"]\n[Black \"Magnus\"]\n\n1. e4 e5 *\n")
+            .expect("valid game");
+    link_events.borrow_mut().push(LinkImportEvent::Loaded {
+        request_id: req1,
+        result: luft::FetchedLink {
+            link: link1,
+            games: chesscom_games,
+            initial_game_index: 0,
+        },
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert!(!window.get_link_import_running());
+    assert!(!window.get_game_picker_open());
+    assert!(!window.get_status_banner_is_error());
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Imported Chess.com live game 123456789012"
+    );
+    assert_eq!(
+        controller.borrow().state.tree().header("White"),
+        Some("Hikaru")
+    );
+
+    // 2. Smart Paste of an unsupported URL shows clear error suggesting PGN paste without network call.
+    *clipboard_content.borrow_mut() = Some("https://example.org/chess/42".to_string());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert!(!window.get_link_import_running());
+    assert_eq!(link_requests.borrow().len(), 1);
+    assert!(window.get_status_banner_is_error());
+    assert!(window.get_status_banner_text().as_str().contains("PGN"));
+
+    // 3. File -> Import from Link... dialog: Paste, invalid URL validation, then valid study chapter link.
+    window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+    assert!(window.get_link_import_open());
+    assert_eq!(window.get_link_import_url().as_str(), "");
+    assert!(!window.get_link_import_can_submit());
+
+    // Invalid link keeps dialog open and displays red error suggesting PGN paste.
+    window.invoke_link_import_url_changed(SharedString::from("https://lichess.org/training"));
+    assert!(!window.get_link_import_can_submit());
+    window.invoke_link_import_submitted();
+    assert!(window.get_link_import_open());
+    assert!(window.get_link_import_error().as_str().contains("PGN"));
+
+    // Paste button fills clipboard URL, clears error, and displays live recognition hint.
+    *clipboard_content.borrow_mut() =
+        Some("https://lichess.org/study/XyZ98765/ChApTeR2".to_string());
+    window.invoke_link_import_paste_requested();
+    assert_eq!(
+        window.get_link_import_url().as_str(),
+        "https://lichess.org/study/XyZ98765/ChApTeR2"
+    );
+    assert_eq!(window.get_link_import_error().as_str(), "");
+    assert!(window.get_link_import_can_submit());
+    assert!(
+        window
+            .get_link_import_hint()
+            .as_str()
+            .contains("Lichess study XyZ98765")
+    );
+
+    // Submit closes dialog and dispatches background fetch.
+    window.invoke_link_import_submitted();
+    assert!(!window.get_link_import_open());
+    assert!(window.get_link_import_running());
+    assert_eq!(link_requests.borrow().len(), 2);
+    let (req2, link2) = link_requests.borrow()[1].clone();
+
+    // Linked chapter selects `initial_game_index` directly without opening the picker.
+    let study_games = luft_core::parse_pgn_games(
+        "[Event \"Chapter 1\"]\n\n1. e4 e5 *\n\n[Event \"Chapter 2\"]\n\n1. d4 d5 *\n",
+    )
+    .expect("two chapters");
+    link_events.borrow_mut().push(LinkImportEvent::Loaded {
+        request_id: req2,
+        result: luft::FetchedLink {
+            link: link2,
+            games: study_games,
+            initial_game_index: 1,
+        },
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert!(!window.get_link_import_running());
+    assert!(!window.get_game_picker_open());
+    assert_eq!(controller.borrow().state.active_game_index(), 1);
+    assert_eq!(window.get_game_badge_label().as_str(), "Game 2/2");
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Imported Lichess study XyZ98765 (chapter 2/2)"
+    );
+
+    // 4. Whole study URL (without chapter ID) opens the multi-game picker on load.
+    window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+    window.invoke_link_import_url_changed(SharedString::from("lichess.org/study/AbCd1234"));
+    window.invoke_link_import_submitted();
+    let (req3, link3) = link_requests.borrow()[2].clone();
+    let whole_study = luft_core::parse_pgn_games("1. c4 e5 *\n\n1. Nf3 d5 *\n").expect("study");
+    link_events.borrow_mut().push(LinkImportEvent::Loaded {
+        request_id: req3,
+        result: luft::FetchedLink {
+            link: link3,
+            games: whole_study,
+            initial_game_index: 0,
+        },
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert!(window.get_game_picker_open());
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Imported Lichess study AbCd1234 (2 chapters)"
+    );
+    window.invoke_game_picker_closed();
+
+    // 5. Cancelling an in-flight import hides the progress bar and ignores late events.
+    *clipboard_content.borrow_mut() = Some("https://lichess.org/q7ZvsdUF".to_string());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert!(window.get_link_import_running());
+    let (req4, link4) = link_requests.borrow()[3].clone();
+    window.invoke_link_import_cancelled();
+    assert!(!window.get_link_import_running());
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Link import cancelled"
+    );
+    let late_games = luft_core::parse_pgn_games("[White \"Late\"]\n\n1. g4 *\n").expect("pgn");
+    link_events.borrow_mut().push(LinkImportEvent::Loaded {
+        request_id: req4,
+        result: luft::FetchedLink {
+            link: link4,
+            games: late_games,
+            initial_game_index: 0,
+        },
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert_ne!(
+        controller.borrow().state.tree().header("White"),
+        Some("Late"),
+        "cancelled import must not replace the active game"
+    );
+
+    // 6. Failed network fetch hides progress bar, shows clear error suggesting PGN paste, and preserves game.
+    *clipboard_content.borrow_mut() = Some("https://lichess.org/Missing1".to_string());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    let (req5, link5) = link_requests.borrow()[4].clone();
+    link_events.borrow_mut().push(LinkImportEvent::Failed {
+        request_id: req5,
+        link: link5,
+        error: "Lichess game Missing1 was not found (it may be private or deleted) — paste the PGN instead".to_string(),
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert!(!window.get_link_import_running());
+    assert!(window.get_status_banner_is_error());
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("paste the PGN instead")
+    );
+}
+
+#[test]
+fn headless_multi_game_picker_and_incremental_move_list_stay_consistent() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct MultiWindowPlatform;
+    impl slint::platform::Platform for MultiWindowPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+
+    let config_path = std::env::temp_dir().join(format!(
+        "luft_m93_picker_movelist_{}.toml",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&config_path);
+
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(config_path.clone()),
+        Box::new(RecordingClipboard {
+            writes: Rc::new(RefCell::new(Vec::new())),
+            next_read: Rc::new(RefCell::new(None)),
+            read_count: Rc::new(RefCell::new(0)),
+            ..RecordingClipboard::default()
+        }),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let pgn = generate_thousand_game_pgn(50);
+    let games = luft_core::parse_pgn_bytes(pgn.as_bytes()).expect("parse 50 games");
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::PgnFileLoaded {
+            path: PathBuf::from("/tmp/fifty_games.pgn"),
+            games,
+        },
+    );
+
+    // Picker opens with all 50 summaries, then frees them once a game is selected.
+    assert!(window.get_game_picker_open());
+    assert_eq!(window.get_game_picker_items().row_count(), 50);
+    assert_eq!(
+        window
+            .get_game_picker_items()
+            .row_data(49)
+            .expect("last game")
+            .number_label
+            .as_str(),
+        "50"
+    );
+
+    controller
+        .borrow_mut()
+        .dispatch(&window, Action::SelectGame(37));
+    assert!(!window.get_game_picker_open());
+    assert_eq!(window.get_game_picker_items().row_count(), 0);
+    assert_eq!(window.get_game_badge_label().as_str(), "Game 38/50");
+
+    // Navigate across main line and into a variation, verifying incremental MoveListRow updates
+    // match a fresh projection on every step.
+    let actions = [
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove,
+        Action::NextMove, // 5... a6 (has sibling variation 5... Nc6)
+        Action::NextVariation,
+        Action::NextMove,
+        Action::ReturnToMainLine,
+        Action::LastMove,
+        Action::FirstMove,
+    ];
+    for action in actions {
+        controller.borrow_mut().dispatch(&window, action);
+        let expected_view = project_move_list(&controller.borrow().state);
+        let model = window.get_move_rows();
+        assert_eq!(model.row_count(), expected_view.rows.len());
+        let mut main_idx = 0usize;
+        for (idx, expected) in expected_view.rows.iter().enumerate() {
+            let actual = model.row_data(idx).expect("row");
+            match &expected.kind {
+                MoveRowKind::MainPair {
+                    white_active,
+                    black_active,
+                    white_text,
+                    black_text,
+                    ..
+                } => {
+                    let zebra = main_idx % 2 == 1;
+                    main_idx += 1;
+                    assert!(!actual.is_variation);
+                    assert_eq!(actual.zebra, zebra);
+                    assert_eq!(actual.white_active, *white_active);
+                    assert_eq!(actual.black_active, *black_active);
+                    assert_eq!(actual.white_text.as_str(), white_text.as_str());
+                    assert_eq!(actual.black_text.as_str(), black_text.as_str());
+                }
+                MoveRowKind::VariationLine {
+                    indent_level,
+                    tokens,
+                } => {
+                    assert!(actual.is_variation);
+                    assert_eq!(actual.indent_level, i32::from(*indent_level));
+                    assert_eq!(actual.tokens.row_count(), tokens.len());
+                    for (t_idx, expected_tok) in tokens.iter().enumerate() {
+                        let actual_tok = actual.tokens.row_data(t_idx).expect("token");
+                        assert_eq!(actual_tok.is_active, expected_tok.is_active);
+                        assert_eq!(actual_tok.text.as_str(), expected_tok.text.as_str());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct OpeningStripPlatform;
+    impl slint::platform::Platform for OpeningStripPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(OpeningStripPlatform));
+
+    let dir = std::env::temp_dir().join(format!("luft-opening-strip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test dir");
+    let cfg_path = dir.join("config.toml");
+
+    let store = ConfigStore::load_from_path(cfg_path.clone());
+    assert!(store.config().general.show_opening_name);
+    assert_eq!(
+        store.config().general.opening_name_position,
+        OpeningNamePosition::AboveMoves
+    );
+
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        PieceAtlas::new(),
+        store,
+        Box::new(RecordingClipboard {
+            writes: Rc::new(RefCell::new(Vec::new())),
+            next_read: Rc::new(RefCell::new(None)),
+            read_count: Rc::new(RefCell::new(0)),
+            ..RecordingClipboard::default()
+        }),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+
+    let window = MainWindow::new().expect("MainWindow");
+    let pref = PreferencesWindow::new().expect("PreferencesWindow");
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    controller
+        .borrow_mut()
+        .sync_preferences(&pref, false, false);
+
+    // 1. At idle startup on the standard initial position: dataset is NOT loaded yet,
+    //    no timers are running, and the opening strip is hidden cleanly.
+    assert!(
+        controller.borrow().opening_index.is_none(),
+        "ECO dataset must load lazily after startup"
+    );
+    assert!(!controller.borrow().is_background_poll_timer_running());
+    assert!(!controller.borrow().is_engine_repaint_timer_running());
+    assert_eq!(window.get_opening_eco().as_str(), "");
+    assert_eq!(window.get_opening_name().as_str(), "");
+    assert!(!window.get_opening_below_moves());
+    assert!(window.get_menu_show_opening_name());
+    assert_eq!(pref.get_opening_name_index(), 0);
+
+    // 2. Playing a standard opening lazily loads the ECO dataset once and displays it,
+    //    preserving the deepest match out of book and hiding again at root.
+    let ruy =
+        luft_core::parse_pgn("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 h5 5. h4 *").expect("parse ruy");
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::PgnFileLoaded {
+            path: dir.join("ruy.pgn"),
+            games: vec![ruy],
+        },
+    );
+    // Still at ply 0 (root): strip stays hidden and dataset still not loaded.
+    assert!(controller.borrow().opening_index.is_none());
+    assert!(controller.borrow().opening_index_rx.is_none());
+    assert_eq!(window.get_opening_name().as_str(), "");
+
+    // Jump to the end (out of book after Morphy Defense 3... a6 4. Ba4): kicks off
+    // non-blocking off-thread load and updates the strip once ready, then stops the timer.
+    controller.borrow_mut().dispatch(&window, Action::LastMove);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while controller.borrow().opening_index.is_none() {
+        controller.borrow_mut().poll_background(&window);
+        assert!(
+            Instant::now() < deadline,
+            "off-thread ECO opening dataset load timed out"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        controller
+            .borrow()
+            .opening_index
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some(),
+        "ECO dataset should now be lazily loaded"
+    );
+    assert!(window.get_opening_eco().as_str().starts_with('C'));
+    assert!(
+        window.get_opening_name().as_str().contains("Ruy Lopez"),
+        "got: {} · {}",
+        window.get_opening_eco(),
+        window.get_opening_name()
+    );
+    assert!(!controller.borrow().is_background_poll_timer_running());
+    assert!(!controller.borrow().is_engine_repaint_timer_running());
+
+    // Returning to root hides the strip cleanly.
+    controller.borrow_mut().dispatch(&window, Action::FirstMove);
+    assert_eq!(window.get_opening_eco().as_str(), "");
+    assert_eq!(window.get_opening_name().as_str(), "");
+
+    // 3. Transposition: Bishop's Opening move order reaching Two Knights Defense.
+    let transposed =
+        luft_core::parse_pgn("1. e4 e5 2. Bc4 Nf6 3. Nf3 Nc6 *").expect("parse transposed");
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::PgnFileLoaded {
+            path: dir.join("transposed.pgn"),
+            games: vec![transposed],
+        },
+    );
+    controller.borrow_mut().dispatch(&window, Action::LastMove);
+    assert!(
+        window.get_opening_name().as_str().contains("Two Knights"),
+        "expected Two Knights transposition match, got: {} · {}",
+        window.get_opening_eco(),
+        window.get_opening_name()
+    );
+
+    // 4. View menu toggles visibility and Above/Below placement live.
+    window.invoke_menu_action(SharedString::from(
+        MenuCommand::OpeningNamePosition(OpeningNamePosition::BelowMoves).as_id(),
+    ));
+    assert!(window.get_opening_below_moves());
+    assert!(!window.get_opening_name().is_empty());
+
+    window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
+    assert!(!window.get_menu_show_opening_name());
+    assert_eq!(window.get_opening_eco().as_str(), "");
+    assert_eq!(window.get_opening_name().as_str(), "");
+
+    window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
+    assert!(window.get_menu_show_opening_name());
+    assert!(window.get_opening_below_moves());
+    assert!(window.get_opening_name().as_str().contains("Two Knights"));
+
+    // 5. Preferences -> General updates live and persists to config.toml in place.
+    pref.invoke_opening_name_selected(1); // Below moves
+    assert_eq!(pref.get_opening_name_index(), 1);
+    assert!(window.get_opening_below_moves());
+    assert!(!window.get_opening_name().is_empty());
+    let reloaded = luft::load_config_from_path(&cfg_path);
+    assert!(reloaded.config.general.show_opening_name);
+    assert_eq!(
+        reloaded.config.general.opening_name_position,
+        OpeningNamePosition::BelowMoves
+    );
+
+    pref.invoke_opening_name_selected(2); // Hidden
+    assert_eq!(pref.get_opening_name_index(), 2);
+    assert!(!window.get_menu_show_opening_name());
+    assert_eq!(window.get_opening_name().as_str(), "");
+    let reloaded = luft::load_config_from_path(&cfg_path);
+    assert!(!reloaded.config.general.show_opening_name);
+    assert_eq!(
+        reloaded.config.general.opening_name_position,
+        OpeningNamePosition::BelowMoves
+    );
+
+    pref.invoke_opening_name_selected(0); // Above moves
+    assert_eq!(pref.get_opening_name_index(), 0);
+    assert!(window.get_menu_show_opening_name());
+    assert!(!window.get_opening_below_moves());
+    assert!(window.get_opening_name().as_str().contains("Two Knights"));
+    let reloaded = luft::load_config_from_path(&cfg_path);
+    assert!(reloaded.config.general.show_opening_name);
+    assert_eq!(
+        reloaded.config.general.opening_name_position,
+        OpeningNamePosition::AboveMoves
+    );
+
+    // 6. Chess960 and unmatched custom FEN hide the opening strip cleanly.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::LoadFen {
+            fen: "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_owned(),
+            castling_mode: CastlingMode::Chess960,
+        },
+    );
+    controller
+        .borrow_mut()
+        .dispatch(&window, Action::PlaySanMove("e4".to_owned()));
+    assert_eq!(window.get_opening_eco().as_str(), "");
+    assert_eq!(window.get_opening_name().as_str(), "");
+
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::LoadFen {
+            fen: "8/8/4k3/8/8/4K3/3P4/8 w - - 0 1".to_owned(),
+            castling_mode: CastlingMode::Standard,
+        },
+    );
+    assert_eq!(window.get_opening_eco().as_str(), "");
+    assert_eq!(window.get_opening_name().as_str(), "");
+
+    controller.borrow_mut().stop_all_timers();
+    let _ = std::fs::remove_dir_all(dir);
+}

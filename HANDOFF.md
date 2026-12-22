@@ -1,27 +1,29 @@
-# Handoff: 2026-12-22, M17 complete, release 0.1.11
+# Handoff: 2026-12-22, M18.1 complete
 
 ## State
-- Milestone: **M17: Safe & Instant** complete (`M17.1`-`M17.6`). Next is **M18: Everyday Comfort**.
-- Release baseline: **v0.1.11** (M17 complete). The tag is pushed once CI is green on this commit; confirm with `gh release list`.
+- Milestone: **M18: Everyday Comfort**, `M18.1` done, `M18.2` next.
+- Latest release: **v0.1.11** (M17). M18.1 is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed in M17.6
-- **`Cargo.toml`** `[profile.release]`: `strip = true`, `lto = "fat"`, `codegen-units = 1`. Scripts and workflows are unchanged.
-- Linux binary 59.5 MB -> 36.2 MB (43.4 MB with the old packaging strip); clean build 76 s -> 174 s; `perf_stress_benchmark` practically level. Details in `DECISIONS.md`.
-- Release builds are now slow. For quick local ones, set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
+## What landed in M18.1
+- `crates/app/src/main.rs`: 19,680 -> about 7,000 lines, pure code moves.
+- **`src/wiring/`**: `wire_*` functions, one file per window (`main_window`, `preferences`, `engine_log`, `board_editor`), re-exported from `mod.rs`. The non-`_borrowed` variants are test-only.
+- **`src/tests/`**: the binary's tests, one file per feature. Shared fakes (`RecordingClipboard`, `RecordingLink`, ...) and `init_headless_slint_platform` are in `mod.rs`; ignored benchmarks are in `perf.rs`. Put new UI tests in the matching file.
+- Test paths gained a module level (`tests::engine::...`); filtering by test name works as before.
 
 ## Verification
-- `package-linux.sh` with the workflow's `TARGET`: archive built, extracted, and installed into a scratch prefix.
-- Release workflow started by hand on `main` (2026-12-21): Linux, macOS arm64, and Windows packages all built. The macOS and Windows binaries were not launched.
-- User confirmed the M17 visual checks (including M17.4) on 2026-12-21.
-- Gate measurements with the new profile (`live_engine_latency`, Stockfish, 3 threads): first arrow 0.42 ms median; warm 40-ply batch 4.1 s; 0 idle wakeups. The data-loss and revisited-node conditions are covered by the passing M17.1-M17.3 and M17.5 tests.
+- A script compared every moved item with the old `main.rs`: token-identical apart from imports, `pub(crate)`, and `include_str!` paths.
+- `fmt` and `clippy` clean; the same 417 tests with the same outcomes as before the split.
+- No UI change, so no manual check is needed. The app itself was not launched, and the ignored benchmarks were compiled but not run.
 
 ## Next
-- **M18.1** (split `main.rs`, part 1: tests and `wire_*` functions into modules, pure code moves). Start it once the user gives the go for M18. No open blockers.
+- **M18.2** (split `main.rs`, part 2): move the `UiController` method groups (engine/batch, preferences, Board Editor/vision, board/move-list sync, import/file I/O) into modules, leaving startup and shared types. Suggested: `src/controller/`, with several `impl UiController` blocks; methods called across modules need `pub(crate)`. The asset, key, and UCI-option helpers still in `main.rs` should move too. No open blockers.
+- From M18.3 on, confirm new shortcuts, config keys, and visual placement with the user before implementing.
 
 ## Open issues and gotchas
 - GitHub's macOS runners can be out of capacity: a CI job that ends as `cancelled` after 15 minutes without starting is not a test failure; rerun it.
 - Flaky under load: `process::tests::handshake_sends_advertised_options_and_flushes_queued_commands` (engine) can miss the mock's stderr banner, which arrives on a separate reader thread.
+- Release builds are slow (fat LTO). For quick local ones, set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
 - Deferred post-v1 ideas: Polyglot `.bin` book explorer, M9.5 move sounds, narrow-panel stats elision, 3D board homography, scoresheet OCR.
 
 ## How to run

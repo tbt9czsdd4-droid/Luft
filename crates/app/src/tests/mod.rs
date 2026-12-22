@@ -1,0 +1,258 @@
+//! Headless UI tests, grouped by feature, and the fakes they share.
+
+mod animations;
+mod annotations;
+mod assets;
+mod board_editor;
+mod engine;
+mod game_analysis;
+mod games;
+mod perf;
+mod preferences;
+mod search_focus;
+mod shortcuts;
+mod vision;
+mod windows;
+
+use super::*;
+use crate::wiring::{
+    wire_board_editor_callbacks, wire_engine_log_callbacks, wire_preferences_callbacks,
+};
+use luft::ArrowClass;
+use std::path::PathBuf;
+
+fn locate_piece_set_dir(id: &str) -> Option<PathBuf> {
+    let dir = luft::locate_bundled_assets()?.join("pieces").join(id);
+    dir.is_dir().then_some(dir)
+}
+
+struct HeadlessPlatform {
+    window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+}
+
+impl slint::platform::Platform for HeadlessPlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        Ok(Rc::clone(&self.window) as Rc<dyn slint::platform::WindowAdapter>)
+    }
+}
+
+#[derive(Default)]
+struct RecordingClipboard {
+    writes: Rc<RefCell<Vec<String>>>,
+    next_read: Rc<RefCell<Option<String>>>,
+    read_count: Rc<RefCell<usize>>,
+    next_image: Rc<RefCell<Option<RgbaImage>>>,
+    image_read_count: Rc<RefCell<usize>>,
+}
+
+impl ClipboardSink for RecordingClipboard {
+    fn set_text(&mut self, text: &str) -> Result<()> {
+        self.writes.borrow_mut().push(text.to_string());
+        *self.next_read.borrow_mut() = Some(text.to_string());
+        *self.next_image.borrow_mut() = None;
+        Ok(())
+    }
+
+    fn get_text(&mut self) -> Result<Option<String>> {
+        *self.read_count.borrow_mut() += 1;
+        Ok(self.next_read.borrow().clone())
+    }
+
+    fn get_image(&mut self) -> Result<Option<RgbaImage>> {
+        *self.image_read_count.borrow_mut() += 1;
+        Ok(self.next_image.borrow().clone())
+    }
+}
+
+struct RecordingVision {
+    next_id: u64,
+    requests: Rc<RefCell<Vec<(u64, VisionRequest)>>>,
+    events: Rc<RefCell<Vec<VisionEvent>>>,
+    cancel_count: Rc<RefCell<usize>>,
+}
+
+impl RecordingVision {
+    fn new(
+        requests: Rc<RefCell<Vec<(u64, VisionRequest)>>>,
+        events: Rc<RefCell<Vec<VisionEvent>>>,
+        cancel_count: Rc<RefCell<usize>>,
+    ) -> Self {
+        Self {
+            next_id: 1,
+            requests,
+            events,
+            cancel_count,
+        }
+    }
+}
+
+impl VisionSink for RecordingVision {
+    fn submit(&mut self, request: VisionRequest) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.requests.borrow_mut().push((id, request));
+        id
+    }
+
+    fn cancel(&mut self) {
+        *self.cancel_count.borrow_mut() += 1;
+    }
+
+    fn drain_events(&mut self) -> Vec<VisionEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+struct RecordingFileIo {
+    requests: Rc<RefCell<Vec<FileIoRequest>>>,
+    events: Rc<RefCell<Vec<FileIoEvent>>>,
+}
+
+impl FileIoSink for RecordingFileIo {
+    fn submit(&mut self, request: FileIoRequest) {
+        self.requests.borrow_mut().push(request);
+    }
+
+    fn drain_events(&mut self) -> Vec<FileIoEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+struct RecordingLinkImport {
+    next_id: u64,
+    requests: Rc<RefCell<Vec<(u64, ChessLink)>>>,
+    events: Rc<RefCell<Vec<LinkImportEvent>>>,
+}
+
+impl RecordingLinkImport {
+    fn new(
+        requests: Rc<RefCell<Vec<(u64, ChessLink)>>>,
+        events: Rc<RefCell<Vec<LinkImportEvent>>>,
+    ) -> Self {
+        Self {
+            next_id: 1,
+            requests,
+            events,
+        }
+    }
+}
+
+impl LinkImportSink for RecordingLinkImport {
+    fn submit(&mut self, link: ChessLink) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.requests.borrow_mut().push((id, link));
+        id
+    }
+
+    fn drain_events(&mut self) -> Vec<LinkImportEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingLink(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl RecordingLink {
+    fn take(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .map(|mut sent| std::mem::take(&mut *sent))
+            .unwrap_or_default()
+    }
+}
+
+impl luft::EngineLink for RecordingLink {
+    fn send_line(&self, line: String) -> std::result::Result<(), luft_engine::EngineError> {
+        self.0
+            .lock()
+            .map_err(|_| luft_engine::EngineError::WorkerGone)?
+            .push(line);
+        Ok(())
+    }
+}
+
+fn generate_thousand_game_pgn(count: usize) -> String {
+    // Realistic ~40-move (80-ply) annotated game with [%eval], [%clk], and a variation.
+    const SAMPLE_MOVES: &str = "\
+1. e4 { [%eval 0.25] [%clk 0:10:00] } 1... c5 { [%eval 0.32] [%clk 0:09:58] } \
+2. Nf3 { [%eval 0.28] [%clk 0:09:55] } 2... d6 { [%eval 0.35] [%clk 0:09:53] } \
+3. d4 { [%eval 0.30] [%clk 0:09:50] } 3... cxd4 { [%eval 0.31] [%clk 0:09:49] } \
+4. Nxd4 { [%eval 0.30] [%clk 0:09:47] } 4... Nf6 { [%eval 0.32] [%clk 0:09:45] } \
+5. Nc3 { [%eval 0.30] [%clk 0:09:42] } 5... a6 { [%eval 0.35] [%clk 0:09:40] } \
+(5... Nc6 6. Bg5 e6 7. Qd2 a6 8. O-O-O) \
+6. Be3 { [%eval 0.28] [%clk 0:09:35] } 6... e5 { [%eval 0.30] [%clk 0:09:33] } \
+7. Nb3 { [%eval 0.25] [%clk 0:09:30] } 7... Be6 { [%eval 0.27] [%clk 0:09:28] } \
+8. f3 { [%eval 0.24] [%clk 0:09:25] } 8... Be7 { [%eval 0.26] [%clk 0:09:22] } \
+9. Qd2 { [%eval 0.22] [%clk 0:09:18] } 9... O-O { [%eval 0.25] [%clk 0:09:15] } \
+10. O-O-O { [%eval 0.20] [%clk 0:09:10] } 10... Nbd7 { [%eval 0.23] [%clk 0:09:05] } \
+11. g4 { [%eval 0.30] [%clk 0:09:00] } 11... b5 { [%eval 0.28] [%clk 0:08:55] } \
+12. g5 { [%eval 0.35] [%clk 0:08:50] } 12... b4 { [%eval 0.32] [%clk 0:08:45] } \
+13. Ne2 { [%eval 0.25] [%clk 0:08:40] } 13... Ne8 { [%eval 0.22] [%clk 0:08:35] } \
+14. f4 { [%eval 0.20] [%clk 0:08:30] } 14... a5 { [%eval 0.18] [%clk 0:08:25] } \
+15. f5 { [%eval 0.22] [%clk 0:08:20] } 15... a4 { [%eval 0.15] [%clk 0:08:15] } \
+16. Nbd4 { [%eval 0.10] [%clk 0:08:10] } 16... exd4 { [%eval 0.12] [%clk 0:08:05] } \
+17. Nxd4 { [%eval 0.08] [%clk 0:08:00] } 17... Bxa2 { [%eval 0.25] [%clk 0:07:55] } \
+18. Nc6 { [%eval 0.40] [%clk 0:07:50] } 18... Qc7 { [%eval 0.45] [%clk 0:07:45] } \
+19. Nxe7+ { [%eval 0.50] [%clk 0:07:40] } 19... Kh8 { [%eval 0.48] [%clk 0:07:35] } \
+20. g6 { [%eval 0.65] [%clk 0:07:30] } 20... Nef6 { [%eval 0.70] [%clk 0:07:25] } \
+21. gxh7 { [%eval 0.75] [%clk 0:07:20] } 21... Rfe8 { [%eval 0.80] [%clk 0:07:15] } \
+22. Nd5 { [%eval 0.85] [%clk 0:07:10] } 22... Bxd5 { [%eval 0.90] [%clk 0:07:05] } \
+23. exd5 { [%eval 0.88] [%clk 0:07:00] } 23... a3 { [%eval 0.95] [%clk 0:06:55] } \
+24. Kb1 { [%eval 1.00] [%clk 0:06:50] } 24... axb2 { [%eval 1.05] [%clk 0:06:45] } \
+25. Kxb2 { [%eval 1.10] [%clk 0:06:40] } 25... Qa5 { [%eval 1.15] [%clk 0:06:35] } \
+26. Bc4 { [%eval 1.20] [%clk 0:06:30] } 26... Qa3+ { [%eval 1.25] [%clk 0:06:25] } \
+27. Kb1 { [%eval 1.30] [%clk 0:06:20] } 27... Qa1# 0-1";
+
+    let mut out = String::with_capacity(count * (SAMPLE_MOVES.len() + 180));
+    for i in 1..=count {
+        if i > 1 {
+            out.push_str("\n\n");
+        }
+        use std::fmt::Write as _;
+        let _ = write!(
+            out,
+            "[Event \"Rated Blitz game #{i}\"]\n\
+                 [Site \"https://lichess.org/game{i:04}\"]\n\
+                 [Date \"2026.12.17\"]\n\
+                 [White \"PlayerW{i}\"]\n\
+                 [Black \"PlayerB{i}\"]\n\
+                 [Result \"0-1\"]\n\
+                 [Opening \"Sicilian Defense: Najdorf Variation\"]\n\n\
+                 {SAMPLE_MOVES}"
+        );
+    }
+    out
+}
+
+fn init_headless_slint_platform() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct MultiWindowPlatform;
+    impl slint::platform::Platform for MultiWindowPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(MultiWindowPlatform));
+}
+
+fn make_temp_test_dir(prefix: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "luft_{prefix}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}

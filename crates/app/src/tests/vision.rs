@@ -1,0 +1,1049 @@
+//! Image paste and position recognition review.
+
+use super::*;
+
+#[test]
+fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
+    use luft_vision::{
+        BoardOrientation, OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+    };
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct VisionM125Platform;
+    impl slint::platform::Platform for VisionM125Platform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(VisionM125Platform));
+
+    let dir = std::env::temp_dir().join(format!(
+        "luft_m125_vision_paste_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp config dir");
+    let cfg = ConfigStore::load_from_path(dir.join("config.toml"));
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+
+    let clip_text = Rc::new(RefCell::new(None::<String>));
+    let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+    let clip_image_reads = Rc::new(RefCell::new(0usize));
+    let file_requests = Rc::new(RefCell::new(Vec::<FileIoRequest>::new()));
+    let file_events = Rc::new(RefCell::new(Vec::<FileIoEvent>::new()));
+    let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+    let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+    let vision_cancels = Rc::new(RefCell::new(0usize));
+
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            cfg,
+            Box::new(RecordingClipboard {
+                writes: Rc::default(),
+                next_read: Rc::clone(&clip_text),
+                read_count: Rc::default(),
+                next_image: Rc::clone(&clip_image),
+                image_read_count: Rc::clone(&clip_image_reads),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::clone(&file_requests),
+                events: Rc::clone(&file_events),
+            }),
+        )
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::clone(&vision_requests),
+            Rc::clone(&vision_events),
+            Rc::clone(&vision_cancels),
+        ))),
+    ));
+
+    let window = MainWindow::new().expect("MainWindow must instantiate");
+    let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let sample_bitmap =
+        RgbaImage::from_rgba(4, 4, vec![180u8; 4 * 4 * 4]).expect("valid 4x4 RGBA bitmap");
+
+    // 1. Priority: valid FEN text beats a simultaneously present clipboard RGBA bitmap.
+    let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+    *clip_text.borrow_mut() = Some(fen.to_owned());
+    *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
+    assert!(vision_requests.borrow().is_empty());
+    assert_eq!(*clip_image_reads.borrow(), 0);
+
+    // 2. Priority: local image `file://` URI beats a simultaneously present clipboard bitmap.
+    *clip_text.borrow_mut() = Some("file:///tmp/my%20board.png\r\n".to_owned());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert_eq!(vision_requests.borrow().len(), 1);
+    assert_eq!(
+        vision_requests.borrow()[0],
+        (
+            1,
+            VisionRequest::RecognizeFile {
+                path: PathBuf::from("/tmp/my board.png")
+            }
+        )
+    );
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("my board.png")
+    );
+    assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+    assert!(!window.get_status_banner_is_error());
+
+    // 3. Clicking Cancel cancels request 1 and ignores any late event for request 1.
+    window.invoke_status_banner_action_clicked();
+    assert_eq!(*vision_cancels.borrow(), 1);
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Image recognition cancelled"
+    );
+    assert_eq!(window.get_status_banner_action_label().as_str(), "");
+    vision_events.borrow_mut().push(VisionEvent::Failed {
+        request_id: 1,
+        source: VisionImageSource::File(PathBuf::from("/tmp/my board.png")),
+        image: None,
+        board_not_found: false,
+        error: "stale failure must be ignored".to_owned(),
+    });
+    controller.borrow_mut().poll_vision(&window);
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Image recognition cancelled"
+    );
+
+    // 4. Clipboard with only an RGBA bitmap submits `RecognizeImage` from Clipboard.
+    *clip_text.borrow_mut() = None;
+    *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert_eq!(vision_requests.borrow().len(), 2);
+    assert_eq!(
+        vision_requests.borrow()[1],
+        (
+            2,
+            VisionRequest::RecognizeImage {
+                source: VisionImageSource::Clipboard,
+                image: Arc::new(sample_bitmap.clone()),
+            }
+        )
+    );
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("clipboard image")
+    );
+
+    // Progress event updates status banner while preserving the Cancel action.
+    vision_events.borrow_mut().push(VisionEvent::Progress {
+        request_id: 2,
+        message: "Loading board-vision model...".to_owned(),
+    });
+    controller.borrow_mut().poll_vision(&window);
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Loading board-vision model..."
+    );
+    assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+
+    // Recognition completion opens Board Editor with the recognized draft & orientation
+    // without replacing the main window's current game.
+    let recognized_fen = "4k3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
+    let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+        .expect("valid recognized draft");
+    let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+        let sq = Square::ALL[i];
+        let class = PieceClass::from_piece(draft.piece_at(sq));
+        SquareRecognition {
+            square: sq,
+            raw_class: class,
+            raw_confidence: 0.99,
+            final_class: class,
+            confidence: 0.99,
+            margin: 0.98,
+            repaired: false,
+            repair_reason: None,
+            low_confidence: false,
+        }
+    }));
+    let result = RecognitionResult {
+        draft,
+        orientation: OrientationEstimate {
+            orientation: BoardOrientation::BlackBottom,
+            white_bottom_score: 0.1,
+            black_bottom_score: 8.5,
+            confidence: 0.99,
+            ambiguous: false,
+        },
+        side_to_move: SideToMoveInference::DefaultWhite,
+        squares,
+        overall_confidence: 0.99,
+        localization: None,
+        board_rect: None,
+    };
+    vision_events.borrow_mut().push(VisionEvent::Recognized {
+        request_id: 2,
+        source: VisionImageSource::Clipboard,
+        image: Arc::new(sample_bitmap.clone()),
+        result: Box::new(result),
+    });
+    controller.borrow_mut().poll_vision(&window);
+    assert!(controller.borrow().board_editor_visible);
+    assert!(controller.borrow().board_editor_state.flipped());
+    assert_eq!(editor_win.get_fen_text().as_str(), recognized_fen);
+    assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
+    assert!(!controller.borrow().state.board_flipped());
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("Recognized position from clipboard image")
+    );
+    assert_eq!(window.get_status_banner_action_label().as_str(), "");
+
+    // Clicking Load Position carries the recognized Black-bottom orientation into MainWindow
+    // so the rendered 64 squares match the Board Editor without rotating 180°.
+    let editor_squares_before: Vec<(i32, i32, bool, SharedString, SharedString)> = (0..64)
+        .map(|i| {
+            let sq = editor_win.get_squares().row_data(i).expect("editor square");
+            (sq.col, sq.row, sq.has_piece, sq.rank_label, sq.file_label)
+        })
+        .collect();
+    editor_win.invoke_load_position_requested();
+    assert!(!controller.borrow().board_editor_visible);
+    assert!(controller.borrow().state.board_flipped());
+    assert!(window.get_menu_board_flipped());
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        recognized_fen
+    );
+    let main_squares_after: Vec<(i32, i32, bool, SharedString, SharedString)> = (0..64)
+        .map(|i| {
+            let sq = window.get_squares().row_data(i).expect("main square");
+            (sq.col, sq.row, sq.has_piece, sq.rank_label, sq.file_label)
+        })
+        .collect();
+    assert_eq!(main_squares_after, editor_squares_before);
+
+    // 5. Browser-style "Copy Image" (non-chess URL text + RGBA bitmap) falls back to bitmap.
+    *clip_text.borrow_mut() = Some("https://cdn.example.com/diagrams/puzzle.png".to_owned());
+    *clip_image.borrow_mut() = Some(sample_bitmap.clone());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert_eq!(vision_requests.borrow().len(), 3);
+    assert!(matches!(
+        vision_requests.borrow()[2],
+        (
+            3,
+            VisionRequest::RecognizeImage {
+                source: VisionImageSource::Clipboard,
+                ..
+            }
+        )
+    ));
+
+    // 6. `File -> Import Position from Image...` opens image picker, feeds chosen file into
+    //    `VisionWorker`, and surfaces worker failure in the error banner.
+    window.invoke_menu_action(SharedString::from(MenuCommand::ImportImage.as_id()));
+    assert_eq!(
+        file_requests.borrow().last(),
+        Some(&FileIoRequest::OpenImageDialog { initial_dir: None })
+    );
+    let chosen = PathBuf::from("/tmp/scanned_book.webp");
+    file_events.borrow_mut().push(FileIoEvent::ImagePathPicked {
+        path: chosen.clone(),
+    });
+    controller.borrow_mut().poll_file_io(&window);
+    assert_eq!(vision_requests.borrow().len(), 4);
+    assert_eq!(
+        vision_requests.borrow()[3],
+        (
+            4,
+            VisionRequest::RecognizeFile {
+                path: chosen.clone()
+            }
+        )
+    );
+    vision_events.borrow_mut().push(VisionEvent::Failed {
+        request_id: 4,
+        source: VisionImageSource::File(chosen),
+        image: None,
+        board_not_found: true,
+        error: "No chessboard detected in scanned_book.webp".to_owned(),
+    });
+    controller.borrow_mut().poll_vision(&window);
+    assert!(window.get_status_banner_is_error());
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("No chessboard detected")
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
+    use luft_vision::{
+        BoardOrientation, OrientationEstimate, PieceClass, RepairReason, SideToMoveInference,
+        SquareRecognition,
+    };
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct VisionM126Platform;
+    impl slint::platform::Platform for VisionM126Platform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(VisionM126Platform));
+
+    let dir = std::env::temp_dir().join(format!(
+        "luft_m126_vision_review_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp config dir");
+    let cfg = ConfigStore::load_from_path(dir.join("config.toml"));
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+
+    let clip_text = Rc::new(RefCell::new(None::<String>));
+    let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+    let clip_image_reads = Rc::new(RefCell::new(0usize));
+    let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+    let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+    let vision_cancels = Rc::new(RefCell::new(0usize));
+
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            cfg,
+            Box::new(RecordingClipboard {
+                writes: Rc::default(),
+                next_read: Rc::clone(&clip_text),
+                read_count: Rc::default(),
+                next_image: Rc::clone(&clip_image),
+                image_read_count: Rc::clone(&clip_image_reads),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::clone(&vision_requests),
+            Rc::clone(&vision_events),
+            Rc::clone(&vision_cancels),
+        ))),
+    ));
+
+    let window = MainWindow::new().expect("MainWindow must instantiate");
+    let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let full_screen_img = Arc::new(
+        RgbaImage::from_rgba(400, 300, vec![160u8; 400 * 300 * 4])
+            .expect("valid 400x300 test screenshot"),
+    );
+
+    // 1. Pasting an image where Stage 1 returns `BoardNotFound` with decoded image routes
+    //    directly into `BoardEditorWindow` with the interactive Adjust Crop overlay open.
+    *clip_image.borrow_mut() = Some((*full_screen_img).clone());
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert_eq!(vision_requests.borrow().len(), 1);
+    vision_events.borrow_mut().push(VisionEvent::Failed {
+        request_id: 1,
+        source: VisionImageSource::Clipboard,
+        image: Some(Arc::clone(&full_screen_img)),
+        board_not_found: true,
+        error: "No chessboard detected in clipboard image".to_owned(),
+    });
+    controller.borrow_mut().poll_vision(&window);
+
+    assert!(controller.borrow().board_editor_visible);
+    assert!(editor_win.get_vision_review_active());
+    assert!(editor_win.get_vision_board_not_found());
+    assert!(editor_win.get_crop_overlay_open());
+    assert!(!editor_win.get_crop_can_recognize());
+    assert!(!editor_win.get_vision_can_rotate());
+
+    // 2. Dragging a rectangle over the crop canvas enables Recognize Crop and dispatches
+    //    `VisionRequest::RecognizeCrop` with exact pixel coordinates.
+    editor_win.invoke_crop_pointer_down(0.25, 0.20);
+    editor_win.invoke_crop_pointer_move(0.75, 0.80);
+    editor_win.invoke_crop_pointer_up(0.75, 0.80);
+    assert!(editor_win.get_crop_has_selection());
+    assert!(editor_win.get_crop_can_recognize());
+
+    editor_win.invoke_crop_recognize_requested();
+    assert!(!editor_win.get_crop_overlay_open());
+    assert!(editor_win.get_vision_busy());
+    assert_eq!(vision_requests.borrow().len(), 2);
+    assert_eq!(
+        vision_requests.borrow()[1],
+        (
+            2,
+            VisionRequest::RecognizeCrop {
+                source: VisionImageSource::Clipboard,
+                image: Arc::clone(&full_screen_img),
+                rect: BoardRect {
+                    x: 100,
+                    y: 60,
+                    width: 200,
+                    height: 180,
+                },
+                options: PostprocessOptions::default(),
+            }
+        )
+    );
+
+    // 3. Completing crop recognition populates Board Editor with highlights, orientation notice,
+    //    thumbnail, and clears busy state.
+    let recognized_fen = "4k3/8/8/8/8/2N5/8/4K3 w - - 0 1";
+    let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+        .expect("recognized draft");
+    let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+        let sq = Square::ALL[i];
+        let cls = PieceClass::from_piece(draft.piece_at(sq));
+        let is_low = sq == Square::C3;
+        let is_repaired = sq == Square::E8;
+        SquareRecognition {
+            square: sq,
+            raw_class: cls,
+            raw_confidence: if is_low { 0.65 } else { 0.99 },
+            final_class: cls,
+            confidence: if is_low { 0.65 } else { 0.99 },
+            margin: 0.9,
+            repaired: is_repaired,
+            repair_reason: is_repaired.then_some(RepairReason::MissingKingAdded),
+            low_confidence: is_low,
+        }
+    }));
+    let result = RecognitionResult {
+        draft,
+        orientation: OrientationEstimate {
+            orientation: BoardOrientation::WhiteBottom,
+            white_bottom_score: 1.8,
+            black_bottom_score: 1.2,
+            confidence: 0.65,
+            ambiguous: true,
+        },
+        side_to_move: SideToMoveInference::DefaultWhite,
+        squares,
+        overall_confidence: 0.88,
+        localization: None,
+        board_rect: Some(BoardRect {
+            x: 100,
+            y: 60,
+            width: 200,
+            height: 180,
+        }),
+    };
+    vision_events.borrow_mut().push(VisionEvent::Recognized {
+        request_id: 2,
+        source: VisionImageSource::Clipboard,
+        image: Arc::clone(&full_screen_img),
+        result: Box::new(result),
+    });
+    controller.borrow_mut().poll_vision(&window);
+
+    assert!(!editor_win.get_vision_busy());
+    assert!(!editor_win.get_vision_board_not_found());
+    assert!(editor_win.get_vision_orientation_ambiguous());
+    assert_eq!(editor_win.get_vision_low_confidence_count(), 1);
+    assert_eq!(editor_win.get_vision_repaired_count(), 1);
+    assert_eq!(
+        editor_win.get_vision_orientation_label().as_str(),
+        "White at bottom"
+    );
+    assert!(editor_win.get_vision_can_rotate());
+    assert_eq!(editor_win.get_fen_text().as_str(), recognized_fen);
+    let low_count = (0..64)
+        .filter(|&i| {
+            editor_win
+                .get_squares()
+                .row_data(i)
+                .expect("sq")
+                .is_low_confidence
+        })
+        .count();
+    let rep_count = (0..64)
+        .filter(|&i| {
+            editor_win
+                .get_squares()
+                .row_data(i)
+                .expect("sq")
+                .is_repaired
+        })
+        .count();
+    assert_eq!(low_count, 1);
+    assert_eq!(rep_count, 1);
+
+    // 4. Clicking Rotate 180° inverts coordinates & FEN (`c3 -> f6`, `e1 -> d8`, `e8 -> d1`),
+    //    clears ambiguity, and sets orientation to Black at bottom.
+    editor_win.invoke_rotate_180_requested();
+    let rotated_fen = "3K4/8/5N2/8/8/8/8/3k4 w - - 0 1";
+    assert_eq!(editor_win.get_fen_text().as_str(), rotated_fen);
+    assert!(!editor_win.get_vision_orientation_ambiguous());
+    assert_eq!(
+        editor_win.get_vision_orientation_label().as_str(),
+        "Black at bottom"
+    );
+    assert!(controller.borrow().board_editor_state.flipped());
+
+    // 5. Esc closes Adjust Crop overlay without closing the Board Editor window.
+    editor_win.invoke_adjust_crop_requested();
+    assert!(editor_win.get_crop_overlay_open());
+    let is_macos = cfg!(target_os = "macos");
+    assert!(editor_win.invoke_editor_key_pressed(
+        SharedString::from(char::from(SlintKey::Escape).to_string()),
+        false,
+        false,
+        false,
+        false,
+        false,
+    ));
+    assert!(!editor_win.get_crop_overlay_open());
+    assert!(controller.borrow().board_editor_visible);
+
+    // 6. Ctrl+V inside Board Editor supports pasting a clipboard RGBA image bitmap and a
+    //    local image file path cleanly.
+    *clip_text.borrow_mut() = None;
+    *clip_image.borrow_mut() = Some((*full_screen_img).clone());
+    assert!(editor_win.invoke_editor_key_pressed(
+        SharedString::from("v"),
+        !is_macos,
+        is_macos,
+        false,
+        false,
+        false,
+    ));
+    assert_eq!(vision_requests.borrow().len(), 3);
+    assert!(matches!(
+        vision_requests.borrow()[2],
+        (
+            3,
+            VisionRequest::RecognizeImage {
+                source: VisionImageSource::Clipboard,
+                ..
+            }
+        )
+    ));
+    assert!(editor_win.get_vision_busy());
+
+    *clip_text.borrow_mut() = Some("/tmp/another_diagram.png".to_owned());
+    assert!(editor_win.invoke_editor_key_pressed(
+        SharedString::from("v"),
+        !is_macos,
+        is_macos,
+        false,
+        false,
+        false,
+    ));
+    assert_eq!(vision_requests.borrow().len(), 4);
+    assert_eq!(
+        vision_requests.borrow()[3],
+        (
+            4,
+            VisionRequest::RecognizeFile {
+                path: PathBuf::from("/tmp/another_diagram.png")
+            }
+        )
+    );
+
+    // 7. Clicking Load Position commits the rotated position with Black-bottom orientation,
+    //    closes the editor, and cancels the still-in-flight editor vision request.
+    editor_win.invoke_load_position_requested();
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(*vision_cancels.borrow(), 1);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        rotated_fen
+    );
+    assert!(controller.borrow().state.board_flipped());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_load_analyze() {
+    use std::sync::mpsc::{self, Sender};
+
+    use luft_engine::{EngineEvent, EngineIdentity};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct VisionE2ePlatform;
+    impl slint::platform::Platform for VisionE2ePlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(VisionE2ePlatform));
+
+    let dir = std::env::temp_dir().join(format!(
+        "luft_m127_e2e_vision_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp config dir");
+    let mut store = ConfigStore::load_from_path(dir.join("config.toml"));
+    store
+        .upsert_engine_profile(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        })
+        .expect("add stockfish profile");
+
+    let link = RecordingLink::default();
+    type Launched = Vec<(String, Sender<EngineEvent>)>;
+    let launched: Rc<RefCell<Launched>> = Rc::default();
+    let factory: EngineFactory = {
+        let link = link.clone();
+        let launched = Rc::clone(&launched);
+        Box::new(move |profile: &EngineProfile| {
+            let (tx, rx) = mpsc::channel();
+            launched.borrow_mut().push((profile.id.clone(), tx));
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link.clone()),
+                rx,
+            ))
+        })
+    };
+
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+    let clip_text = Rc::new(RefCell::new(None::<String>));
+    let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+    let clip_image_reads = Rc::new(RefCell::new(0usize));
+
+    // Note: intentionally uses the REAL `VisionWorker` wired by `UiController::with_sinks`
+    // (lazy-loading the bundled `assets/models/chess_piece_cnn_v1.lvis` on first paste).
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            store,
+            Box::new(RecordingClipboard {
+                writes: Rc::default(),
+                next_read: Rc::clone(&clip_text),
+                read_count: Rc::default(),
+                next_image: Rc::clone(&clip_image),
+                image_read_count: Rc::clone(&clip_image_reads),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )
+        .with_engine_factory(factory),
+    ));
+
+    let window = MainWindow::new().expect("MainWindow must instantiate");
+    let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow must instantiate");
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let poll_until_vision_idle = |ctrl: &Rc<RefCell<UiController>>, win: &MainWindow| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while ctrl.borrow().active_vision.is_some() {
+            ctrl.borrow_mut().poll_vision(win);
+            if ctrl.borrow().active_vision.is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for real VisionWorker to finish"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/vision");
+
+    // 1. Mock clipboard RGBA bitmap (full-screen cluttered green board) -> Smart Paste ->
+    //    real off-thread `VisionWorker` -> opens `BoardEditorWindow` with recognized FEN.
+    let cluttered_img = RgbaImage::from_file(fixtures_dir.join("cluttered_fullscreen_green.png"))
+        .expect("decode cluttered fixture");
+    let start_fen = controller.borrow().state.current_position().to_fen();
+    *clip_image.borrow_mut() = Some(cluttered_img);
+
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    assert!(controller.borrow().active_vision.is_some());
+    assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        start_fen
+    );
+
+    poll_until_vision_idle(&controller, &window);
+
+    let expected_cluttered_fen =
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1";
+    assert!(controller.borrow().board_editor_visible);
+    assert!(editor_win.get_vision_review_active());
+    assert!(!editor_win.get_vision_busy());
+    assert!(!editor_win.get_vision_board_not_found());
+    assert!(!editor_win.get_vision_orientation_ambiguous());
+    assert!(editor_win.get_position_valid());
+    assert_eq!(editor_win.get_fen_text().as_str(), expected_cluttered_fen);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        start_fen,
+        "main board must remain unchanged until user commits in Board Editor"
+    );
+
+    // 2. Click `Load & Analyze`: loads recognized position into MainWindow and starts engine.
+    editor_win.invoke_load_and_analyze_requested();
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        expected_cluttered_fen
+    );
+    assert!(!controller.borrow().state.board_flipped());
+    assert!(controller.borrow().state.analysis_enabled());
+    assert_eq!(launched.borrow().len(), 1);
+
+    let engine_tx = launched.borrow()[0].1.clone();
+    engine_tx
+        .send(EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 127,
+                name: Some("Stockfish 17".to_owned()),
+                author: None,
+                kind: EngineKind::AlphaBeta,
+                options: Vec::new(),
+                show_hidden: false,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        })
+        .expect("send Ready");
+    controller.borrow_mut().poll_engine(&window);
+    let sent = link.take();
+    assert!(
+        sent.iter()
+            .any(|line| line == &format!("position fen {expected_cluttered_fen}")),
+        "expected engine to search recognized FEN, got: {sent:?}"
+    );
+    assert!(
+        sent.iter().any(|line| line.starts_with("go ")),
+        "expected engine `go` after Load & Analyze, got: {sent:?}"
+    );
+
+    // 3. Pasting a non-board bitmap triggers real Stage 1 `BoardNotFound` -> opens
+    //    Board Editor directly in Adjust Crop overlay without disrupting the main board.
+    let mut non_board_rgba = Vec::with_capacity(320 * 240 * 4);
+    for y in 0..240_u32 {
+        for x in 0..320_u32 {
+            non_board_rgba.extend_from_slice(&[
+                ((x * 255) / 320) as u8,
+                ((y * 255) / 240) as u8,
+                120,
+                255,
+            ]);
+        }
+    }
+    *clip_image.borrow_mut() =
+        Some(RgbaImage::from_rgba(320, 240, non_board_rgba).expect("valid gradient"));
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    poll_until_vision_idle(&controller, &window);
+
+    assert!(controller.borrow().board_editor_visible);
+    assert!(editor_win.get_vision_board_not_found());
+    assert!(editor_win.get_crop_overlay_open());
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        expected_cluttered_fen
+    );
+    assert!(controller.borrow().state.analysis_enabled());
+
+    // 4. Pasting a hatched book diagram directly inside Board Editor (`Ctrl+V` / `Cmd+V`)
+    //    recognizes it cleanly, exits crop mode, and `Load Position` pauses analysis.
+    let book_img = RgbaImage::from_file(fixtures_dir.join("book_diagram_hatched.png"))
+        .expect("decode book diagram fixture");
+    *clip_image.borrow_mut() = Some(book_img);
+    let is_macos = cfg!(target_os = "macos");
+    assert!(editor_win.invoke_editor_key_pressed(
+        SharedString::from("v"),
+        !is_macos,
+        is_macos,
+        false,
+        false,
+        false,
+    ));
+    poll_until_vision_idle(&controller, &window);
+
+    let expected_book_fen = "8/5pk1/6p1/3P3p/2Q4P/6P1/5PK1/4q3 w - - 0 1";
+    assert!(!editor_win.get_crop_overlay_open());
+    assert!(!editor_win.get_vision_board_not_found());
+    assert_eq!(editor_win.get_fen_text().as_str(), expected_book_fen);
+
+    editor_win.invoke_load_position_requested();
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        expected_book_fen
+    );
+    assert!(!controller.borrow().state.analysis_enabled());
+
+    // 5. Enabling Fast image paste lets a generous-margin dashboard screenshot
+    //    (`small_board_corner.png`) run through the real `VisionWorker` and load straight
+    //    onto `MainWindow` without opening `BoardEditorWindow`.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::UpdatePreference(PreferenceUpdate::FastImagePaste(true)),
+    );
+    let corner_img = RgbaImage::from_file(fixtures_dir.join("small_board_corner.png"))
+        .expect("decode small_board_corner fixture");
+    *clip_image.borrow_mut() = Some(corner_img);
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    poll_until_vision_idle(&controller, &window);
+
+    let expected_corner_fen =
+        "r2q1rk1/ppp2ppp/2np1n2/2b1p3/2B1P1b1/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1";
+    assert!(
+        !controller.borrow().board_editor_visible,
+        "fast image paste on a high-confidence generous-margin screenshot must skip Board Editor"
+    );
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        expected_corner_fen
+    );
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("Loaded position from clipboard image")
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_when_uncertain() {
+    use luft_vision::{
+        BoardOrientation, OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+    };
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct FastPastePlatform;
+    impl slint::platform::Platform for FastPastePlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+        {
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            win.set_size(slint::PhysicalSize::new(1020, 700));
+            Ok(win as Rc<dyn slint::platform::WindowAdapter>)
+        }
+    }
+    let _ = slint::platform::set_platform(Box::new(FastPastePlatform));
+
+    let dir = std::env::temp_dir().join(format!(
+        "luft_fast_image_paste_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp config dir");
+    let cfg_path = dir.join("config.toml");
+    let store = ConfigStore::load_from_path(cfg_path.clone());
+    assert!(
+        !store.config().general.fast_image_paste,
+        "fast_image_paste must default to false"
+    );
+
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+    let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+    let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+    let vision_events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+    let vision_cancels = Rc::new(RefCell::new(0usize));
+
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            store,
+            Box::new(RecordingClipboard {
+                writes: Rc::default(),
+                next_read: Rc::default(),
+                read_count: Rc::default(),
+                next_image: Rc::clone(&clip_image),
+                image_read_count: Rc::default(),
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::clone(&vision_requests),
+            Rc::clone(&vision_events),
+            Rc::clone(&vision_cancels),
+        ))),
+    ));
+
+    let window = MainWindow::new().expect("MainWindow");
+    let pref = PreferencesWindow::new().expect("PreferencesWindow");
+    let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow");
+    controller.borrow_mut().preferences = Some(pref.as_weak());
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    controller
+        .borrow_mut()
+        .sync_preferences(&pref, false, false);
+
+    assert!(!pref.get_fast_image_paste());
+
+    // Toggle Fast image paste ON in Preferences -> persists to config.toml live.
+    pref.invoke_fast_image_paste_toggled(true);
+    assert!(pref.get_fast_image_paste());
+    let reloaded = luft::load_config_from_path(&cfg_path);
+    assert!(reloaded.config.general.fast_image_paste);
+
+    let sample_img =
+        Arc::new(RgbaImage::from_rgba(64, 64, vec![140u8; 64 * 64 * 4]).expect("rgba"));
+    *clip_image.borrow_mut() = Some((*sample_img).clone());
+
+    let make_result =
+        |fen: &str, orientation: BoardOrientation, ambiguous: bool, low_sq: Option<Square>| {
+            let draft =
+                luft_core::PositionDraft::from_fen(fen, CastlingMode::Standard).expect("valid fen");
+            let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
+                let sq = Square::ALL[i];
+                let cls = PieceClass::from_piece(draft.piece_at(sq));
+                let is_low = low_sq == Some(sq);
+                let conf = if is_low { 0.62 } else { 0.99 };
+                SquareRecognition {
+                    square: sq,
+                    raw_class: cls,
+                    raw_confidence: conf,
+                    final_class: cls,
+                    confidence: conf,
+                    margin: 0.95,
+                    repaired: false,
+                    repair_reason: None,
+                    low_confidence: is_low,
+                }
+            }));
+            RecognitionResult {
+                draft,
+                orientation: OrientationEstimate {
+                    orientation,
+                    white_bottom_score: 9.0,
+                    black_bottom_score: 0.5,
+                    confidence: if ambiguous { 0.55 } else { 0.99 },
+                    ambiguous,
+                },
+                side_to_move: SideToMoveInference::DefaultWhite,
+                squares,
+                overall_confidence: if low_sq.is_some() { 0.84 } else { 0.99 },
+                localization: None,
+                board_rect: None,
+            }
+        };
+
+    // 1. High-confidence paste loads straight onto MainWindow (preserving Black-bottom flip)
+    //    WITHOUT opening Board Editor.
+    let fast_fen = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1";
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    vision_events.borrow_mut().push(VisionEvent::Recognized {
+        request_id: 1,
+        source: VisionImageSource::Clipboard,
+        image: Arc::clone(&sample_img),
+        result: Box::new(make_result(
+            fast_fen,
+            BoardOrientation::BlackBottom,
+            false,
+            None,
+        )),
+    });
+    controller.borrow_mut().poll_vision(&window);
+
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        fast_fen
+    );
+    assert!(controller.borrow().state.board_flipped());
+    assert!(window.get_menu_board_flipped());
+    assert!(
+        window
+            .get_status_banner_text()
+            .as_str()
+            .contains("Loaded position from clipboard image")
+    );
+
+    // 2. Uncertain (low-confidence square) paste falls back to opening Board Editor without
+    //    overwriting the main board.
+    let uncertain_fen = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
+    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    vision_events.borrow_mut().push(VisionEvent::Recognized {
+        request_id: 2,
+        source: VisionImageSource::Clipboard,
+        image: Arc::clone(&sample_img),
+        result: Box::new(make_result(
+            uncertain_fen,
+            BoardOrientation::WhiteBottom,
+            false,
+            Some(Square::D4),
+        )),
+    });
+    controller.borrow_mut().poll_vision(&window);
+
+    assert!(controller.borrow().board_editor_visible);
+    assert_eq!(editor_win.get_fen_text().as_str(), uncertain_fen);
+    assert_eq!(editor_win.get_vision_low_confidence_count(), 1);
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        fast_fen,
+        "uncertain fallback must leave main board intact until reviewed"
+    );
+
+    // Toggle Fast image paste back OFF -> persists false.
+    pref.invoke_fast_image_paste_toggled(false);
+    assert!(!pref.get_fast_image_paste());
+    let reloaded = luft::load_config_from_path(&cfg_path);
+    assert!(!reloaded.config.general.fast_image_paste);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
