@@ -1,8 +1,8 @@
-# Handoff: 2026-12-22, M19.6 done, milestone review open
+# Handoff: 2026-12-22, M19 complete, v0.1.13 prepared
 
 ## State
-- Milestone: **M19: Learn from Your Games**. All tasks are done; the milestone gate waits for the user's review. No next milestone is planned yet.
-- Latest release: **v0.1.12** (M18), published.
+- Milestone: **M19: Learn from Your Games**, complete and reviewed by the user. No later milestone is planned in `ROADMAP.md`.
+- Release: **v0.1.13** (M19) is committed locally, not pushed. Push `main`, wait until CI is green on all three systems, then push the tag `v0.1.13`; the release workflow publishes it. Check with `gh release view v0.1.13`.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## What landed (M19.5, M19.6)
@@ -11,17 +11,14 @@
 - `SearchRequest::min_multipv` (`crates/engine/src/search.rs`) raises `MultiPV` for one search; `SearchMachine` sets it back.
 - `UiController::retry_analysis` is present while an engine runs only for the session; it is shut down with it.
 
-## Not yet released
+## In this release
 - M19.1 to M19.6, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
-
-## Visual checks
-- M19.5: the user confirmed the visual check in the real window (2026-12-22). Game for it: `tests/fixtures/retry_check.pgn`.
-- M19.6: checked in the real app without a display (Stockfish, Lc0). **The user has not looked at it yet:** run `target/release/luft tests/fixtures/retry_check.pgn`, press `F`, `R`. Pawn d7-d5 stays for about 1 s, then goes back; queen d8-e7 stays, without an arrow, until `Space`; `Space` again shows a solution with an arrow; `Esc` returns to the start position.
+- The user confirmed all visual checks of M19. Game for trying it: `tests/fixtures/retry_check.pgn` (`F`, then `R`).
 - The installed `~/.local/bin/luft` is older and has no retry.
 - Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next
-- The user checks M19.6. Then: a release (v0.1.13), or planning the next milestone.
+- Publish v0.1.13 if that has not happened (needs an explicit push from the user), then plan the next milestone with the user.
 
 ## Open issues and gotchas
 - `luft` has no `--version`: unknown options only warn, and the window opens.
