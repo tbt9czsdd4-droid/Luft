@@ -1,31 +1,32 @@
-# Handoff: 2026-12-22, M19.4 done
+# Handoff: 2026-12-22, M19.5 done, milestone review open
 
 ## State
-- Milestone: **M19: Learn from Your Games**, planned and approved by the user. M19.1 to M19.4 are done, M19.5 is next and the last task.
+- Milestone: **M19: Learn from Your Games**. All tasks are done; the milestone gate waits for the user's review. No next milestone is planned yet.
 - Latest release: **v0.1.12** (M18), published.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
-## What landed (M19.4)
-- Start with the Retry button in the report strip or `R` (`Action::RetryBottomSide`). Card: `project_retry_card` in `crates/app/src/retry.rs`, `RetryPanel` in `ui/main.slint`, synced in `controller/retry.rs`.
-- `RetrySession::redirect` decides what each action does during a session; `answer_from_board` in `state.rs` turns board moves into `AnswerRetry`.
-- The engine pauses during a session; position, move filter, and threat come back on `Esc`.
+## What landed (M19.5)
+- `RetrySession::wanted_search` (`crates/app/src/retry.rs`) names the search a session needs; `controller/retry.rs` builds it and hands back the result, `sync_engine` runs it.
+- `SearchRequest::min_multipv` (`crates/engine/src/search.rs`) raises `MultiPV` for one search; `SearchMachine` sets it back.
+- `UiController::retry_analysis` is present while an engine runs only for the session; it is shut down with it.
+- `MultiPV` slots in `NodeAnalysis` trade places instead of listing a move twice.
 
 ## Not yet released
-- M19.1 to M19.4, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
+- M19.1 to M19.5, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Visual checks
-- M19.4: the user confirmed the retry card and answers in the real window (2026-12-22). Game for it: `tests/fixtures/retry_check.pgn` (3 mistakes per side).
-- The installed `~/.local/bin/luft` is older and has no retry; run `target/release/luft` for visual checks.
+- M19.5 was checked in the real app without a display (Stockfish, Lc0, no engine, broken engine). **The user has not looked at it yet.** Run `target/release/luft tests/fixtures/retry_check.pgn`, press `F`, then `R`:
+  - `d7d5`: "Checking d5…", after about 1 s "d5 is not good enough. Try again."
+  - `Qe7`: "Qe7 is good too! The best move was g6.", with an arrow and its line.
+  - `Esc`: back at the start position, engine off.
+- The installed `~/.local/bin/luft` is older and has no retry.
 - Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next
-- **M19.5**: accept other good moves with one short `searchmoves` search. No open user decisions.
-- `sync_engine` stops every search while `state.retry()` is set; the comparison search needs its own way in. `answer` judges at once, so a "checking" status is needed in `RetryStatus`.
-- `RetryStatus::Found` already carries its own line for answers other than the best move; the card text "is the best move!" must change for those.
-- `RetrySession::new` skips mistakes without a known best move; the card must say when only the known best move is accepted.
-- Then the milestone gate: check the "Done when" line, summarise, and wait for the user's review.
+- The user reviews M19. Then: a release (v0.1.13), or planning the next milestone.
 
 ## Open issues and gotchas
+- `luft` has no `--version`: unknown options only warn, and the window opens.
 - `cargo clippy --all-targets` covers only `crates/app`. On `luft-core` it reports three older errors in `crates/core/tests/pgn_fixtures.rs`.
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tools `take_screenshot`, `dispatch_key_event`, and `drag_element` work there.
 - Tests must not search the real computer: `UiController::with_sinks` uses `NoEngineFinder`; script one with `with_engine_finder`.

@@ -221,6 +221,7 @@ fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
             castling_mode: CastlingMode::Standard,
             limit: SearchLimit::Infinite,
             searchmoves: Vec::new(),
+            min_multipv: None,
             kind: SearchKind::Normal,
         }));
         let search = machine

@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use luft_engine::{
     BatchCoordinator, BatchEvent, BatchState, EngineError, EngineEvent, EngineIdentity,
-    EngineProcess, EngineSpec, EngineWaker, SearchAction, SearchConfig, SearchMachine,
+    EngineProcess, EngineSpec, EngineWaker, SearchAction, SearchConfig, SearchEnd, SearchMachine,
     SearchRequest, SearchState, UciLogEntry, VerboseTarget, probe_engine,
 };
 
@@ -50,6 +50,8 @@ pub struct DrainReport {
     pub search_started: bool,
     /// The newest search reported at least one line, or ended.
     pub result_received: bool,
+    /// The wanted search ended by itself, at its limit.
+    pub search_completed: bool,
     /// Engine events handled.
     pub events_handled: usize,
     /// The per-drain limit was reached: more events may be waiting.
@@ -95,11 +97,7 @@ impl EngineSession {
             );
         }
         let mut spec = EngineSpec::new(profile.path.clone(), profile.args.clone());
-        spec.options = profile
-            .uci_options
-            .iter()
-            .map(|(name, value)| (name.clone(), value.to_uci_value()))
-            .collect();
+        spec.options = profile.uci_option_values();
         spec.kind_override = profile.kind.forced_kind();
         spec.io_logging = io_logging;
         let (process, events) = EngineProcess::spawn_with_waker(spec, waker)?;
@@ -114,7 +112,7 @@ impl EngineSession {
     ) -> Self {
         let config = SearchConfig {
             analysis_defaults: profile.nibbler_defaults,
-            profile_option_names: profile.uci_options.keys().cloned().collect(),
+            profile_options: profile.uci_option_values(),
             ..SearchConfig::default()
         };
         Self {
@@ -412,6 +410,13 @@ impl EngineSession {
                     let started = matches!(action, SearchAction::Started { .. });
                     report.search_started |= started;
                     report.result_received = !started;
+                    report.search_completed = matches!(
+                        action,
+                        SearchAction::Ended {
+                            end: SearchEnd::Completed { .. },
+                            ..
+                        }
+                    );
                 }
                 SearchAction::Info(_) | SearchAction::VerboseStats(_) => {
                     let changed = cache.apply(&action).is_some();

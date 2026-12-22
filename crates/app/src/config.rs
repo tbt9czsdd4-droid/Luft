@@ -202,6 +202,14 @@ impl EngineProfile {
         self.node_limit.filter(|&nodes| nodes > 0)
     }
 
+    /// The profile's UCI options as (name, value) pairs for the engine.
+    pub fn uci_option_values(&self) -> Vec<(String, String)> {
+        self.uci_options
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_uci_value()))
+            .collect()
+    }
+
     /// Best non-empty display label for UI lists (`name` -> `id` -> executable filename -> `"Engine"`).
     pub fn display_name(&self) -> &str {
         if !self.name.trim().is_empty() {

@@ -1129,12 +1129,10 @@ impl UiController {
                             }
                             match value {
                                 Some(val) => {
-                                    let report = if let Some(session) = &mut self.engine {
-                                        session.set_option(
-                                            name,
-                                            &val.to_uci_value(),
-                                            &mut self.analysis,
-                                        )
+                                    let report = if let Some((session, analysis)) =
+                                        self.engine_and_analysis()
+                                    {
+                                        session.set_option(name, &val.to_uci_value(), analysis)
                                     } else {
                                         DrainReport::default()
                                     };

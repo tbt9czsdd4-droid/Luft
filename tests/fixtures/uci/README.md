@@ -27,3 +27,9 @@ Raw engine stdout (GUI commands not included), recorded 2026-12-16 for the parse
   Stockfish: `UCI_ShowWDL true`, `MultiPV 3`, `go depth 12` / `go depth 8`. Lc0 (BT4 net, CUDA):
   `VerboseMoveStats`, `UCI_ShowWDL` = true, `MultiPV 3`, `SmartPruningFactor 0`, `go nodes 400` /
   `go nodes 100`; its verbose stats still list the unfocused moves with `N: 0`.
+- `stockfish19_retry_compare.txt` / `lc0_v033_retry_compare.txt`: recorded 2026-12-22 for the retry
+  tests (M19.5) in `crates/app/src/tests/retry.rs`; `id name` plus the output of two searches in the
+  same position after `f1c4` as above, each comparing one answer with the best move `g7g6`:
+  `go movetime 1000 searchmoves d8e7 g7g6` (good enough) and `searchmoves d7d5 g7g6` (too weak).
+  Options as above, but `MultiPV 2`. Stockfish ends with a bound for one of the two moves, as its time
+  runs out within an iteration. Lc0 is trimmed to its last iteration.

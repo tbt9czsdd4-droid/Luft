@@ -322,16 +322,12 @@ impl UiController {
                 self.handle_engine_report(&report, window);
             }
             let mut spec = EngineSpec::new(profile.path.clone(), profile.args.clone());
-            spec.options = profile
-                .uci_options
-                .iter()
-                .map(|(name, value)| (name.clone(), value.to_uci_value()))
-                .collect();
+            spec.options = profile.uci_option_values();
             spec.kind_override = profile.kind.forced_kind();
             spec.io_logging = self.state.engine_io_logging();
             let search_config = SearchConfig {
                 analysis_defaults: profile.nibbler_defaults,
-                profile_option_names: profile.uci_options.keys().cloned().collect(),
+                profile_options: spec.options.clone(),
                 ..SearchConfig::default()
             };
             let (runner, events) = match BatchRunner::spawn(

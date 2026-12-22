@@ -884,6 +884,7 @@ mod tests {
         retrying.apply(Action::StartRetry {
             side: luft_core::Color::Black,
             analysed: crate::AnalysedLines::new(),
+            has_engine: false,
         });
         let retry_menu = project_menu_state(&retrying);
         for cmd in [

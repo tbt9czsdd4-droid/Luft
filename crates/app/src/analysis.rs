@@ -140,13 +140,19 @@ impl NodeAnalysis {
         &mut self.lines[index]
     }
 
+    /// The line of slot `multipv`, about to be updated for `first_move`. If that move has another
+    /// slot, the two lines trade places, so that the move losing its slot keeps its last result:
+    /// a search that ends within an iteration may not report it again.
     fn slot_mut(&mut self, multipv: u32, first_move: &str) -> &mut AnalysisLine {
-        let index = match self
-            .lines
-            .iter()
-            .position(|l| l.multipv.unwrap_or(1) == multipv)
-        {
-            Some(index) => index,
+        let slot = |l: &AnalysisLine| l.multipv.unwrap_or(1);
+        let index = match self.lines.iter().position(|l| slot(l) == multipv) {
+            Some(index) => match self.lines.iter().position(|l| l.first_move == first_move) {
+                Some(known) if known != index => {
+                    self.lines[index].multipv = self.lines[known].multipv;
+                    known
+                }
+                _ => index,
+            },
             None => {
                 self.lines.push(AnalysisLine::new(first_move));
                 self.lines.len() - 1
@@ -1107,7 +1113,7 @@ mod tests {
             search,
             "info depth 10 seldepth 14 multipv 2 score cp 20 pv d2d4 d7d5",
         ));
-        // A new best move at the next depth replaces slot 1 rather than adding a line.
+        // A new best move at the next depth takes slot 1; the old one keeps its result in slot 2.
         cache.apply(&info(
             node,
             search,
@@ -1125,7 +1131,7 @@ mod tests {
             .iter()
             .map(|l| l.pv.join(" "))
             .collect();
-        assert_eq!(ranked, ["d2d4 g8f6", "d2d4 d7d5"]);
+        assert_eq!(ranked, ["d2d4 g8f6", "e2e4 e7e5"]);
         assert_eq!((analysis.depth, analysis.seldepth), (Some(11), Some(15)));
         assert_eq!(analysis.nps, Some(900_000));
         assert!(analysis.running);

@@ -99,7 +99,9 @@ export struct SideReportLine {
 export struct RetryCard {
     title: string,
     prompt: string,
-    // 0 = none, 1 = wrong answer, 2 = found, 3 = solution shown
+    // Limits of the check; usually empty.
+    note: string,
+    // 0 = none, 1 = wrong answer, 2 = found, 3 = solution shown or engine at work
     feedback-kind: int,
     feedback: string,
     // Solution line; empty while the mistake is open.
@@ -694,6 +696,13 @@ component RetryPanel inherits Rectangle {
                     color: #f1f5f9;
                     font-size: 14px;
                     font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                if root.card.note != "" : Text {
+                    text: root.card.note;
+                    color: #94a3b8;
+                    font-size: 11px;
                     wrap: word-wrap;
                 }
 

@@ -157,8 +157,9 @@ pub use preferences::{
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
 pub use retry::{
-    AnalysedLines, RetryCardView, RetryFeedback, RetryMistake, RetrySession, RetryStatus,
-    RetryUnavailable, project_retry_card,
+    AnalysedLine, AnalysedLines, MIN_ANALYSED_VISITS, MIN_COMPARED_VISITS, Rejection,
+    RetryCardView, RetryFeedback, RetryMistake, RetrySearch, RetrySession, RetryStatus,
+    RetryUnavailable, analysed_lines, project_retry_card,
 };
 pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_note};
 pub use themes::{

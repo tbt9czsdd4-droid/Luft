@@ -466,6 +466,7 @@ impl LineSnapshot {
                         castling_mode: self.castling_mode,
                         limit: search_limit,
                         searchmoves: Vec::new(),
+                        min_multipv: None,
                         kind: SearchKind::Normal,
                     },
                 });

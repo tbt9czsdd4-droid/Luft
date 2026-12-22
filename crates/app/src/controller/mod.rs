@@ -204,6 +204,7 @@ impl UiController {
             engine_log_model_initialized: false,
             banner_action: None,
             analysis: AnalysisCache::new(),
+            retry_analysis: None,
             last_analysis_engine_name: None,
             game_analysis_form: GameAnalysisForm::default(),
             active_batch: None,
@@ -559,7 +560,9 @@ impl UiController {
                 Effect::SyncRetry => {
                     self.sync_retry_card(window);
                     self.handle_eval_graph_unhover(window);
-                    self.analysis.clear_restricted();
+                    if !self.awaits_retry_search() {
+                        self.analysis.clear_restricted();
+                    }
                     self.analysis.clear_threat();
                     self.line_hover = None;
                     self.preview = None;
@@ -598,12 +601,13 @@ impl UiController {
                     });
                 }
                 Effect::PressEngineButton { profile_id, name } => {
-                    let triggered_name = if let Some(session) = &mut self.engine
+                    let triggered_name = if let Some((session, analysis)) =
+                        self.engine_and_analysis()
                         && session.profile_id() == profile_id
                         && session.is_ready()
                     {
                         let engine_name = session.display_name().to_owned();
-                        let report = session.set_option(name, "", &mut self.analysis);
+                        let report = session.set_option(name, "", analysis);
                         self.handle_engine_report(&report, window);
                         needs_analysis_view = true;
                         Some(engine_name)
@@ -814,8 +818,8 @@ impl UiController {
         if game_replaced {
             // `NodeId`s restart in a new tree: cached analysis no longer applies.
             self.analysis.clear();
-            if let Some(session) = &mut self.engine {
-                let report = session.new_game(&mut self.analysis);
+            if let Some((session, analysis)) = self.engine_and_analysis() {
+                let report = session.new_game(analysis);
                 self.handle_engine_report(&report, window);
             }
         }

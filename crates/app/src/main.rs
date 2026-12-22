@@ -527,6 +527,9 @@ struct UiController {
     /// Optional quick action attached to the current status/error banner.
     banner_action: Option<BannerAction>,
     analysis: AnalysisCache,
+    /// Present while `engine` was started only for the running retry session: takes its results,
+    /// so that `analysis` stays as it was, and marks the engine to be shut down afterwards.
+    retry_analysis: Option<AnalysisCache>,
     /// Engine name that populated `analysis` when no interactive `EngineSession` is active.
     last_analysis_engine_name: Option<String>,
     /// Persistent session form values for the Whole-Game Analysis dialog.

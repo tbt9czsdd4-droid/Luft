@@ -188,10 +188,12 @@ pub enum Action {
     RetryMistakes(Color),
     /// Retry the mistakes of the side at the bottom of the board (`R`).
     RetryBottomSide,
-    /// Start the retry session of `side`; `analysed` holds the best lines of the engine analysis.
+    /// Start the retry session of `side`; `analysed` holds the lines of the engine analysis, and
+    /// `has_engine` says whether an engine can judge other answers.
     StartRetry {
         side: Color,
         analysed: AnalysedLines,
+        has_engine: bool,
     },
     /// Answer the open mistake with a move in UCI notation, without playing it in the game.
     AnswerRetry(String),

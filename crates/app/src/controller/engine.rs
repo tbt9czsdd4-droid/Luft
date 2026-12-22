@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use luft::{
-    Action, AnimationPolicy, DrainReport, ENGINE_REPAINT_INTERVAL, EngineProbeKey, EngineProfile,
-    EngineSession, MAX_EVENTS_PER_DRAIN, PreferenceUpdate, UciOptionValue, inferred_engine_kind,
-    nibbler_default_for_option,
+    Action, AnalysisCache, AnimationPolicy, DrainReport, ENGINE_REPAINT_INTERVAL, EngineProbeKey,
+    EngineProfile, EngineSession, MAX_EVENTS_PER_DRAIN, PreferenceUpdate, UciOptionValue,
+    inferred_engine_kind, nibbler_default_for_option,
 };
 use luft_core::EngineKind;
 use luft_engine::{BatchEvent, BatchOutcome, SearchLimit, SearchRequest, WakePriority};
@@ -104,25 +104,47 @@ impl UiController {
             return;
         }
         // "Show Threat" runs the engine on its own, even while continuous analysis is off. A retry
-        // session pauses it.
-        let wants_search = (self.state.analysis_enabled() || self.state.show_threat())
-            && self.state.retry().is_none();
+        // session pauses both and only runs its own short searches.
+        let retrying = self.state.retry().is_some();
+        if !retrying {
+            self.stop_retry_engine();
+        }
+        let wants_search = if retrying {
+            self.awaits_retry_search()
+        } else {
+            self.state.analysis_enabled() || self.state.show_threat()
+        };
         if wants_search && self.engine.is_none() {
             self.start_engine(window);
+            if self.engine.is_none() && retrying {
+                self.go_on_without_retry_engine(window);
+                return;
+            }
         }
-        let request = if wants_search {
-            self.search_request()
-        } else {
+        let request = if !wants_search {
             None
+        } else if retrying {
+            self.retry_search_request()
+        } else {
+            self.search_request()
         };
-        if let Some(session) = &mut self.engine {
-            let report = session.set_desired(request, &mut self.analysis);
+        if let Some((session, analysis)) = self.engine_and_analysis() {
+            let report = session.set_desired(request, analysis);
             self.handle_engine_report(&report, window);
         }
         self.sync_analysis_view(window);
         self.sync_engine_arrows(window);
         self.sync_eval_bar(window);
         self.sync_eval_graph(window);
+    }
+
+    /// The running engine and the cache for its results.
+    pub(super) fn engine_and_analysis(
+        &mut self,
+    ) -> Option<(&mut EngineSession, &mut AnalysisCache)> {
+        let session = self.engine.as_mut()?;
+        let analysis = self.retry_analysis.as_mut().unwrap_or(&mut self.analysis);
+        Some((session, analysis))
     }
 
     fn start_engine(&mut self, window: &MainWindow) {
@@ -145,7 +167,11 @@ impl UiController {
         });
         match started {
             Ok(session) => {
-                self.analysis.clear();
+                if self.state.retry().is_some() {
+                    self.retry_analysis = Some(AnalysisCache::new());
+                } else {
+                    self.analysis.clear();
+                }
                 self.engine = Some(session);
                 self.sync_engine_log_window(false);
             }
@@ -223,10 +249,13 @@ impl UiController {
             if let Some(session) = self.engine.take() {
                 session.shutdown_in_background();
             }
-            self.last_analysis_engine_name = None;
+            if self.retry_analysis.take().is_none() {
+                self.last_analysis_engine_name = None;
+            }
             self.state.apply(Action::SetAnalysis(false));
             self.sync_menu(window);
             self.sync_engine_log_window(false);
+            self.go_on_without_retry_engine(window);
         }
         if self.engine.is_none() || self.active_batch.is_some() {
             self.engine_throttle.forget_first_result();
@@ -313,9 +342,9 @@ impl UiController {
         let mut more_pending = false;
         let mut batch_events = Vec::new();
 
-        if let Some(session) = &mut self.engine {
+        if let Some((session, analysis)) = self.engine_and_analysis() {
             let had_identity = session.identity().is_some();
-            let mut report = session.drain(&mut self.analysis);
+            let mut report = session.drain(analysis);
             batch_events.append(&mut report.batch_events);
             drained.events_handled += report.events_handled;
             drained.search_started = report.search_started;
@@ -330,6 +359,9 @@ impl UiController {
                 None
             };
             self.handle_engine_report(&report, window);
+            if report.search_completed && self.awaits_retry_search() {
+                self.finish_retry_search(window);
+            }
             if let Some((profile_id, identity)) = newly_ready {
                 if let Some(profile) = self.config.config().engine_by_id(&profile_id) {
                     let key = EngineProbeKey::from_profile(profile);

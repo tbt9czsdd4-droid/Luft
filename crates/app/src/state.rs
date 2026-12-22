@@ -29,7 +29,7 @@ use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::{PgnStore, SaveToken};
 use crate::preferences::PreferenceUpdate;
-use crate::retry::{AnalysedLines, RetrySession, RetryUnavailable};
+use crate::retry::{AnalysedLine, AnalysedLines, RetrySession, RetryUnavailable};
 use crate::vision_worker::{
     VisionImageSource, format_fast_paste_summary, format_recognition_summary,
 };
@@ -101,7 +101,7 @@ struct ViewBeforeRetry {
 }
 
 /// The retry session together with what it needs from the displayed game.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct ActiveRetry {
     session: RetrySession,
     before: ViewBeforeRetry,
@@ -196,7 +196,8 @@ pub enum Effect {
     /// Collect the best lines of the analysed main-line positions; the UI shell reads them from its
     /// analysis cache and applies [`Action::StartRetry`] for this side.
     RetryMistakes(Color),
-    /// The retry session started, changed, or ended. The engine pauses while there is one.
+    /// The retry session started, changed, or ended. While there is one, the engine only runs the
+    /// searches it asks for.
     SyncRetry,
     /// Active per-position `searchmoves` Focus/Exclude filter changed; clear transient restricted
     /// analysis, re-sync engine search, board arrows, eval bar, and analysis header pill.
@@ -243,7 +244,7 @@ pub enum Effect {
 }
 
 /// Single source of truth for Luft's UI-thread application state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     store: PgnStore,
     current: NodeId,
@@ -1084,7 +1085,11 @@ impl AppState {
             } else {
                 Color::White
             })],
-            Action::StartRetry { side, analysed } => self.start_retry(side, &analysed),
+            Action::StartRetry {
+                side,
+                analysed,
+                has_engine,
+            } => self.start_retry(side, &analysed, has_engine),
             Action::AnswerRetry(uci) => {
                 self.change_retry(|session, tree| session.answer(tree, &uci))
             }
@@ -2174,13 +2179,18 @@ impl AppState {
     }
 
     /// Start retrying the mistakes of `side`, or explain why that is not possible.
-    fn start_retry(&mut self, side: Color, analysed: &AnalysedLines) -> Vec<Effect> {
+    fn start_retry(
+        &mut self,
+        side: Color,
+        analysed: &AnalysedLines,
+        has_engine: bool,
+    ) -> Vec<Effect> {
         if self.batch_run.is_some() {
             return vec![Effect::ShowStatus(
                 "Stop the whole-game analysis before retrying mistakes.".to_owned(),
             )];
         }
-        let session = match RetrySession::new(self.tree(), side, analysed) {
+        let session = match RetrySession::new(self.tree(), side, analysed, has_engine) {
             Ok(session) => session,
             Err(reason) => return vec![Effect::ShowStatus(reason.note(side).to_owned())],
         };
@@ -2213,6 +2223,26 @@ impl AppState {
             Ok(true) => self.show_retry_position(),
             Ok(false) => Vec::new(),
             Err(err) => vec![Effect::SyncRetry, Effect::ShowError(err.to_string())],
+        }
+    }
+
+    /// Hand the result of the search wanted by the retry session to it, best line first.
+    pub fn finish_retry_search(&mut self, lines: Vec<AnalysedLine>) -> Vec<Effect> {
+        let effects = self.change_retry(|session, tree| session.finish_search(tree, lines));
+        self.leave_empty_retry(effects)
+    }
+
+    /// Note that no engine works any more, so a retry session has to go on without one.
+    pub fn retry_engine_lost(&mut self) -> Vec<Effect> {
+        let effects = self.change_retry(|session, _| Ok(session.lose_engine()));
+        self.leave_empty_retry(effects)
+    }
+
+    /// Return to the view before the session if the lost engine left nothing to retry.
+    fn leave_empty_retry(&mut self, effects: Vec<Effect>) -> Vec<Effect> {
+        match &self.retry {
+            Some(retry) if retry.session.total() == 0 => self.stop_retry(),
+            _ => effects,
         }
     }
 
@@ -2595,6 +2625,7 @@ mod tests {
         Action::StartRetry {
             side,
             analysed: AnalysedLines::new(),
+            has_engine: false,
         }
     }
 

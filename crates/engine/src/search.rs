@@ -26,6 +26,7 @@ use crate::process::{EngineEvent, EngineIdentity, setoption_command};
 
 /// GUI-managed UCI option toggled automatically to match the searched position's castling mode.
 const UCI_CHESS960_OPTION: &str = "UCI_Chess960";
+const MULTIPV_OPTION: &str = "MultiPV";
 
 /// Lc0 analysis defaults (Nibbler `forced_lc0_options` + `standard_lc0_options`).
 pub const LC0_ANALYSIS_DEFAULTS: [(&str, &str); 11] = [
@@ -146,6 +147,9 @@ pub struct SearchRequest {
     pub searchmoves: Vec<String>,
     /// Purpose of this search (`Normal`, `Restricted`, or `Threat`).
     pub kind: SearchKind,
+    /// Fewest lines (`MultiPV`) this search has to report. A lower engine setting is raised for
+    /// this search only.
+    pub min_multipv: Option<u32>,
 }
 
 impl SearchRequest {
@@ -171,6 +175,7 @@ impl SearchRequest {
             limit,
             searchmoves: Vec::new(),
             kind: SearchKind::Normal,
+            min_multipv: None,
         }))
     }
 
@@ -233,6 +238,7 @@ impl SearchRequest {
             limit,
             searchmoves: Vec::new(),
             kind: SearchKind::Threat,
+            min_multipv: None,
         })
     }
 
@@ -279,6 +285,13 @@ impl SearchRequest {
                 SearchKind::Restricted
             };
         }
+        self
+    }
+
+    /// Returns a copy of this request that reports at least `lines` lines.
+    #[must_use]
+    pub const fn with_min_multipv(mut self, lines: u32) -> Self {
+        self.min_multipv = Some(lines);
         self
     }
 
@@ -390,8 +403,9 @@ pub enum SearchAction {
 pub struct SearchConfig {
     /// Send Nibbler's analysis defaults on every `Ready` (default `true`).
     pub analysis_defaults: bool,
-    /// Option names set by the user's engine profile; analysis defaults never override them.
-    pub profile_option_names: Vec<String>,
+    /// Options (name, value) set by the user's engine profile; analysis defaults never override
+    /// them.
+    pub profile_options: Vec<(String, String)>,
     /// Keep alpha-beta `lowerbound`/`upperbound` lines (dropped by default, like Nibbler).
     pub accept_bounds: bool,
 }
@@ -400,7 +414,7 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             analysis_defaults: true,
-            profile_option_names: Vec::new(),
+            profile_options: Vec::new(),
             accept_bounds: false,
         }
     }
@@ -433,6 +447,8 @@ pub struct SearchMachine {
     runtime_options: Vec<(String, String)>,
     /// Last `UCI_Chess960` mode synchronized to the current engine process.
     applied_chess960: Option<bool>,
+    /// `MultiPV` raised for a search that needs more lines than the normal setting gives.
+    raised_multipv: Option<i64>,
     next_id: u64,
 }
 
@@ -447,6 +463,7 @@ impl SearchMachine {
             held: Vec::new(),
             runtime_options: Vec::new(),
             applied_chess960: None,
+            raised_multipv: None,
             next_id: 0,
         }
     }
@@ -597,7 +614,7 @@ impl SearchMachine {
             let want_960 = search.request.castling_mode == CastlingMode::Chess960;
             if let Some(cmd) = sync_chess960_command(
                 identity,
-                &self.config.profile_option_names,
+                &self.config.profile_options,
                 &self.runtime_options,
                 &mut self.applied_chess960,
                 want_960,
@@ -613,6 +630,9 @@ impl SearchMachine {
                         resolve_option_with_kind(identity, &name, &value)
                     {
                         actions.push(SearchAction::Send(setoption_command(&name, &value)));
+                        if name.eq_ignore_ascii_case(MULTIPV_OPTION) {
+                            self.raised_multipv = None;
+                        }
                         if !is_button {
                             self.runtime_options
                                 .retain(|(held, _)| !held.eq_ignore_ascii_case(&name));
@@ -625,6 +645,15 @@ impl SearchMachine {
             }
         }
         if let Some(search) = self.desired.clone() {
+            if let Some(cmd) = sync_multipv_command(
+                identity,
+                &self.config,
+                &self.runtime_options,
+                &mut self.raised_multipv,
+                search.request.min_multipv,
+            ) {
+                actions.push(SearchAction::Send(cmd));
+            }
             actions.push(SearchAction::Send(search.request.position.clone()));
             actions.push(SearchAction::Send(search.request.go_command()));
             actions.push(SearchAction::Started {
@@ -647,7 +676,7 @@ impl SearchMachine {
         // Profile and runtime options win over defaults of the same name.
         options.retain(|(name, _)| {
             let overridden = |other: &String| other.eq_ignore_ascii_case(name);
-            !self.config.profile_option_names.iter().any(overridden)
+            !self.config.profile_options.iter().map(|(n, _)| n).any(overridden)
                 && !self.runtime_options.iter().map(|(n, _)| n).any(overridden)
                 && !self.held.iter().any(|cmd| {
                     matches!(cmd, IdleCommand::SetOption { name: held, .. } if overridden(held))
@@ -675,6 +704,7 @@ impl SearchMachine {
     fn on_lost(&mut self) -> Vec<SearchAction> {
         self.identity = None;
         self.applied_chess960 = None;
+        self.raised_multipv = None;
         // `desired` is kept and re-issued (with a fresh id) on the next `Ready`.
         let Some(running) = self.running.take() else {
             return Vec::new();
@@ -781,7 +811,7 @@ pub fn analysis_default_options(identity: &EngineIdentity) -> Vec<(String, Strin
 
 fn sync_chess960_command(
     identity: &EngineIdentity,
-    profile_option_names: &[String],
+    profile_options: &[(String, String)],
     runtime_options: &[(String, String)],
     applied_chess960: &mut Option<bool>,
     want_960: bool,
@@ -807,9 +837,9 @@ fn sync_chess960_command(
                 default: None | Some(false)
             }
         )
-        && !profile_option_names
+        && !profile_options
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(UCI_CHESS960_OPTION))
+            .any(|(name, _)| name.eq_ignore_ascii_case(UCI_CHESS960_OPTION))
         && !runtime_options
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case(UCI_CHESS960_OPTION));
@@ -819,6 +849,45 @@ fn sync_chess960_command(
     }
     let value = if want_960 { "true" } else { "false" };
     Some(setoption_command(&option.name, value))
+}
+
+/// Raises `MultiPV` for a search that needs `min_lines`, or sets it back to its normal value;
+/// `None` if the engine already has the right value.
+fn sync_multipv_command(
+    identity: &EngineIdentity,
+    config: &SearchConfig,
+    runtime_options: &[(String, String)],
+    raised: &mut Option<i64>,
+    min_lines: Option<u32>,
+) -> Option<String> {
+    let option = identity.option(MULTIPV_OPTION)?;
+    let UciOptionKind::Spin { default, max, .. } = &option.kind else {
+        return None;
+    };
+    let is_multipv = |name: &str| name.eq_ignore_ascii_case(MULTIPV_OPTION);
+    let normal = runtime_options
+        .iter()
+        .chain(&config.profile_options)
+        .find(|(name, _)| is_multipv(name))
+        .map(|(_, value)| value.clone())
+        .or_else(|| {
+            let defaults = config
+                .analysis_defaults
+                .then(|| analysis_default_options(identity))?;
+            let (_, value) = defaults.into_iter().find(|(name, _)| is_multipv(name))?;
+            Some(value)
+        })
+        .unwrap_or_else(|| default.unwrap_or(1).to_string());
+    let normal_lines = normal.trim().parse::<i64>().unwrap_or(1);
+    let wanted = min_lines
+        .map(|lines| i64::from(lines).min(max.unwrap_or(i64::MAX)))
+        .filter(|lines| *lines > normal_lines);
+    if wanted == *raised {
+        return None;
+    }
+    *raised = wanted;
+    let value = wanted.map_or(normal, |lines| lines.to_string());
+    Some(setoption_command(&option.name, &value))
 }
 
 /// Matches `name` against the advertised options: returns the advertised spelling and the value
@@ -1039,7 +1108,7 @@ mod tests {
     #[test]
     fn nothing_is_sent_before_ready_then_defaults_precede_the_search() {
         let mut machine = SearchMachine::new(SearchConfig {
-            profile_option_names: vec!["uci_showwdl".to_owned()],
+            profile_options: vec![("uci_showwdl".to_owned(), "false".to_owned())],
             ..SearchConfig::default()
         });
         assert!(
@@ -1575,7 +1644,7 @@ mod tests {
         // If a hand-edited profile set UCI_Chess960, Standard actively resets it to false.
         let mut machine = SearchMachine::new(SearchConfig {
             analysis_defaults: false,
-            profile_option_names: vec!["UCI_Chess960".to_owned()],
+            profile_options: vec![("UCI_Chess960".to_owned(), "true".to_owned())],
             ..SearchConfig::default()
         });
         machine.handle_event(&ready(stockfish(), 0));
@@ -1889,6 +1958,98 @@ mod tests {
             )
             .expect("valid"),
             None
+        );
+    }
+
+    #[test]
+    fn a_search_that_needs_more_lines_raises_multipv_only_for_itself() {
+        let start = |config: SearchConfig, identity: EngineIdentity| {
+            let mut machine = SearchMachine::new(config);
+            machine.handle_event(&ready(identity, 0));
+            machine
+        };
+        let profile = |lines: &str| SearchConfig {
+            profile_options: vec![("multipv".to_owned(), lines.to_owned())],
+            ..SearchConfig::default()
+        };
+        let normal = request(1, "", Color::White);
+        let pair = normal
+            .clone()
+            .with_searchmoves(["e2e4", "d2d4"])
+            .with_min_multipv(2);
+
+        for identity in [stockfish(), lc0()] {
+            let mut machine = start(profile("1"), identity.clone());
+            machine.set_desired(Some(normal.clone()));
+            assert_eq!(sends(&machine.set_desired(Some(pair.clone()))), ["stop"]);
+            assert_eq!(
+                sends(&machine.handle_event(&line("bestmove e2e4"))),
+                [
+                    "setoption name MultiPV value 2",
+                    "position startpos",
+                    "go infinite searchmoves d2d4 e2e4",
+                ]
+            );
+
+            // A restarted engine starts with the profile's value again.
+            let actions = machine.handle_event(&ready(identity.clone(), 1));
+            assert!(sends(&actions).contains(&"setoption name MultiPV value 2"));
+
+            // Stopping needs no command by itself; the next normal search gets the old value.
+            assert_eq!(sends(&machine.set_desired(None)), ["stop"]);
+            assert!(sends(&machine.handle_event(&line("bestmove e2e4"))).is_empty());
+            assert_eq!(
+                sends(&machine.set_desired(Some(normal.clone()))),
+                [
+                    "setoption name MultiPV value 1",
+                    "position startpos",
+                    "go infinite",
+                ]
+            );
+
+            // Enough lines already, from the profile or from the analysis defaults.
+            for config in [profile("4"), SearchConfig::default()] {
+                let mut machine = start(config, identity.clone());
+                assert_eq!(
+                    sends(&machine.set_desired(Some(pair.clone()))),
+                    ["position startpos", "go infinite searchmoves d2d4 e2e4"]
+                );
+            }
+
+            // Without either, the engine's own default counts.
+            let bare = SearchConfig {
+                analysis_defaults: false,
+                ..SearchConfig::default()
+            };
+            let mut machine = start(bare, identity);
+            let actions = machine.set_desired(Some(pair.clone()));
+            assert_eq!(sends(&actions)[0], "setoption name MultiPV value 2");
+        }
+
+        // A value set while it is raised becomes the one to go back to.
+        let mut machine = start(profile("1"), stockfish());
+        machine.set_desired(Some(pair.clone()));
+        machine.set_option("MultiPV", "1");
+        assert_eq!(
+            sends(&machine.handle_event(&line("bestmove e2e4")))[..2],
+            [
+                "setoption name MultiPV value 1",
+                "setoption name MultiPV value 2"
+            ]
+        );
+        machine.set_option("MultiPV", "5");
+        assert_eq!(
+            sends(&machine.handle_event(&line("bestmove e2e4")))[..2],
+            ["setoption name MultiPV value 5", "position startpos"]
+        );
+
+        // An engine without the option is asked anyway.
+        let mut plain = stockfish();
+        plain.options.clear();
+        let mut machine = start(SearchConfig::default(), plain);
+        assert_eq!(
+            sends(&machine.set_desired(Some(pair))),
+            ["position startpos", "go infinite searchmoves d2d4 e2e4"]
         );
     }
 }

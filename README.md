@@ -14,6 +14,7 @@ It runs any UCI chess engine continuously on the displayed position — supporti
 - **Search controls — Focus / Exclude & Show Threat:** Steer the engine per position with UCI `searchmoves`: use an analysis line's inline buttons or right-click menu to **Focus** on chosen candidates or **Exclude** them, press `X` to exclude the current top move, and `Shift+X` (or the pill's **Clear**, or `Esc`) to drop the filter. Press `T` to show the opponent's best threat (a null-move search) as a crimson arrow with a header readout; it is unavailable while in check. Both work with Stockfish and Lc0, reset on navigation, and never change the game or its cached evaluations.
 - **Standalone Board Editor & Chess960 (`Ctrl+E`):** Edit Standard or Chess960 positions without interrupting the main board or search — drag/stamp palettes, `Random 960` & `SP 0–959`, dynamic castling rights, live legality checks, bidirectional FEN bar, and dual **Load Position** (engine paused) / **Load & Analyze** buttons.
 - **Whole-game analysis & eval graph (`Ctrl+Shift+A`):** Batch-analyse by time, depth, or nodes with live board following, `?!`/`?`/`??` move classification, `[%eval]` tags, best-line variations, and a clickable evaluation graph.
+- **Game report & retry your mistakes (`R`):** Once a game is fully evaluated, one line per side shows its accuracy and number of `?!`, `?`, and `??`. Retry a side's `?` and `??` on the board: Luft hides everything that gives the answer away, accepts the best move, and lets the engine judge other good moves in about a second. `Space` shows the solution, then the next mistake; `Esc` returns to where you were. The game is never changed.
 - **Offline ECO opening recognition:** Classifies standard openings and transpositions locally using the bundled CC0 Lichess `chess-openings` dataset (`Zobrist64` hashing, zero network calls, lazily loaded on first move), displaying a passive `ECO · Opening Name` strip configurable above the move list, below the move list, or hidden in **Preferences → General** and the **View** menu.
 - **Players, result & clocks:** Name, rating, result, and the `[%clk]` clock at the displayed move above and below the board, shown only for games that name their players; switch it off in **Preferences → General** or the **View** menu.
 - **Lossless PGN/FEN, drawings & link import:** Single- and multi-game PGN files, nested variations, NAGs (`Alt+1`–`Alt+6`, `Alt+0`), node comments, four-colour right-click/drag drawings (`[%cal]`/`[%csl]`), and Smart Paste for FEN, PGN, or Lichess (games & studies) / Chess.com URLs.
@@ -125,6 +126,7 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | Previous / next variation | `Up`, `Down` |
 | Back to branch point / return to main line | `Backspace`, `Ctrl+R` |
 | Next / previous mistake on the main line (`?!`, `?`, `??`) | `M`, `Shift+M` |
+| Retry the mistakes of the side at the bottom (`?`, `??`) | `R` |
 | Next / previous game of the file | `Ctrl+Right`, `Ctrl+Left` |
 | Promote variation one level / to main line | `Ctrl+Up`, `Ctrl+L` |
 | Delete move and following line | `Ctrl+Backspace` |
