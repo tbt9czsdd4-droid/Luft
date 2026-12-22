@@ -15,6 +15,26 @@ mod vision;
 mod windows;
 
 use super::*;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use luft::{
+    Action, AnimationTick, ArrowLabel, ArrowStyle, DEFAULT_PIECE_SET, EngineKindOverride,
+    EvalBarSide, Key, KeyChord, MAX_VISIBLE_LOG_ROWS, MenuCommand, MoveAnimation, MoveRowKind,
+    OpeningNamePosition, PathPickTarget, PreferenceUpdate, ScorePov, SearchFocusBannerKind,
+    UciOptionValue, VisionImageSource, project_move_list, square_to_grid,
+};
+use luft_core::{CastlingMode, Color, EngineKind};
+use luft_engine::{UciOptionKind, WakePriority};
+use luft_vision::{BoardRect, PostprocessOptions, RecognitionResult};
+use slint::platform::Key as SlintKey;
+use slint::{Keys, Model};
+
+use crate::controller::{
+    BOARD_SWATCH_MAX_PX, build_board_squares, downsample_texture_swatch, key_chord_to_slint_keys,
+    load_piece_images, slint_text_to_key,
+};
 use crate::wiring::{
     wire_board_editor_callbacks, wire_engine_log_callbacks, wire_preferences_callbacks,
 };

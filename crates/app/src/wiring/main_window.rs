@@ -12,8 +12,9 @@ use luft::{
 use luft_core::Nag;
 use slint::{ComponentHandle, SharedString, Timer};
 
+use crate::UiController;
+use crate::controller::{ENGINE_MENU_PREFIX, slint_text_to_key};
 use crate::ui::MainWindow;
-use crate::{ENGINE_MENU_PREFIX, UiController, slint_text_to_key};
 
 pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>) {
     controller

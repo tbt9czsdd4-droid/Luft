@@ -15,12 +15,13 @@ use luft::{
 use luft_engine::UciOptionKind;
 use slint::{ComponentHandle, SharedString};
 
-use crate::ui::{MainWindow, PreferencesWindow};
-use crate::{
+use crate::UiController;
+use crate::controller::{
     ENGINE_NODE_LIMIT_PRESETS, LC0_BACKEND_PRESETS, LOSS_FINE_STEP, NODE_LIMIT_PRESETS,
-    UiController, VISIT_SHARE_STEP, find_uci_option, initial_dir_for_path, slint_text_to_key,
-    uci_option_i64, uci_option_string,
+    VISIT_SHARE_STEP, find_uci_option, initial_dir_for_path, slint_text_to_key, uci_option_i64,
+    uci_option_string,
 };
+use crate::ui::{MainWindow, PreferencesWindow};
 
 #[cfg(test)]
 pub(crate) fn wire_preferences_callbacks(
