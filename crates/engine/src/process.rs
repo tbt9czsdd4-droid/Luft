@@ -11,7 +11,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -32,6 +32,9 @@ pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_AUTO_RESTARTS: u32 = 2;
 /// Uptime after `readyok` after which earlier crashes no longer count towards the limit.
 pub const CRASH_COUNTER_RESET: Duration = Duration::from_secs(60);
+/// Longest wait for stderr to close once stdout has. Normally both close together at exit; the
+/// limit matters only if a helper process of the engine keeps stderr open.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lc0 command-line flag exposing hidden options such as `VerboseMoveStats`.
 pub const SHOW_HIDDEN_FLAG: &str = "--show-hidden";
 
@@ -382,13 +385,12 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
     };
 
     let (tx, rx) = mpsc::channel();
-    let mut readers = Vec::new();
-    readers.extend(spawn_reader(stdout, tx.clone(), 0, true));
-    readers.extend(spawn_reader(stderr, tx, 0, false));
+    let readers = spawn_readers(stdout, stderr, &tx, 0);
+    drop(tx);
 
     if let Err(err) = write_line(&mut stdin, "uci") {
-        terminate(child, Some(stdin), readers, spec.quit_timeout);
-        return Err(err);
+        // The process already died; the stdout EOF below reports it together with its stderr.
+        log::debug!("{err}");
     }
 
     let deadline = Instant::now() + spec.handshake_timeout;
@@ -430,15 +432,6 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
                 }
             }
             Ok(WorkerMsg::StdoutEof { .. }) | Err(RecvTimeoutError::Disconnected) => {
-                // Drain any stderr line that raced with stdout EOF.
-                while let Ok(msg) = rx.try_recv() {
-                    if let WorkerMsg::Stderr { line, .. } = msg {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            last_stderr = Some(trimmed.to_owned());
-                        }
-                    }
-                }
                 break Err(EngineError::ExitedBeforeUciOk {
                     stderr: last_stderr,
                 });
@@ -699,14 +692,12 @@ impl Worker {
         };
 
         let generation = self.generation;
-        let mut readers = Vec::new();
-        readers.extend(spawn_reader(stdout, self.tx.clone(), generation, true));
-        readers.extend(spawn_reader(stderr, self.tx.clone(), generation, false));
+        let readers = spawn_readers(stdout, stderr, &self.tx, generation);
 
         let session_deadline = Instant::now() + self.spec.handshake_timeout;
         if let Err(err) = self.write_logged(&mut stdin, "uci") {
-            terminate(child, Some(stdin), readers, self.spec.quit_timeout);
-            return Err(err);
+            // The process already died; the stdout EOF triggers crash handling with its stderr.
+            log::warn!("{err}");
         }
         Ok(Session {
             generation,
@@ -917,48 +908,68 @@ fn write_line(stdin: &mut ChildStdin, line: &str) -> Result<(), EngineError> {
         })
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
-    reader: R,
-    tx: Sender<WorkerMsg>,
+/// Starts the stdout and stderr reader threads of one engine process.
+///
+/// [`WorkerMsg::StdoutEof`] is held back until stderr has closed too (at most
+/// [`STDERR_DRAIN_TIMEOUT`]), so an exit is reported after the engine's last stderr lines.
+fn spawn_readers(
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    tx: &Sender<WorkerMsg>,
     generation: u64,
-    is_stdout: bool,
-) -> Option<JoinHandle<()>> {
-    let name = if is_stdout {
-        "luft-engine-stdout"
-    } else {
-        "luft-engine-stderr"
-    };
-    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned();
-                    let msg = if is_stdout {
-                        WorkerMsg::Stdout { generation, line }
-                    } else {
-                        WorkerMsg::Stderr { generation, line }
-                    };
-                    if tx.send(msg).is_err() {
-                        return;
-                    }
-                }
-                Err(err) => {
-                    log::debug!("engine pipe read error ({name}): {err}");
-                    break;
-                }
-            }
-        }
-        if is_stdout {
-            let _ = tx.send(WorkerMsg::StdoutEof { generation });
+) -> Vec<JoinHandle<()>> {
+    // Never carries a value: it disconnects when the stderr reader ends (or failed to start).
+    let (stderr_open, stderr_closed) = mpsc::channel::<()>();
+    let stderr_tx = tx.clone();
+    let stderr_reader = spawn_named("luft-engine-stderr", move || {
+        let _stderr_open = stderr_open;
+        read_lines(stderr, |line| {
+            stderr_tx
+                .send(WorkerMsg::Stderr { generation, line })
+                .is_ok()
+        });
+    });
+    let stdout_tx = tx.clone();
+    let stdout_reader = spawn_named("luft-engine-stdout", move || {
+        let receiver_alive = read_lines(stdout, |line| {
+            stdout_tx
+                .send(WorkerMsg::Stdout { generation, line })
+                .is_ok()
+        });
+        if receiver_alive {
+            let _ = stderr_closed.recv_timeout(STDERR_DRAIN_TIMEOUT);
+            let _ = stdout_tx.send(WorkerMsg::StdoutEof { generation });
         }
     });
-    match spawned {
+    stdout_reader.into_iter().chain(stderr_reader).collect()
+}
+
+/// Passes each line to `send` until EOF (`true`) or until `send` returns `false` (`false`).
+fn read_lines(pipe: impl Read, mut send: impl FnMut(String) -> bool) -> bool {
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned();
+                if !send(line) {
+                    return false;
+                }
+            }
+            Err(err) => {
+                log::debug!("engine pipe read error: {err}");
+                return true;
+            }
+        }
+    }
+}
+
+fn spawn_named(name: &str, body: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    match thread::Builder::new().name(name.into()).spawn(body) {
         Ok(handle) => Some(handle),
         Err(err) => {
             log::warn!("failed to spawn {name} reader thread: {err}");
@@ -1152,9 +1163,14 @@ mod tests {
         // Sent before `readyok`: must be queued, then flushed after the handshake.
         process.send_line("go depth 1").expect("worker alive");
 
-        let events = collect_until(&rx, |e| {
+        let mut events = collect_until(&rx, |e| {
             matches!(e, EngineEvent::Line(EngineLine::BestMove { .. }))
         });
+        // The banner comes through another pipe, so it may arrive after `bestmove`.
+        let is_banner = |e: &EngineEvent| matches!(e, EngineEvent::Stderr(s) if s == "mock banner");
+        if !events.iter().any(is_banner) {
+            events.extend(collect_until(&rx, is_banner));
+        }
         let ready_index = events.iter().position(is_ready).expect("Ready event");
         let lines: Vec<&EngineLine> = events
             .iter()
@@ -1179,11 +1195,6 @@ mod tests {
                 .iter()
                 .any(|l| matches!(l, EngineLine::Info(Info { depth: Some(1), .. })))
         );
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, EngineEvent::Stderr(s) if s == "mock banner"))
-        );
 
         let (identity, restarts) = ready(events.into_iter().nth(ready_index).expect("ready"));
         assert_eq!(restarts, 0);
@@ -1200,6 +1211,40 @@ mod tests {
         assert_eq!(report.exit_code, Some(0));
         let last = rx.try_iter().last();
         assert!(matches!(last, Some(EngineEvent::Exited(r)) if r.clean));
+    }
+
+    /// Closes stdout well before the final stderr line, so losing the race is certain.
+    #[cfg(unix)]
+    const LATE_STDERR_ENGINE: &str =
+        "exec 1>&-; sleep 0.1; printf 'missing weights\\n' >&2; exit 1";
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_event_follows_stderr_written_after_stdout_closed() {
+        let (process, rx) =
+            EngineProcess::spawn(mock_spec(LATE_STDERR_ENGINE)).expect("worker thread");
+        let events = collect_until(&rx, |e| matches!(e, EngineEvent::Crashed { .. }));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Stderr(s) if s == "missing weights")),
+            "{events:?}"
+        );
+        assert!(process.shutdown().clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_error_includes_stderr_written_after_stdout_closed() {
+        let result = probe_engine(&mock_spec(LATE_STDERR_ENGINE));
+        assert!(
+            matches!(
+                result,
+                Err(EngineError::ExitedBeforeUciOk { stderr: Some(ref msg) })
+                    if msg == "missing weights"
+            ),
+            "{result:?}"
+        );
     }
 
     #[cfg(unix)]
