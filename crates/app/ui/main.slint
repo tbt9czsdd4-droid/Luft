@@ -213,6 +213,8 @@ export struct MenuShortcuts {
     next-variation: MenuShortcut,
     variation-branch-point: MenuShortcut,
     return-to-main-line: MenuShortcut,
+    prev-mistake: MenuShortcut,
+    next-mistake: MenuShortcut,
     promote-variation: MenuShortcut,
     promote-to-main-line: MenuShortcut,
     delete-from-here: MenuShortcut,
@@ -1494,6 +1496,28 @@ export component MainWindow inherits Window {
                 activated => {
                     key-handler.focus();
                     root.menu-action("return-to-main-line");
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Previous Mistake";
+                enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.prev-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-mistake.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("prev-mistake");
+                }
+            }
+
+            MenuItem {
+                title: "Next Mistake";
+                enabled: !root.modal-open;
+                shortcut: (root.modal-open || (root.menu-shortcuts.next-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-mistake.keys;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("next-mistake");
                 }
             }
         }

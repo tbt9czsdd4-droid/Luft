@@ -26,7 +26,8 @@ use luft::{
     BoardEditorState, BoardPointerController, BoardTheme, ChessLink, ConfigStore, Effect,
     EngineIoLog, EngineLogFilter, EngineProbeWorker, EvalGraphView, FileIoRequest, FileIoWorker,
     GameAnalysisForm, Keymap, LinkImportWorker, MAX_ANIMATED_PIECES, PathPickTarget,
-    RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker, project_move_list,
+    RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker, is_mistake_jump_note,
+    project_move_list,
 };
 use luft_engine::EngineWaker;
 use luft_vision::PostprocessOptions;
@@ -456,6 +457,9 @@ impl UiController {
         let mut cancel_link_import = false;
         let mut link_import_error: Option<&str> = None;
 
+        let position_changed = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PositionChanged(_)));
         let mut close_window = false;
         for effect in effects {
             match effect {
@@ -708,7 +712,9 @@ impl UiController {
 
         if let Some((msg, is_error)) = status_update {
             self.set_banner(window, msg, is_error);
-        } else if game_replaced {
+        } else if game_replaced
+            || (position_changed && is_mistake_jump_note(&window.get_status_banner_text()))
+        {
             self.clear_banner(window);
         }
 

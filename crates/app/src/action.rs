@@ -164,6 +164,10 @@ pub enum Action {
     VariationBranchPoint,
     /// Jump up to the nearest ancestor on the game's main line (`Ctrl+R`).
     ReturnToMainLine,
+    /// Jump to the previous main-line move marked `?!`, `?`, or `??` (`Shift+M`).
+    PrevMistake,
+    /// Jump to the next main-line move marked `?!`, `?`, or `??` (`M`).
+    NextMistake,
     /// Jump directly to a specific node in the game tree (e.g. clicking a move in the move list).
     SelectNode(NodeId),
 

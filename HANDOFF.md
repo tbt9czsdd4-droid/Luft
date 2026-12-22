@@ -1,24 +1,22 @@
-# Handoff: 2026-12-22, M18.4 complete
+# Handoff: 2026-12-22, M18.5 complete
 
 ## State
-- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.4` done, `M18.5` next.
+- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.5` done, `M18.6` next.
 - Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 - `ui/main.slint` has an uncommitted About dialog edit (footer 32 px, no Close button) that predates M18.4. It is the user's: keep it out of task commits unless they say otherwise.
 
-## What landed in M18.4
-- `crates/app/src/players.rs`: `project_player_lines` (name, rating, score, clock per side; `None` when hidden), with unit tests.
-- `ui/main.slint`: `PlayerStrip` above and below the board, `player-strip-height` in the board size calculation; synced in `sync_board_only` (`controller/board.rs`).
-- `[general].show_players` (default `true`): Preferences -> General and View -> "Show Players & Clocks", saved from both. Details in `DECISIONS.md`.
+## What landed in M18.5
+- `Action::NextMistake` / `PrevMistake` (`M` / `Shift+M`, remappable), Navigate menu entries, cheat sheet, README, and ROADMAP shortcut tables.
+- `AppState::step_to_mistake` (`state.rs`) and `Nag::is_mistake` (`crates/core`). Rules for variations and the status notes are in `DECISIONS.md`.
 
 ## Verification
-- `fmt`, `clippy`, and all 419 tests pass, including a new headless test for flip, clocks, board size, both toggles, and undo of a replaced game.
-- Layout inspected in offscreen renders (1020x700 and 640x420, outside coordinates, very long name). Not yet checked by the user in the real app:
-  - `cargo run --release`, open `tests/fixtures/lichess_game.pgn`, step with `Right`, flip with `F`, toggle in the View menu and in Preferences, restart to see it remembered, `Ctrl+N` to see the lines disappear.
-  - The "Ask about unsaved changes" toggle in Preferences.
+- `fmt`, `clippy`, and all tests pass, including state tests and a headless keyboard/menu test. Not yet checked by the user in the real app:
+  - `cargo run --release`, open a game, mark a few moves with `Alt+2`, `Alt+4`, `Alt+6` (or run `Ctrl+Shift+A`), then `Shift+Left`, `M` repeatedly, `Shift+M` back. After the last mistake a note appears and disappears on the next jump. Also try from inside a variation and from the Navigate menu.
+  - From M18.4: player lines (`tests/fixtures/lichess_game.pgn`, step with `Right`, flip with `F`, toggle in the View menu and Preferences, restart), and the "Ask about unsaved changes" toggle.
 
 ## Next
-- **M18.5** (jump to next/previous mistake). **Open user decision:** the default shortcuts. Proposal: `M` next, `Shift+M` previous (both free), Navigate menu entries "Next Mistake" / "Previous Mistake".
+- **M18.6** (faster multi-game files). **Open user decision:** default shortcuts for next/previous game. Proposal: `Ctrl+Right` next, `Ctrl+Left` previous; check that both are free and not taken by text editing. The filter field sits at the top of the game picker, focused when it opens, `Up`/`Down` select and `Enter` opens.
 
 ## Open issues and gotchas
 - Flaky under load, both in `crates/engine` `process::tests`: `handshake_sends_advertised_options_and_flushes_queued_commands` and `probe_engine_discovers_options_and_relaunches_lc0_with_show_hidden`. The mock's stderr arrives on a separate reader thread and can be missed. Run the engine tests alone. The probe case may also drop the stderr text from a real error message; worth a small fix.

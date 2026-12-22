@@ -39,6 +39,11 @@ impl Nag {
         self.0 >= 1 && self.0 <= 6
     }
 
+    /// Returns true if this NAG criticises the move: `?!`, `?`, or `??`.
+    pub const fn is_mistake(self) -> bool {
+        matches!(self, Self::DUBIOUS | Self::MISTAKE | Self::BLUNDER)
+    }
+
     /// Standard display symbol for common NAGs.
     pub const fn symbol(self) -> Option<&'static str> {
         match self.0 {

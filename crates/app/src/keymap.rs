@@ -471,6 +471,22 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             default_chord: Some(KeyChord::primary(Key::char('r'))),
             editable: true,
         },
+        ShortcutSpec {
+            id: "prev_mistake",
+            category: Navigation,
+            label: "Previous mistake",
+            action: PrevMistake,
+            default_chord: Some(KeyChord::shift(Key::char('m'))),
+            editable: true,
+        },
+        ShortcutSpec {
+            id: "next_mistake",
+            category: Navigation,
+            label: "Next mistake",
+            action: NextMistake,
+            default_chord: Some(KeyChord::unmodified(Key::char('m'))),
+            editable: true,
+        },
         // Variations
         ShortcutSpec {
             id: "promote_variation",
@@ -1095,6 +1111,8 @@ mod tests {
                 Action::VariationBranchPoint,
             ),
             (KeyChord::primary(Key::char('r')), Action::ReturnToMainLine),
+            (KeyChord::shift(Key::char('m')), Action::PrevMistake),
+            (KeyChord::unmodified(Key::char('m')), Action::NextMistake),
             (KeyChord::primary(Key::Up), Action::PromoteVariation),
             (KeyChord::primary(Key::char('l')), Action::PromoteToMainLine),
             (KeyChord::primary(Key::Backspace), Action::DeleteFromHere),

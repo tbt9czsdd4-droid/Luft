@@ -182,6 +182,8 @@ impl UiController {
             next_variation: bind(Action::NextVariation),
             variation_branch_point: bind(Action::VariationBranchPoint),
             return_to_main_line: bind(Action::ReturnToMainLine),
+            prev_mistake: bind(Action::PrevMistake),
+            next_mistake: bind(Action::NextMistake),
             promote_variation: bind(Action::PromoteVariation),
             promote_to_main_line: bind(Action::PromoteToMainLine),
             delete_from_here: bind(Action::DeleteFromHere),

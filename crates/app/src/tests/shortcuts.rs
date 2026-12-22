@@ -836,3 +836,94 @@ fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
+    use slint::platform::WindowEvent;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    let sw_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    sw_window.set_size(slint::PhysicalSize::new(1020, 700));
+    let _ = slint::platform::set_platform(Box::new(HeadlessPlatform {
+        window: Rc::clone(&sw_window),
+    }));
+
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+        Box::new(RecordingClipboard {
+            writes: Rc::new(RefCell::new(Vec::new())),
+            next_read: Rc::new(RefCell::new(None)),
+            read_count: Rc::new(RefCell::new(0)),
+            ..RecordingClipboard::default()
+        }),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let press_m = || {
+        sw_window.dispatch_event(WindowEvent::KeyPressed { text: "m".into() });
+        sw_window.dispatch_event(WindowEvent::KeyReleased { text: "m".into() });
+    };
+    let press_shift_m = || {
+        let shift = SharedString::from(SlintKey::Shift);
+        sw_window.dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        sw_window.dispatch_event(WindowEvent::KeyPressed { text: "M".into() });
+        sw_window.dispatch_event(WindowEvent::KeyReleased { text: "M".into() });
+        sw_window.dispatch_event(WindowEvent::KeyReleased { text: shift });
+    };
+    let current_san = || {
+        controller
+            .borrow()
+            .state
+            .current_node()
+            .incoming()
+            .map(|m| m.san.clone())
+    };
+    let banner = || window.get_status_banner_text().to_string();
+
+    press_m();
+    assert_eq!(banner(), "No moves marked ?!, ?, or ?? on the main line.");
+    assert!(!window.get_status_banner_is_error());
+
+    {
+        let mut ctrl = controller.borrow_mut();
+        ctrl.dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: PathBuf::from("game.pgn"),
+                games: luft_core::parse_pgn_games("1. e4 e5 $6 2. Nf3 Nc6 3. Bc4 Nd4 $4 4. c3 *")
+                    .expect("valid PGN"),
+            },
+        );
+        ctrl.dispatch(&window, Action::FirstMove);
+    }
+
+    // Each key press moves exactly one mistake: the menu shortcut and the key handler must not
+    // both fire.
+    press_m();
+    assert_eq!(current_san().as_deref(), Some("e5"));
+    press_m();
+    assert_eq!(current_san().as_deref(), Some("Nd4"));
+    press_m();
+    assert_eq!(current_san().as_deref(), Some("Nd4"));
+    assert_eq!(banner(), "No later mistakes on the main line.");
+
+    // The note goes away with the next position; other messages stay.
+    press_shift_m();
+    assert_eq!(current_san().as_deref(), Some("e5"));
+    assert_eq!(banner(), "");
+    UiController::set_status_banner(&window, "Saved game.pgn", false);
+    window.invoke_menu_action(SharedString::from(MenuCommand::NextMistake.as_id()));
+    assert_eq!(current_san().as_deref(), Some("Nd4"));
+    assert_eq!(banner(), "Saved game.pgn");
+    window.invoke_menu_action(SharedString::from(MenuCommand::PrevMistake.as_id()));
+    assert_eq!(current_san().as_deref(), Some("e5"));
+}

@@ -68,6 +68,8 @@ pub enum MenuCommand {
     NextVariation,
     VariationBranchPoint,
     ReturnToMainLine,
+    PrevMistake,
+    NextMistake,
     // Variations
     PromoteVariation,
     PromoteToMainLine,
@@ -79,7 +81,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 62] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -135,6 +137,8 @@ impl MenuCommand {
         Self::NextVariation,
         Self::VariationBranchPoint,
         Self::ReturnToMainLine,
+        Self::PrevMistake,
+        Self::NextMistake,
         Self::PromoteVariation,
         Self::PromoteToMainLine,
         Self::DeleteFromHere,
@@ -210,6 +214,8 @@ impl MenuCommand {
             Self::NextVariation => "next-variation",
             Self::VariationBranchPoint => "variation-branch-point",
             Self::ReturnToMainLine => "return-to-main-line",
+            Self::PrevMistake => "prev-mistake",
+            Self::NextMistake => "next-mistake",
             Self::PromoteVariation => "promote-variation",
             Self::PromoteToMainLine => "promote-to-main-line",
             Self::DeleteFromHere => "delete-from-here",
@@ -280,6 +286,8 @@ impl MenuCommand {
             "next-variation" => Some(Self::NextVariation),
             "variation-branch-point" => Some(Self::VariationBranchPoint),
             "return-to-main-line" => Some(Self::ReturnToMainLine),
+            "prev-mistake" => Some(Self::PrevMistake),
+            "next-mistake" => Some(Self::NextMistake),
             "promote-variation" => Some(Self::PromoteVariation),
             "promote-to-main-line" => Some(Self::PromoteToMainLine),
             "delete-from-here" => Some(Self::DeleteFromHere),
@@ -335,6 +343,8 @@ impl MenuCommand {
             Self::NextVariation => Action::NextVariation,
             Self::VariationBranchPoint => Action::VariationBranchPoint,
             Self::ReturnToMainLine => Action::ReturnToMainLine,
+            Self::PrevMistake => Action::PrevMistake,
+            Self::NextMistake => Action::NextMistake,
             Self::PromoteVariation => Action::PromoteVariation,
             Self::PromoteToMainLine => Action::PromoteToMainLine,
             Self::DeleteFromHere => Action::DeleteFromHere,
@@ -394,6 +404,8 @@ impl MenuCommand {
             Self::NextVariation => "Next Variation",
             Self::VariationBranchPoint => "Variation Branch Point",
             Self::ReturnToMainLine => "Return to Main Line",
+            Self::PrevMistake => "Previous Mistake",
+            Self::NextMistake => "Next Mistake",
             Self::PromoteVariation => "Promote Variation",
             Self::PromoteToMainLine => "Promote to Main Line",
             Self::DeleteFromHere => "Delete From Here",
@@ -442,6 +454,8 @@ impl MenuCommand {
             | Self::PlayEngineLine(_)
             | Self::ExcludeTopSearchMove
             | Self::ShowThreat
+            | Self::PrevMistake
+            | Self::NextMistake
             | Self::ShortcutHelp
             | Self::About => true,
             Self::Undo => menu_state.can_undo,
@@ -883,6 +897,8 @@ mod tests {
             MenuCommand::NextVariation,
             MenuCommand::PromoteToMainLine,
             MenuCommand::ReturnToMainLine,
+            MenuCommand::PrevMistake,
+            MenuCommand::NextMistake,
             MenuCommand::FlipBoard,
             MenuCommand::CopyFen,
             MenuCommand::CopyPgn,

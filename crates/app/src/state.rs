@@ -59,6 +59,29 @@ enum HistoryStep {
     Redo,
 }
 
+/// Direction of a jump between moves marked as mistakes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MistakeStep {
+    Previous,
+    Next,
+}
+
+const NO_MISTAKES_NOTE: &str = "No moves marked ?!, ?, or ?? on the main line.";
+const NO_LATER_MISTAKES_NOTE: &str = "No later mistakes on the main line.";
+const NO_EARLIER_MISTAKES_NOTE: &str = "No earlier mistakes on the main line.";
+
+/// Whether `text` is a note from a mistake jump that found nothing. It describes the position it
+/// was shown for, so the UI removes it once the position changes.
+#[must_use]
+pub fn is_mistake_jump_note(text: &str) -> bool {
+    [
+        NO_MISTAKES_NOTE,
+        NO_LATER_MISTAKES_NOTE,
+        NO_EARLIER_MISTAKES_NOTE,
+    ]
+    .contains(&text)
+}
+
 /// Side effects emitted by [`AppState::apply`] for the UI shell and background workers to perform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -970,6 +993,8 @@ impl AppState {
                     .unwrap_or(self.current);
                 self.navigate_to(target)
             }
+            Action::PrevMistake => self.step_to_mistake(MistakeStep::Previous),
+            Action::NextMistake => self.step_to_mistake(MistakeStep::Next),
             Action::SelectNode(id) => {
                 if self.tree().contains(id) {
                     self.navigate_to(id)
@@ -1985,6 +2010,47 @@ impl AppState {
         ]
     }
 
+    /// Go to the nearest main-line move marked as a mistake in the given direction, or explain
+    /// why there is none.
+    ///
+    /// A variation counts as directly after the main-line move it replaces: from the better line
+    /// added to a mistake, "next" moves on and "previous" returns to that mistake.
+    fn step_to_mistake(&mut self, step: MistakeStep) -> Vec<Effect> {
+        let tree = self.tree();
+        let line = tree.main_line();
+        let anchor = tree.main_line_ancestor(self.current).unwrap_or(tree.root());
+        let anchor_index = line.iter().position(|id| *id == anchor).unwrap_or(0);
+        // Moves before `earlier_end` lie behind the current position, from `later_start` ahead.
+        let (earlier_end, later_start) = if anchor == self.current {
+            (anchor_index, anchor_index + 1)
+        } else {
+            (anchor_index + 2, anchor_index + 2)
+        };
+        let is_mistake = |id: &NodeId| {
+            tree.node(*id).is_some_and(|node| {
+                node.incoming().is_some()
+                    && node.annotations().nags.iter().any(|nag| nag.is_mistake())
+            })
+        };
+
+        let target = match step {
+            MistakeStep::Previous => line.iter().take(earlier_end).rfind(|id| is_mistake(id)),
+            MistakeStep::Next => line.iter().skip(later_start).find(|id| is_mistake(id)),
+        };
+        if let Some(&target) = target {
+            return self.navigate_to(target);
+        }
+
+        let note = if !line.iter().any(is_mistake) {
+            NO_MISTAKES_NOTE
+        } else if step == MistakeStep::Next {
+            NO_LATER_MISTAKES_NOTE
+        } else {
+            NO_EARLIER_MISTAKES_NOTE
+        };
+        vec![Effect::ShowStatus(note.to_owned())]
+    }
+
     fn click_square(&mut self, square: Square) -> Vec<Effect> {
         // Clicking the board while a promotion picker is open dismisses the picker.
         if self.pending_promotion.is_some() {
@@ -2212,6 +2278,101 @@ mod tests {
             .expect("expected shortcut to be bound")
             .clone();
         state.apply(action)
+    }
+
+    fn load_pgn(pgn: &str) -> Action {
+        Action::PgnFileLoaded {
+            path: PathBuf::from("game.pgn"),
+            games: luft_core::parse_pgn_games(pgn).expect("valid PGN"),
+        }
+    }
+
+    #[test]
+    fn mistake_jumps_follow_marked_main_line_moves_in_reading_order() {
+        fn san(state: &AppState) -> Option<&str> {
+            state.current_node().incoming().map(|m| m.san.as_str())
+        }
+        fn note(text: &str) -> Vec<Effect> {
+            vec![Effect::ShowStatus(text.to_owned())]
+        }
+
+        // Nothing is marked in an empty game, nor in one with only good or interesting moves.
+        let mut state = AppState::new();
+        assert_eq!(state.apply(Action::NextMistake), note(NO_MISTAKES_NOTE));
+        assert_eq!(state.apply(Action::PrevMistake), note(NO_MISTAKES_NOTE));
+
+        state.apply(load_pgn(
+            "1. e4 $1 e5 $5 2. Nf3 $6 (2. f4 $4 exf4) 2... Nc6 $14 3. Bc4 $14 $2 \
+             (3. Bb5 a6 4. Ba4 $2) 3... Nd4 $4 4. c3 *",
+        ));
+        state.apply(Action::FirstMove);
+        let dirty = state.is_dirty();
+
+        // `?!`, `?` (also behind a positional NAG), and `??` count; variations are skipped.
+        for expected in ["Nf3", "Bc4", "Nd4"] {
+            let effects = state.apply(Action::NextMistake);
+            assert!(effects.contains(&Effect::PositionChanged(state.current_node_id())));
+            assert_eq!(san(&state), Some(expected));
+        }
+        let last = state.current_node_id();
+        assert_eq!(
+            state.apply(Action::NextMistake),
+            note(NO_LATER_MISTAKES_NOTE)
+        );
+        assert_eq!(state.current_node_id(), last);
+
+        // From an unmarked later move, "previous" finds the last mistake again.
+        state.apply(Action::LastMove);
+        for expected in ["Nd4", "Bc4", "Nf3"] {
+            state.apply(Action::PrevMistake);
+            assert_eq!(san(&state), Some(expected));
+        }
+        assert_eq!(
+            state.apply(Action::PrevMistake),
+            note(NO_EARLIER_MISTAKES_NOTE)
+        );
+        assert_eq!(san(&state), Some("Nf3"));
+
+        // Inside the variation that replaces 3. Bc4, "next" moves on and "previous" returns to it.
+        state.apply(Action::NextMistake);
+        state.apply(Action::NextVariation);
+        state.apply(Action::NextMove);
+        assert_eq!(san(&state), Some("a6"));
+        let in_variation = state.current_node_id();
+        state.apply(Action::NextMistake);
+        assert_eq!(san(&state), Some("Nd4"));
+        state.apply(Action::SelectNode(in_variation));
+        state.apply(Action::PrevMistake);
+        assert_eq!(san(&state), Some("Bc4"));
+
+        // Jumping never edits the game, and new manual marks are found at once.
+        assert_eq!(state.is_dirty(), dirty);
+        state.apply(Action::FirstMove);
+        state.apply(Action::NextMove);
+        state.apply(Action::SetMoveNag(Some(Nag::BLUNDER)));
+        state.apply(Action::FirstMove);
+        state.apply(Action::NextMistake);
+        assert_eq!(san(&state), Some("e4"));
+    }
+
+    #[test]
+    fn mistake_jumps_from_a_first_move_variation() {
+        let mut state = AppState::new();
+        state.apply(load_pgn("1. g4 $4 (1. e4 e5) 1... d5 *"));
+        state.apply(Action::FirstMove);
+        state.apply(Action::NextMove);
+        let g4 = state.current_node_id();
+        state.apply(Action::NextVariation);
+        let e4 = state.current_node_id();
+        assert_ne!(g4, e4);
+
+        assert_eq!(
+            state.apply(Action::NextMistake),
+            vec![Effect::ShowStatus(NO_LATER_MISTAKES_NOTE.to_owned())]
+        );
+        assert_eq!(state.current_node_id(), e4);
+        state.apply(Action::PrevMistake);
+        assert_eq!(state.current_node_id(), g4);
     }
 
     #[test]

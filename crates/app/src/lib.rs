@@ -146,7 +146,7 @@ pub use preferences::{
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
-pub use state::{AppState, ClosePrompt, Effect, PendingPromotion};
+pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_mistake_jump_note};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,

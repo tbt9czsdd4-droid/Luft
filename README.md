@@ -112,6 +112,7 @@ On macOS, `Cmd` replaces `Ctrl`. Every shortcut except `Esc` is remappable in **
 | First / last move | `Shift+Left`, `Shift+Right` |
 | Previous / next variation | `Up`, `Down` |
 | Back to branch point / return to main line | `Backspace`, `Ctrl+R` |
+| Next / previous mistake on the main line (`?!`, `?`, `??`) | `M`, `Shift+M` |
 | Promote variation one level / to main line | `Ctrl+Up`, `Ctrl+L` |
 | Delete move and following line | `Ctrl+Backspace` |
 | Undo / redo game edits (including New Game, Open, and paste) | `Ctrl+Z`, `Ctrl+Y` |
