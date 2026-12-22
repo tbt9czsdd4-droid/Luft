@@ -801,6 +801,7 @@ impl UiController {
         pref.set_opening_name_index(opening_idx);
         pref.set_scroll_wheel_navigation(cfg.general.scroll_wheel_navigation);
         pref.set_fast_image_paste(cfg.general.fast_image_paste);
+        pref.set_confirm_unsaved(cfg.general.confirm_unsaved);
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
@@ -907,6 +908,9 @@ impl UiController {
                 self.wheel_scroll_accum = 0.0;
                 window.set_scroll_wheel_navigation(*enabled);
                 Some(self.config.set_scroll_wheel_navigation(*enabled))
+            }
+            PreferenceUpdate::ConfirmUnsaved(enabled) => {
+                Some(self.config.set_confirm_unsaved(*enabled))
             }
             PreferenceUpdate::FastImagePaste(enabled) => {
                 Some(self.config.set_fast_image_paste(*enabled))

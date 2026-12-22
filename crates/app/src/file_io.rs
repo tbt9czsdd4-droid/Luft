@@ -66,6 +66,10 @@ impl FileIoRequest {
                 | Self::PickPath { .. }
         )
     }
+
+    const fn is_save(&self) -> bool {
+        matches!(self, Self::SavePgnDialog { .. } | Self::WritePgnFile { .. })
+    }
 }
 
 /// Result emitted back to the UI thread when a [`FileIoRequest`] completes.
@@ -90,6 +94,7 @@ pub enum FileIoEvent {
 
 struct WorkerReply {
     from_dialog: bool,
+    from_save: bool,
     event: FileIoEvent,
 }
 
@@ -100,6 +105,7 @@ pub struct FileIoWorker {
     pending_events: VecDeque<FileIoEvent>,
     dialog_in_flight: bool,
     in_flight: usize,
+    saves_in_flight: usize,
 }
 
 impl Default for FileIoWorker {
@@ -117,6 +123,7 @@ impl FileIoWorker {
             pending_events: VecDeque::new(),
             dialog_in_flight: false,
             in_flight: 0,
+            saves_in_flight: 0,
         }
     }
 
@@ -131,12 +138,18 @@ impl FileIoWorker {
         self.in_flight > 0 || !self.pending_events.is_empty()
     }
 
+    /// True while a PGN save (including its Save As dialog) has not reported its result yet.
+    pub const fn save_in_flight(&self) -> bool {
+        self.saves_in_flight > 0
+    }
+
     /// Submit a non-blocking file dialog or disk I/O request.
     ///
     /// Duplicate Open/Save dialog requests while a dialog is already open are ignored
     /// to avoid stacking native OS file dialogs.
     pub fn submit(&mut self, request: FileIoRequest) {
         let is_dialog = request.is_dialog();
+        let is_save = request.is_save();
         if is_dialog && self.dialog_in_flight {
             return;
         }
@@ -158,6 +171,7 @@ impl FileIoWorker {
                     self.dialog_in_flight = false;
                 }
                 self.in_flight = 0;
+                self.saves_in_flight = 0;
                 self.tx = None;
                 self.rx = None;
                 self.pending_events.push_back(FileIoEvent::Failed(
@@ -165,6 +179,7 @@ impl FileIoWorker {
                 ));
             } else {
                 self.in_flight += 1;
+                self.saves_in_flight += usize::from(is_save);
             }
         }
     }
@@ -182,6 +197,9 @@ impl FileIoWorker {
                             self.dialog_in_flight = false;
                         }
                         self.in_flight = self.in_flight.saturating_sub(1);
+                        self.saves_in_flight = self
+                            .saves_in_flight
+                            .saturating_sub(usize::from(reply.from_save));
                         events.push(reply.event);
                     }
                     Err(TryRecvError::Empty) => break,
@@ -196,6 +214,7 @@ impl FileIoWorker {
         if disconnected {
             self.dialog_in_flight = false;
             self.in_flight = 0;
+            self.saves_in_flight = 0;
             self.tx = None;
             self.rx = None;
         }
@@ -221,8 +240,14 @@ impl FileIoWorker {
 fn worker_loop(req_rx: Receiver<FileIoRequest>, ev_tx: Sender<WorkerReply>) {
     while let Ok(request) = req_rx.recv() {
         let from_dialog = request.is_dialog();
+        let from_save = request.is_save();
         let event = execute_request(request);
-        if ev_tx.send(WorkerReply { from_dialog, event }).is_err() {
+        let reply = WorkerReply {
+            from_dialog,
+            from_save,
+            event,
+        };
+        if ev_tx.send(reply).is_err() {
             break;
         }
     }
@@ -450,7 +475,7 @@ mod tests {
     #[test]
     fn worker_writes_pgn_file_off_ui_thread_and_reports_saved_event() {
         let mut worker = FileIoWorker::new();
-        assert!(!worker.has_pending_work());
+        assert!(!worker.has_pending_work() && !worker.save_in_flight());
         let out_path = unique_temp_path("worker_write.pgn");
         let contents = "1. e4 e5 2. Nf3 Nc6 *\n".to_string();
         let token = SaveToken {
@@ -464,7 +489,7 @@ mod tests {
             token,
         });
         assert!(!worker.is_dialog_in_flight());
-        assert!(worker.has_pending_work());
+        assert!(worker.has_pending_work() && worker.save_in_flight());
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut received = Vec::new();
@@ -475,7 +500,7 @@ mod tests {
             }
         }
 
-        assert!(!worker.has_pending_work());
+        assert!(!worker.has_pending_work() && !worker.save_in_flight());
         assert_eq!(
             received,
             vec![FileIoEvent::Saved {

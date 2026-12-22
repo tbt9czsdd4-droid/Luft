@@ -48,7 +48,7 @@ pub enum ClosePrompt {
     UnsavedGame,
     /// Only games replaced earlier have unsaved changes: Go Back / Discard / Cancel.
     UnsavedReplacedGames,
-    /// The displayed game is being saved; the window closes when that succeeds.
+    /// A game is being saved; the window closes when that succeeds.
     Saving,
 }
 
@@ -208,6 +208,8 @@ pub struct AppState {
     opening_name_position: OpeningNamePosition,
     score_pov: ScorePov,
     fast_image_paste: bool,
+    /// Ask about unsaved changes before closing.
+    confirm_unsaved: bool,
     analysis_enabled: bool,
     search_focus: SearchFocus,
     show_threat: bool,
@@ -219,6 +221,8 @@ pub struct AppState {
     shortcut_help_open: bool,
     about_open: bool,
     close_prompt: Option<ClosePrompt>,
+    /// A PGN save has not finished yet, so exiting now would lose it.
+    save_in_flight: bool,
     /// Identifies the store's current content; undo and redo restore the matching earlier value.
     edit_revision: u64,
     /// Content revision last loaded or saved; the game has unsaved edits when they differ.
@@ -270,6 +274,7 @@ impl AppState {
             opening_name_position: OpeningNamePosition::default(),
             score_pov: ScorePov::default(),
             fast_image_paste: false,
+            confirm_unsaved: false,
             analysis_enabled: false,
             search_focus: SearchFocus::All,
             show_threat: false,
@@ -281,6 +286,7 @@ impl AppState {
             shortcut_help_open: false,
             about_open: false,
             close_prompt: None,
+            save_in_flight: false,
             edit_revision: 0,
             saved_revision: 0,
             last_revision: 0,
@@ -299,6 +305,7 @@ impl AppState {
         self.show_opening_name = config.general.show_opening_name;
         self.opening_name_position = config.general.opening_name_position;
         self.fast_image_paste = config.general.fast_image_paste;
+        self.confirm_unsaved = config.general.confirm_unsaved;
         self.board_coordinates = config.board.coordinates;
         self.highlight_last_move = config.board.highlight_last_move;
         self.highlight_check = config.board.highlight_check;
@@ -370,6 +377,11 @@ impl AppState {
     /// What the close prompt asks or waits for, if it is open.
     pub const fn close_prompt(&self) -> Option<ClosePrompt> {
         self.close_prompt
+    }
+
+    /// Report whether a PGN save is still running, before a close request or save completion.
+    pub const fn set_save_in_flight(&mut self, in_flight: bool) {
+        self.save_in_flight = in_flight;
     }
 
     /// Number of replaced games with unsaved edits that undo can still bring back.
@@ -1247,6 +1259,9 @@ impl AppState {
                 effects.push(Effect::SyncMoveList);
             }
             PreferenceUpdate::ScrollWheelNavigation(_) => {}
+            PreferenceUpdate::ConfirmUnsaved(enabled) => {
+                self.confirm_unsaved = enabled;
+            }
             PreferenceUpdate::FastImagePaste(enabled) => {
                 self.fast_image_paste = enabled;
             }
@@ -1496,8 +1511,12 @@ impl AppState {
     }
 
     /// Ask about whatever is still unsaved, or close the window if nothing is.
+    ///
+    /// Without `confirm_unsaved` nothing is asked; the window only waits for a running save.
     fn advance_close(&mut self) -> Vec<Effect> {
-        self.close_prompt = if self.is_dirty() {
+        self.close_prompt = if !self.confirm_unsaved {
+            self.save_in_flight.then_some(ClosePrompt::Saving)
+        } else if self.is_dirty() {
             Some(ClosePrompt::UnsavedGame)
         } else if self.unsaved_replaced_count() > 0 {
             Some(ClosePrompt::UnsavedReplacedGames)
@@ -1718,8 +1737,10 @@ impl AppState {
             let mut effects = vec![Effect::ShowStatus(format!(
                 "Saved previous game to {filename}"
             ))];
-            // While `Saving`, the window still waits for the displayed game.
-            if self.close_prompt.is_some() && self.close_prompt != Some(ClosePrompt::Saving) {
+            // While `Saving` after a prompt, the window still waits for the displayed game.
+            if self.close_prompt.is_some()
+                && (self.close_prompt != Some(ClosePrompt::Saving) || !self.confirm_unsaved)
+            {
                 effects.extend(self.advance_close());
             }
             return effects;
@@ -3204,18 +3225,65 @@ mod tests {
         assert_eq!(state.tree().to_pgn(), "1. e4 *");
     }
 
+    /// `state` with `[general].confirm_unsaved` turned on.
+    fn confirming(mut state: AppState) -> AppState {
+        state.apply(Action::UpdatePreference(PreferenceUpdate::ConfirmUnsaved(
+            true,
+        )));
+        state
+    }
+
     #[test]
     fn closing_without_unsaved_changes_needs_no_prompt() {
         let close = vec![Effect::SyncClosePrompt, Effect::CloseWindow];
-        let mut state = AppState::new();
+        let mut state = confirming(AppState::new());
         assert_eq!(state.apply(Action::RequestClose), close);
 
         // Undone edits and replaced games without edits are nothing to ask about.
-        let mut state = edited_file_state();
+        let mut state = confirming(edited_file_state());
         state.apply(Action::Undo);
         state.apply(Action::NewGame);
         assert_eq!(state.apply(Action::RequestClose), close);
         assert_eq!(state.close_prompt(), None);
+    }
+
+    #[test]
+    fn closing_without_confirmation_only_waits_for_a_running_save() {
+        let close = vec![Effect::SyncClosePrompt, Effect::CloseWindow];
+        // Off by default: neither the displayed nor a replaced unsaved game is asked about.
+        let mut state = edited_file_state();
+        state.apply(Action::NewGame);
+        state.apply(Action::PlaySanMove("d4".into()));
+        assert!(state.is_dirty() && state.unsaved_replaced_count() == 1);
+        assert_eq!(state.apply(Action::RequestClose), close);
+
+        // A save of the displayed or an already replaced game must finish first.
+        for replace in [false, true] {
+            for succeeds in [false, true] {
+                let mut state = edited_file_state();
+                let token = submitted_save_token(&state.apply(Action::SavePgn));
+                if replace {
+                    state.apply(Action::NewGame);
+                }
+                state.set_save_in_flight(true);
+                let effects = state.apply(Action::RequestClose);
+                assert_eq!(effects, vec![Effect::SyncClosePrompt]);
+                assert_eq!(state.close_prompt(), Some(ClosePrompt::Saving));
+
+                state.set_save_in_flight(false);
+                let effects = state.apply(if succeeds {
+                    Action::PgnFileSaved {
+                        path: PathBuf::from("/tmp/old.pgn"),
+                        token,
+                    }
+                } else {
+                    Action::FileIoFailed("disk full".into())
+                });
+                // A failed save keeps the window open, so the error is seen.
+                assert_eq!(effects.contains(&Effect::CloseWindow), succeeds);
+                assert_eq!(state.close_prompt(), None);
+            }
+        }
     }
 
     #[test]
@@ -3226,7 +3294,7 @@ mod tests {
             token,
         };
         let asking = || {
-            let mut state = edited_file_state();
+            let mut state = confirming(edited_file_state());
             let effects = state.apply(Action::RequestClose);
             assert_eq!(effects, vec![Effect::SyncClosePrompt]);
             assert_eq!(state.close_prompt(), Some(ClosePrompt::UnsavedGame));
@@ -3272,7 +3340,7 @@ mod tests {
         }
 
         // Edits newer than the save that completed: ask again instead of losing them.
-        let mut state = edited_file_state();
+        let mut state = confirming(edited_file_state());
         let old_token = submitted_save_token(&state.apply(Action::SavePgn));
         state.apply(Action::PlaySanMove("e5".into()));
         state.apply(Action::RequestClose);
@@ -3281,7 +3349,7 @@ mod tests {
         assert_eq!(state.close_prompt(), Some(ClosePrompt::UnsavedGame));
 
         // A save started before the prompt opened leaves nothing to ask about.
-        let mut state = edited_file_state();
+        let mut state = confirming(edited_file_state());
         let token = submitted_save_token(&state.apply(Action::SavePgn));
         state.apply(Action::RequestClose);
         assert!(closes(&state.apply(saved(token))));
@@ -3294,7 +3362,7 @@ mod tests {
 
     #[test]
     fn closing_asks_about_unsaved_replaced_games_and_goes_back_to_the_latest() {
-        let mut state = edited_file_state();
+        let mut state = confirming(edited_file_state());
         state.apply(Action::NewGame);
         state.apply(Action::PlaySanMove("d4".into()));
         state.apply(Action::NewGame);

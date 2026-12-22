@@ -161,9 +161,19 @@ fn headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window() {
     request_close();
     assert!(!window.window().is_visible() && !pref.window().is_visible());
 
-    // Unsaved move: the prompt opens and takes the keyboard, even from the comment field.
+    // By default unsaved changes are not asked about.
     show();
     play("e4");
+    assert!(!pref.get_confirm_unsaved());
+    request_close();
+    assert!(!window.get_close_prompt_open() && !window.window().is_visible());
+
+    // Turning the setting on persists it. Unsaved move: the prompt opens and takes the keyboard,
+    // even from the comment field.
+    show();
+    pref.invoke_confirm_unsaved_toggled(true);
+    assert!(pref.get_confirm_unsaved());
+    assert!(controller.borrow().config.config().general.confirm_unsaved);
     window.invoke_focus_comment_editor();
     request_close();
     assert!(window.window().is_visible());
@@ -228,6 +238,54 @@ fn headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window() {
     assert!(!window.window().is_visible());
     assert_eq!(requests.borrow().len(), 3, "discarding must not save");
 
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn headless_closing_during_a_save_waits_until_the_file_is_written() {
+    use slint::platform::WindowEvent;
+
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("close_during_save");
+    let path = dir.join("game.pgn");
+    std::fs::write(&path, "1. e4 *").expect("seed game");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(dir.join("config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(luft::FileIoWorker::new()),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_main_window_close(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show MainWindow");
+
+    let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+    let games = luft_core::parse_pgn_bytes(b"1. e4 *").expect("parse");
+    dispatch(Action::PgnFileLoaded {
+        path: path.clone(),
+        games,
+    });
+    dispatch(Action::PlaySanMove("e4".to_owned()));
+    dispatch(Action::PlaySanMove("e5".to_owned()));
+    dispatch(Action::SavePgn);
+    window.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(
+        window.window().is_visible(),
+        "closing now would lose the save"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while window.window().is_visible() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        controller.borrow_mut().poll_file_io(&window);
+    }
+    assert!(!window.window().is_visible(), "closes once saved");
+    let saved = std::fs::read_to_string(&path).expect("read game");
+    assert!(saved.contains("e5"), "{saved}");
+
+    controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
 }
 

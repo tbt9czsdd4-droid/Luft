@@ -161,6 +161,9 @@ trait FileIoSink {
     fn has_pending_work(&self) -> bool {
         false
     }
+    fn save_in_flight(&self) -> bool {
+        false
+    }
 }
 
 impl FileIoSink for FileIoWorker {
@@ -174,6 +177,10 @@ impl FileIoSink for FileIoWorker {
 
     fn has_pending_work(&self) -> bool {
         FileIoWorker::has_pending_work(self)
+    }
+
+    fn save_in_flight(&self) -> bool {
+        FileIoWorker::save_in_flight(self)
     }
 }
 

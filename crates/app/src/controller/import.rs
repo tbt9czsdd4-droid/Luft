@@ -213,6 +213,7 @@ impl UiController {
 
     pub(crate) fn poll_file_io(&mut self, window: &MainWindow) {
         let events = self.file_io.drain_events();
+        self.state.set_save_in_flight(self.file_io.save_in_flight());
         for event in events {
             match event {
                 FileIoEvent::Opened { path, games } => {

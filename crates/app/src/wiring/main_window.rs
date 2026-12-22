@@ -1130,7 +1130,8 @@ pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiCo
     }
 }
 
-/// Route closing the main window through [`Action::RequestClose`], which asks about unsaved changes.
+/// Route closing the main window through [`Action::RequestClose`], which may ask about unsaved
+/// changes and waits for a running save.
 pub(crate) fn wire_main_window_close(
     main_window: &MainWindow,
     controller: Rc<RefCell<UiController>>,
@@ -1140,10 +1141,11 @@ pub(crate) fn wire_main_window_close(
         let Some(main_win) = main_weak.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
-        // Hides the window itself (`Effect::CloseWindow`) as soon as nothing unsaved is at stake.
-        controller
-            .borrow_mut()
-            .dispatch(&main_win, Action::RequestClose);
+        // Hides the window itself (`Effect::CloseWindow`) as soon as nothing is left to wait for.
+        let mut ctrl = controller.borrow_mut();
+        let save_in_flight = ctrl.file_io.save_in_flight();
+        ctrl.state.set_save_in_flight(save_in_flight);
+        ctrl.dispatch(&main_win, Action::RequestClose);
         slint::CloseRequestResponse::KeepWindowShown
     });
 }

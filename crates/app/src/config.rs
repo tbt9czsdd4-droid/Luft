@@ -341,7 +341,8 @@ impl OpeningNamePosition {
 }
 
 /// `[general]` section: score display perspective, default eval-bar placement,
-/// passive ECO opening name display, mouse scroll-wheel move navigation, and fast image paste mode.
+/// passive ECO opening name display, mouse scroll-wheel move navigation, fast image paste mode, and
+/// the unsaved changes prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -356,6 +357,8 @@ pub struct GeneralConfig {
     /// Load high-confidence recognized chessboard images straight onto the main board,
     /// falling back to the Board Editor when uncertain (default: `false`).
     pub fast_image_paste: bool,
+    /// Ask about unsaved changes before closing the main window (default: `false`).
+    pub confirm_unsaved: bool,
 }
 
 impl Default for GeneralConfig {
@@ -367,6 +370,7 @@ impl Default for GeneralConfig {
             opening_name_position: OpeningNamePosition::default(),
             scroll_wheel_navigation: true,
             fast_image_paste: false,
+            confirm_unsaved: false,
         }
     }
 }
@@ -1002,6 +1006,14 @@ impl ConfigStore {
         self.config.general.scroll_wheel_navigation = enabled;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "scroll_wheel_navigation", enabled);
+        })
+    }
+
+    /// Set `[general].confirm_unsaved` and persist it in place.
+    pub fn set_confirm_unsaved(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
+        self.config.general.confirm_unsaved = enabled;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "confirm_unsaved", enabled);
         })
     }
 
@@ -1810,6 +1822,7 @@ mod tests {
                 opening_name_position: OpeningNamePosition::BelowMoves,
                 scroll_wheel_navigation: false,
                 fast_image_paste: true,
+                confirm_unsaved: true,
             },
             board: BoardConfig {
                 pieces: "merida".to_string(),
@@ -2139,6 +2152,10 @@ some_setting = true
         store
             .set_fast_image_paste(true)
             .expect("set fast_image_paste");
+        assert!(!store.config().general.confirm_unsaved);
+        store
+            .set_confirm_unsaved(true)
+            .expect("set confirm_unsaved");
         store.set_show_arrows(false).expect("set show_arrows");
         store
             .set_arrow_style(ArrowStyle::Nibbler)
@@ -2187,6 +2204,7 @@ some_setting = true
             "{on_disk}"
         );
         assert!(on_disk.contains("fast_image_paste = true"), "{on_disk}");
+        assert!(on_disk.contains("confirm_unsaved = true"), "{on_disk}");
         assert!(
             on_disk.contains("default_node_limit = 5000000"),
             "{on_disk}"
@@ -2200,6 +2218,7 @@ some_setting = true
             OpeningNamePosition::BelowMoves
         );
         assert!(reloaded.config.general.fast_image_paste);
+        assert!(reloaded.config.general.confirm_unsaved);
         assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
         assert_eq!(
             reloaded.config.analysis.knight_arrows,

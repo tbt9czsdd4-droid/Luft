@@ -975,6 +975,7 @@ export component PreferencesWindow inherits Window {
     in property <int> opening-name-index: 0;
     in property <bool> scroll-wheel-navigation: true;
     in property <bool> fast-image-paste: false;
+    in property <bool> confirm-unsaved: false;
     in property <string> config-path: "";
 
     // Board & Pieces tab state.
@@ -1084,6 +1085,7 @@ export component PreferencesWindow inherits Window {
     callback opening-name-selected(int);
     callback scroll-wheel-navigation-toggled(bool);
     callback fast-image-paste-toggled(bool);
+    callback confirm-unsaved-toggled(bool);
     callback piece-set-selected(string);
     callback board-theme-selected(string);
     callback board-coordinates-selected(int);
@@ -1474,6 +1476,18 @@ export component PreferencesWindow inherits Window {
                                         subtitle: "Load high-confidence pasted board images directly onto the main board; open Board Editor when uncertain";
                                         checked: root.fast-image-paste;
                                         toggled(v) => { root.fast-image-paste-toggled(v); }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #2f3744;
+                                    }
+
+                                    ToggleRow {
+                                        title: "Ask about unsaved changes";
+                                        subtitle: "Offer to save unsaved games before closing Luft; when off, Luft closes right away";
+                                        checked: root.confirm-unsaved;
+                                        toggled(v) => { root.confirm-unsaved-toggled(v); }
                                     }
                                 }
 

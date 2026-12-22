@@ -29,6 +29,7 @@ pub enum PreferenceUpdate {
     },
     ScrollWheelNavigation(bool),
     FastImagePaste(bool),
+    ConfirmUnsaved(bool),
     BoardPieces(String),
     BoardTheme(String),
     BoardCoordinates(BoardCoordinates),

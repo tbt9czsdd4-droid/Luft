@@ -1,8 +1,8 @@
-# Handoff: 2026-12-22, M18.3 complete
+# Handoff: 2026-12-22, M18.3 and optional unsaved prompt complete
 
 ## State
 - Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.3` done, `M18.4` next.
-- Latest release: **v0.1.11** (M17). M18.1-M18.3 are committed locally, not pushed.
+- Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## What landed in M18.3
@@ -10,9 +10,12 @@
 - `[window].panel_width` in `config.rs`, saved through the existing debounced window geometry path (`controller/window.rs`) and restored in `apply_saved_window_geometry`.
 - Engine lines show 12-40 moves depending on the panel width (`on_side_panel_resized` in `controller/analysis_view.rs`).
 
+## Extra change (user request, outside the milestone)
+- `[general].confirm_unsaved` (default `false`, Preferences -> General): closing no longer asks about unsaved changes unless turned on. When off, closing still waits for a running save. Details in `DECISIONS.md`.
+
 ## Verification
-- `fmt`, `clippy`, and all 418 tests pass, including a new headless test for dragging, limits, saving, and reset.
-- User confirmed the visual checks in the real app on 2026-12-22 (divider hover, drag, restore, reset, longer lines).
+- `fmt`, `clippy`, and all 420 tests pass, including new headless tests for the divider and for closing with and without the prompt.
+- User confirmed the visual checks in the real app on 2026-12-22 (divider hover, drag, restore, reset, longer lines). The new toggle in Preferences has not been checked visually yet.
 
 ## Next
 - **M18.4** (players, result, clocks). No open blockers; the user confirmed on 2026-12-22:

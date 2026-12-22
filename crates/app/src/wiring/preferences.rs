@@ -136,6 +136,18 @@ pub(crate) fn wire_preferences_callbacks_borrowed(
     {
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
+        pref_window.on_confirm_unsaved_toggled(move |enabled| {
+            dispatch_pref(
+                PreferenceUpdate::ConfirmUnsaved(enabled),
+                &main_weak,
+                &controller,
+            );
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
         pref_window.on_piece_set_selected(move |id| {
             dispatch_pref(
                 PreferenceUpdate::BoardPieces(id.to_string()),
