@@ -234,10 +234,15 @@ fn install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let env_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut dirs = Vec::new();
     let local_programs = env_dir("LOCALAPPDATA").map(|dir| dir.join("Programs"));
+    // `C:` alone would mean the current folder on that drive.
+    let system_root = std::env::var_os("SystemDrive").map(|mut drive| {
+        drive.push("\\");
+        PathBuf::from(drive)
+    });
     let roots = [
         env_dir("ProgramFiles"),
         local_programs,
-        env_dir("SystemDrive").map(|drive| drive.join("\\")),
+        system_root,
         home.map(Path::to_path_buf),
     ];
     for root in roots.into_iter().flatten() {
