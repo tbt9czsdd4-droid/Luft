@@ -216,6 +216,7 @@ impl UiController {
             game_picker_items_model: Rc::new(VecModel::default()),
             analysis_rows_model: Rc::new(VecModel::default()),
             pv_models: Vec::new(),
+            pv_move_limit: analysis_view::MIN_PV_MOVES,
             line_hover: None,
             preview: None,
             preferences: None,

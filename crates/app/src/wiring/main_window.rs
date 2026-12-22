@@ -1093,6 +1093,16 @@ pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiCo
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
+        window.on_side_panel_resized(move || {
+            if let Some(win) = win_weak.upgrade() {
+                controller.borrow_mut().on_side_panel_resized(&win);
+            }
+        });
+    }
+
+    {
+        let win_weak = window.as_weak();
+        let controller = Rc::clone(&controller);
         window.on_key_pressed_event(
             move |text, ctrl_mod, meta, alt, shift, text_input_focused| {
                 let Some(key) = slint_text_to_key(text.as_str(), ctrl_mod || meta) else {

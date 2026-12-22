@@ -21,8 +21,21 @@ use crate::ui::{
 /// Most analysis lines shown in the panel (the rest are dropped; Lc0 reports every legal move).
 const MAX_ANALYSIS_ROWS: usize = 12;
 
-/// Moves of each principal variation shown in the panel.
-const PV_MOVES: usize = 12;
+/// Fewest moves of each principal variation put into the panel (cut off at its edge).
+pub(super) const MIN_PV_MOVES: usize = 12;
+/// Most moves of each principal variation put into a wide panel.
+const MAX_PV_MOVES: usize = 40;
+/// Row width beside the moves (score, stat, and quick buttons) in logical pixels.
+const PV_ROW_CHROME_PX: f32 = 152.0;
+/// Width of a short move in logical pixels, so that enough moves are shown to fill a row.
+const PV_MOVE_MIN_PX: f32 = 28.0;
+
+/// Moves of each principal variation needed to fill a panel of `panel_width` logical pixels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn pv_moves_for_panel_width(panel_width: f32) -> usize {
+    let moves = ((panel_width - PV_ROW_CHROME_PX) / PV_MOVE_MIN_PX).ceil();
+    (moves.max(0.0) as usize).clamp(MIN_PV_MOVES, MAX_PV_MOVES)
+}
 
 impl UiController {
     /// Active analysis entry to display for the current position (transient restricted slot while
@@ -160,7 +173,7 @@ impl UiController {
                 analysis,
                 position,
                 row_limit,
-                PV_MOVES,
+                self.pv_move_limit,
                 self.state.show_engine_stats(),
                 self.state.display_score_color(),
             );
@@ -195,6 +208,15 @@ impl UiController {
         update_model_in_place(&self.analysis_rows_model, rows);
         window.set_engine_status(SharedString::from(status));
         self.sync_line_preview(window);
+    }
+
+    /// The side panel got wider or narrower: show as many line moves as now fit.
+    pub(crate) fn on_side_panel_resized(&mut self, window: &MainWindow) {
+        let limit = pv_moves_for_panel_width(window.get_panel_width());
+        if limit != self.pv_move_limit {
+            self.pv_move_limit = limit;
+            self.sync_analysis_view(window);
+        }
     }
 
     /// Hover over the analysis panel moved to `hover` (`None` = left it).

@@ -50,6 +50,8 @@ pub const MIN_WINDOW_HEIGHT: u32 = 420;
 pub const MAX_WINDOW_WIDTH: u32 = 16_384;
 /// Maximum allowed main window height in logical pixels.
 pub const MAX_WINDOW_HEIGHT: u32 = 16_384;
+/// Minimum side panel width in logical pixels (matches `min-panel-width` in `main.slint`).
+pub const MIN_PANEL_WIDTH: u32 = 260;
 
 static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -545,7 +547,8 @@ impl Default for BoardConfig {
     }
 }
 
-/// `[window]` section: persisted main window size (in logical pixels) and maximized state.
+/// `[window]` section: persisted main window size (in logical pixels), maximized state, and side
+/// panel width.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -558,13 +561,19 @@ pub struct WindowConfig {
     /// Whether the main window was maximized.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub maximized: bool,
+    /// Side panel width chosen by dragging the divider, in logical pixels (`None` = automatic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_width: Option<u32>,
 }
 
 impl WindowConfig {
-    /// True when no custom window geometry or maximized state is recorded.
+    /// True when no custom window geometry, maximized state, or panel width is recorded.
     #[must_use]
     pub const fn is_default(&self) -> bool {
-        self.width.is_none() && self.height.is_none() && !self.maximized
+        self.width.is_none()
+            && self.height.is_none()
+            && !self.maximized
+            && self.panel_width.is_none()
     }
 
     /// Effective `(width, height)` in logical pixels, falling back to defaults for missing sides.
@@ -581,10 +590,12 @@ impl WindowConfig {
         (width, height)
     }
 
-    /// True if both configs produce the exact same restored window size and maximized state.
+    /// True if both configs restore the exact same window size, maximized state, and panel width.
     #[must_use]
     pub fn effective_matches(&self, other: &Self) -> bool {
-        self.effective_size() == other.effective_size() && self.maximized == other.maximized
+        self.effective_size() == other.effective_size()
+            && self.maximized == other.maximized
+            && self.panel_width == other.panel_width
     }
 
     fn normalize(&mut self, warnings: &mut Vec<String>) {
@@ -604,6 +615,15 @@ impl WindowConfig {
                     "`window.height` ({h}) was out of range {MIN_WINDOW_HEIGHT}..={MAX_WINDOW_HEIGHT}; clamped to {clamped}"
                 ));
                 self.height = Some(clamped);
+            }
+        }
+        if let Some(w) = self.panel_width {
+            let clamped = w.clamp(MIN_PANEL_WIDTH, MAX_WINDOW_WIDTH);
+            if clamped != w {
+                warnings.push(format!(
+                    "`window.panel_width` ({w}) was out of range {MIN_PANEL_WIDTH}..={MAX_WINDOW_WIDTH}; clamped to {clamped}"
+                ));
+                self.panel_width = Some(clamped);
             }
         }
     }
@@ -928,6 +948,11 @@ impl ConfigStore {
                 set_table_value_keeping_decor(doc, "window", "maximized", true);
             } else {
                 remove_table_key(doc, "window", "maximized");
+            }
+            if let Some(panel_width) = geometry.panel_width {
+                set_table_value_keeping_decor(doc, "window", "panel_width", i64::from(panel_width));
+            } else {
+                remove_table_key(doc, "window", "panel_width");
             }
         })
     }
@@ -2480,6 +2505,7 @@ some_setting = true
                 width: Some(1440),
                 height: Some(900),
                 maximized: false,
+                panel_width: None,
             })
             .expect("save normal window geometry");
         let on_disk = fs::read_to_string(&path).expect("read config");
@@ -2497,6 +2523,7 @@ some_setting = true
                 width: Some(1440),
                 height: Some(900),
                 maximized: false,
+                panel_width: None,
             }
         );
 
@@ -2505,15 +2532,37 @@ some_setting = true
                 width: Some(1440),
                 height: Some(900),
                 maximized: true,
+                panel_width: None,
             })
             .expect("save maximized geometry");
         let on_disk = fs::read_to_string(&path).expect("read maximized config");
         assert!(on_disk.contains("maximized = true"), "{on_disk}");
 
+        // The panel width is written only while it is customised.
+        assert!(!on_disk.contains("panel_width"), "{on_disk}");
+        let geometry = store.config().window;
+        store
+            .set_window_geometry(WindowConfig {
+                panel_width: Some(480),
+                ..geometry
+            })
+            .expect("save panel width");
+        let on_disk = fs::read_to_string(&path).expect("read panel config");
+        assert!(on_disk.contains("panel_width = 480"), "{on_disk}");
+        assert_eq!(
+            load_config_from_path(&path).config.window.panel_width,
+            Some(480)
+        );
+        store
+            .set_window_geometry(geometry)
+            .expect("reset panel width");
+        let on_disk = fs::read_to_string(&path).expect("read reset config");
+        assert!(!on_disk.contains("panel_width"), "{on_disk}");
+
         // Out-of-range manual edits are clamped with a non-fatal warning.
         fs::write(
             &path,
-            "version = 1\n\n[window]\nwidth = 100\nheight = 99999\n",
+            "version = 1\n\n[window]\nwidth = 100\nheight = 99999\npanel_width = 10\n",
         )
         .expect("write out-of-range window");
         let clamped = load_config_from_path(&path);
@@ -2524,6 +2573,7 @@ some_setting = true
                 width: Some(MIN_WINDOW_WIDTH),
                 height: Some(MAX_WINDOW_HEIGHT),
                 maximized: false,
+                panel_width: Some(MIN_PANEL_WIDTH),
             }
         );
 

@@ -483,6 +483,8 @@ struct UiController {
     analysis_rows_model: Rc<VecModel<AnalysisRow>>,
     /// Move models of the panel rows by row position, likewise updated in place.
     pv_models: Vec<Rc<VecModel<PvMove>>>,
+    /// Moves per line in `analysis_rows`, as many as the panel width can show.
+    pv_move_limit: usize,
     /// Hovered part of the analysis panel.
     line_hover: Option<LineHover>,
     /// Line preview the board currently shows instead of the current position.
@@ -548,6 +550,7 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
     window
         .window()
         .set_size(slint::LogicalSize::new(width as f32, height as f32));
+    window.set_custom_panel_width(geometry.panel_width.unwrap_or(0) as f32);
     if geometry.maximized {
         window.window().set_maximized(true);
     }

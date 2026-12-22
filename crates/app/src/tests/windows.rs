@@ -64,6 +64,7 @@ fn headless_window_size_restores_at_startup_and_persists_on_close() {
             width: Some(1360),
             height: Some(840),
             maximized: false,
+            panel_width: None,
         }
     );
     let next_window = MainWindow::new().expect("second MainWindow");
@@ -430,6 +431,126 @@ fn headless_background_and_geometry_timers_run_strictly_on_demand() {
     let saved = controller.borrow().config.config().window;
     assert_eq!(saved.width, Some(1180));
     assert_eq!(saved.height, Some(760));
+
+    controller.borrow_mut().stop_all_timers();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Runs pending `changed` callbacks, including those triggered by other ones.
+fn settle() {
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+#[test]
+fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
+    use slint::LogicalPosition;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("side_panel");
+    let cfg_path = dir.join("config.toml");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::load_from_path(cfg_path.clone()),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    apply_saved_window_geometry(&window, WindowConfig::default());
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show");
+    let resize = |width: f32, height: f32| {
+        let size = slint::LogicalSize::new(width, height);
+        window.window().set_size(size);
+        window
+            .window()
+            .dispatch_event(WindowEvent::Resized { size });
+        settle();
+    };
+    resize(1400.0, 800.0);
+
+    // Automatic width: 31 % of the window, at most 340 px, and nothing is stored.
+    assert_eq!(window.get_panel_width(), 340.0);
+    assert_eq!(controller.borrow().pv_move_limit, 12);
+
+    let button = PointerEventButton::Left;
+    let at = |x: f32| LogicalPosition::new(x, 400.0);
+    let send = |event: WindowEvent| {
+        window.window().dispatch_event(event);
+        settle();
+    };
+    let drag = |from: f32, to: f32| {
+        send(WindowEvent::PointerMoved { position: at(from) });
+        send(WindowEvent::PointerPressed {
+            position: at(from),
+            button,
+        });
+        // Several steps, because the divider moves along with the pointer.
+        for step in 1_u8..=4 {
+            let x = from + (to - from) * f32::from(step) / 4.0;
+            send(WindowEvent::PointerMoved { position: at(x) });
+        }
+        send(WindowEvent::PointerReleased {
+            position: at(to),
+            button,
+        });
+    };
+
+    // A click without a drag keeps the automatic width.
+    drag(1060.0, 1060.0);
+    assert_eq!(window.get_custom_panel_width(), 0.0);
+    std::thread::sleep(Duration::from_millis(600));
+
+    // Dragging left widens the panel by the same distance and shows longer lines.
+    drag(1060.0, 760.0);
+    assert_eq!(window.get_panel_width(), 640.0);
+    assert_eq!(controller.borrow().pv_move_limit, 18);
+    assert!(controller.borrow().is_window_geometry_timer_running());
+    controller
+        .borrow_mut()
+        .flush_window_geometry_debounce(&window);
+    let saved = std::fs::read_to_string(&cfg_path).expect("config saved");
+    assert!(saved.contains("panel_width = 640"), "{saved}");
+
+    // A narrow window limits the panel only while it is narrow.
+    resize(800.0, 700.0);
+    let limited = window.get_panel_width();
+    assert!((260.0..480.0).contains(&limited), "{limited}");
+    assert_eq!(window.get_custom_panel_width(), 640.0);
+    resize(1400.0, 800.0);
+    assert_eq!(window.get_panel_width(), 640.0);
+
+    // Both ends are limited: the board keeps at least 320 px, the panel 260 px.
+    drag(760.0, 5.0);
+    let widest = window.get_panel_width();
+    assert!((900.0..=1048.0).contains(&widest), "{widest}");
+    drag(1400.0 - widest, 1390.0);
+    assert_eq!(window.get_panel_width(), 260.0);
+
+    // The next launch restores the saved width.
+    let geometry = WindowConfig {
+        panel_width: Some(500),
+        ..WindowConfig::default()
+    };
+    let next = MainWindow::new().expect("second MainWindow");
+    apply_saved_window_geometry(&next, geometry);
+    assert_eq!(next.get_custom_panel_width(), 500.0);
+
+    // A double-click returns to the automatic width and removes the key.
+    std::thread::sleep(Duration::from_millis(600));
+    drag(1140.0, 1140.0);
+    drag(1140.0, 1140.0);
+    assert_eq!(window.get_custom_panel_width(), 0.0);
+    assert_eq!(window.get_panel_width(), 340.0);
+    controller.borrow_mut().save_window_geometry_now(&window);
+    let saved = std::fs::read_to_string(&cfg_path).expect("config saved");
+    assert!(!saved.contains("panel_width"), "{saved}");
 
     controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
