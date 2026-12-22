@@ -1,8 +1,8 @@
-# Handoff: 2026-12-22, M18.8 complete, M18 at the milestone gate
+# Handoff: 2026-12-22, M18 complete, v0.1.12
 
 ## State
-- Milestone: **M18: Everyday Comfort**, all tasks done. **Waiting for the user's review** (milestone gate); no later milestone is planned in `ROADMAP.md`.
-- Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
+- Milestone: **M18: Everyday Comfort**, complete and reviewed by the user. No later milestone is planned in `ROADMAP.md`.
+- Release: **v0.1.12** (M18), tagged once CI is green on all three systems; check with `gh release view v0.1.12`.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## What landed in M18.8
@@ -12,12 +12,11 @@
 ## Verification
 - `fmt`, `clippy`, and all tests pass.
 - The real binary, run headlessly with an empty config, was checked by screenshot: Stockfish offer, `Space`, click, running analysis; two engines through the Preferences card; suggested values applied to a manually added engine; a PGN argument without an engine.
-- The user confirmed the visual checks of the earlier M18 tasks, including opening a PGN from the file manager.
-- **Open, for the user:** see the offer in a real window: `LUFT_CONFIG=$(mktemp -d)/config.toml cargo run --release`.
-- **Not tested, not even compiled here:** the Windows and macOS parts (install folders, memory size). CI must build them before a release.
+- The user confirmed all visual checks of M18, including the engine offer in a real window.
+- **Not tried by hand:** the Windows and macOS parts (install folders, memory size); only CI compiles them and runs the offline tests there.
 
 ## Next
-- User review of M18, then decide: release v0.1.12 (needs an explicit push), or plan the next milestone.
+- Plan the next milestone with the user.
 
 ## Open issues and gotchas
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tool `take_screenshot` works there.
