@@ -632,6 +632,7 @@ impl UiController {
             })
             .collect();
         pref.set_engine_profiles(ModelRc::new(VecModel::from(items)));
+        pref.set_found_engines(ModelRc::new(VecModel::from(self.found_engine_items())));
 
         let Some(profile) = selected_profile else {
             pref.set_has_selected_engine(false);
@@ -673,6 +674,12 @@ impl UiController {
             .unwrap_or(-1);
         pref.set_engine_node_limit_preset(node_preset);
         pref.set_engine_node_limit_error(SharedString::new());
+
+        let suggestion = self
+            .suggestion_for_profile(&profile)
+            .map(|settings| format!("Suggested for this computer: {}", settings.describe()))
+            .unwrap_or_default();
+        pref.set_engine_suggestion_text(SharedString::from(suggestion));
 
         let discovered = self.discovered_identity_for_profile(&profile);
         let (show_threads, show_hash, show_multipv, show_syzygy, show_lc0) = match &discovered {
@@ -884,6 +891,7 @@ impl UiController {
         if let Some(tab_index) = tab {
             pref.set_active_tab(tab_index);
         }
+        self.search_for_engines_if_none();
         self.sync_preferences(&pref, false, true);
         if let Err(err) = pref.show() {
             eprintln!("luft: failed to open Preferences window: {err}");
@@ -1015,9 +1023,23 @@ impl UiController {
                     name: "New Engine".to_owned(),
                     ..EngineProfile::default()
                 };
-                self.selected_engine_pref_id = Some(id);
+                self.selected_engine_pref_id = Some(id.clone());
                 let res = self.config.upsert_engine_profile(profile);
+                self.track_new_engine_profile(id);
                 self.sync_engine_menu(window);
+                Some(res)
+            }
+            PreferenceUpdate::AddFoundEngine(found) => {
+                let id = self.config.config().next_engine_id(found.display_name());
+                let profile = EngineProfile {
+                    id: id.clone(),
+                    ..found.clone()
+                };
+                let message = self.engine_added_message(&profile);
+                self.selected_engine_pref_id = Some(id.clone());
+                let res = self.config.upsert_engine_profile(profile);
+                self.set_banner(window, &message, false);
+                self.switch_engine(&id, window);
                 Some(res)
             }
             PreferenceUpdate::RemoveEngineProfile(id) => {
@@ -1042,6 +1064,7 @@ impl UiController {
                     self.sync_engine(window);
                 }
                 self.sync_engine_menu(window);
+                self.search_for_engines_if_none();
                 Some(res)
             }
             PreferenceUpdate::UpdateEngineProfile(updated) => {
@@ -1229,7 +1252,10 @@ impl UiController {
                 Some(res)
             }
         };
-        let trigger_probe = matches!(update, PreferenceUpdate::UpdateEngineProfile(_));
+        let trigger_probe = matches!(
+            update,
+            PreferenceUpdate::UpdateEngineProfile(_) | PreferenceUpdate::AddFoundEngine(_)
+        );
         if let Some(Err(err)) = result {
             let msg = format!("Failed to save config: {err:#}");
             eprintln!("luft: {msg}");

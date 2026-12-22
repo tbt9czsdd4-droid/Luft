@@ -18,6 +18,7 @@ pub mod config;
 pub mod drawings;
 pub mod engine_log;
 pub mod engine_session;
+pub mod engine_setup;
 pub mod eval_bar;
 pub mod eval_graph;
 pub mod file_io;
@@ -97,6 +98,9 @@ pub use engine_log::{
 pub use engine_session::{
     DrainReport, ENGINE_PROBE_TIMEOUT, EngineLink, EngineProbeEvent, EngineProbeKey,
     EngineProbeWorker, EngineSession, MAX_EVENTS_PER_DRAIN,
+};
+pub use engine_setup::{
+    EngineFinder, EngineSearchResult, FoundEngine, KnownEngine, SuggestedSettings,
 };
 pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
 pub use eval_graph::{

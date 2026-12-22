@@ -1373,6 +1373,7 @@ impl AppState {
                 effects.push(Effect::SyncAnalysis);
             }
             PreferenceUpdate::AddEngineProfile
+            | PreferenceUpdate::AddFoundEngine(_)
             | PreferenceUpdate::RemoveEngineProfile(_)
             | PreferenceUpdate::UpdateEngineProfile(_)
             | PreferenceUpdate::SetEngineUciOption { .. }

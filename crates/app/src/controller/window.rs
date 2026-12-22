@@ -283,6 +283,7 @@ impl UiController {
             BannerAction::OpenEngineIoLog => {
                 self.dispatch(window, Action::OpenEngineIoLog);
             }
+            BannerAction::AddFoundEngine(_) => self.accept_engine_offer(window),
             BannerAction::CancelImageRecognition => {
                 self.dispatch(window, Action::CancelImageRecognition);
             }

@@ -124,26 +124,23 @@ impl UiController {
     }
 
     fn start_engine(&mut self, window: &MainWindow) {
-        let started = match self.config.config().active_engine_profile() {
-            None => Err((
-                "No engine configured — open Preferences → Engines to add Stockfish or Lc0."
-                    .to_owned(),
-                BannerAction::OpenEnginesPreferences,
-            )),
-            Some(profile) => self.spawn_engine_session(profile).map_err(|err| {
-                let msg = format!("{err:#}");
-                let action = if msg.contains("has no path")
-                    || msg.contains("executable not found")
-                    || msg.contains("permission denied")
-                    || msg.contains("path points to a folder")
-                {
-                    BannerAction::OpenEnginesPreferences
-                } else {
-                    BannerAction::OpenEngineIoLog
-                };
-                (msg, action)
-            }),
+        let Some(profile) = self.config.config().active_engine_profile() else {
+            self.report_missing_engine(window);
+            return;
         };
+        let started = self.spawn_engine_session(profile).map_err(|err| {
+            let msg = format!("{err:#}");
+            let action = if msg.contains("has no path")
+                || msg.contains("executable not found")
+                || msg.contains("permission denied")
+                || msg.contains("path points to a folder")
+            {
+                BannerAction::OpenEnginesPreferences
+            } else {
+                BannerAction::OpenEngineIoLog
+            };
+            (msg, action)
+        });
         match started {
             Ok(session) => {
                 self.analysis.clear();

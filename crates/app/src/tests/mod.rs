@@ -5,6 +5,7 @@ mod annotations;
 mod assets;
 mod board_editor;
 mod engine;
+mod engine_setup;
 mod game_analysis;
 mod games;
 mod perf;
@@ -122,6 +123,19 @@ impl VisionSink for RecordingVision {
 
     fn drain_events(&mut self) -> Vec<VisionEvent> {
         std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+/// Default finder in tests: never searches the real computer.
+pub(crate) struct NoEngineFinder;
+
+impl EngineFinderSink for NoEngineFinder {
+    fn start(&mut self, _find_engines: bool) -> bool {
+        false
+    }
+
+    fn drain(&mut self) -> Vec<EngineSearchResult> {
+        Vec::new()
     }
 }
 

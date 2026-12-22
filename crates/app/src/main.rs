@@ -14,10 +14,11 @@ use anyhow::{Context, Result};
 use luft::{
     APP_ID, AnalysisCache, AnalysisRowView, AppState, AssetRoots, BatchAnnotationTracker,
     BoardAnimationState, BoardEditorState, BoardPointerController, BoardPreview, BoardTheme,
-    ChessLink, ConfigStore, EngineIoLog, EngineLogFilter, EngineProbeEvent, EngineProbeKey,
-    EngineProbeWorker, EngineProfile, EngineSession, EvalGraphView, FileIoEvent, FileIoRequest,
-    FileIoWorker, GameAnalysisForm, GamePicker, Keymap, LineHover, LinkImportEvent,
-    LinkImportWorker, MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, VisionEvent,
+    ChessLink, ConfigStore, EngineFinder, EngineIoLog, EngineLogFilter, EngineProbeEvent,
+    EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSearchResult, EngineSession,
+    EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, FoundEngine, GameAnalysisForm,
+    GamePicker, Keymap, KnownEngine, LineHover, LinkImportEvent, LinkImportWorker,
+    MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, SuggestedSettings, VisionEvent,
     VisionRequest, VisionWorker, WindowConfig, parse_startup_args, resolve_board_theme,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, NodeId, OpeningIndex, Square};
@@ -249,6 +250,62 @@ impl EngineProbeSink for EngineProbeWorker {
     }
 }
 
+/// Non-blocking search for installed engines abstracted for deterministic headless testing.
+trait EngineFinderSink {
+    /// Returns `false` if the search could not be started.
+    fn start(&mut self, find_engines: bool) -> bool;
+    fn drain(&mut self) -> Vec<EngineSearchResult>;
+}
+
+impl EngineFinderSink for EngineFinder {
+    fn start(&mut self, find_engines: bool) -> bool {
+        EngineFinder::start(self, find_engines)
+    }
+
+    fn drain(&mut self) -> Vec<EngineSearchResult> {
+        EngineFinder::drain(self)
+    }
+}
+
+/// Engine offered in the status banner, exactly as its text describes it.
+struct EngineOffer {
+    profile: EngineProfile,
+    /// The user had asked for analysis, so it starts once the engine is added.
+    analyse: bool,
+}
+
+/// State of the one-click engine setup.
+struct EngineSetup {
+    finder: Box<dyn EngineFinderSink>,
+    /// Search in progress, and whether it looks for engines or only works out settings.
+    searching: Option<bool>,
+    suggested: Option<SuggestedSettings>,
+    found: Vec<FoundEngine>,
+    /// The running search was started to offer engines in the banner.
+    offer_on_result: bool,
+    /// That search was caused by a request to analyse.
+    analysis_requested: bool,
+    offer: Option<EngineOffer>,
+    /// Profiles created with "+ Add Engine" since Luft was started, for which suggested settings
+    /// are shown.
+    new_profile_ids: Vec<String>,
+}
+
+impl EngineSetup {
+    fn new(finder: Box<dyn EngineFinderSink>) -> Self {
+        Self {
+            finder,
+            searching: None,
+            offer_on_result: false,
+            suggested: None,
+            found: Vec::new(),
+            analysis_requested: false,
+            offer: None,
+            new_profile_ids: Vec::new(),
+        }
+    }
+}
+
 /// Cached UCI option discovery state for one `(path, args)` engine binary.
 enum EngineProbeState {
     Probing,
@@ -287,6 +344,8 @@ struct ActiveBatch {
 enum BannerAction {
     OpenEnginesPreferences,
     OpenEngineIoLog,
+    /// Add the engine in `EngineSetup::offer`.
+    AddFoundEngine(KnownEngine),
     CancelImageRecognition,
 }
 
@@ -295,6 +354,8 @@ impl BannerAction {
         match self {
             Self::OpenEnginesPreferences => "Open Engines",
             Self::OpenEngineIoLog => "Engine Log",
+            Self::AddFoundEngine(KnownEngine::Stockfish) => "Add Stockfish",
+            Self::AddFoundEngine(KnownEngine::Lc0) => "Add Lc0",
             Self::CancelImageRecognition => "Cancel",
         }
     }
@@ -505,6 +566,7 @@ struct UiController {
     /// Background UCI option probe worker and per-`(path, args)` identity cache.
     engine_probes: Box<dyn EngineProbeSink>,
     probe_cache: HashMap<EngineProbeKey, EngineProbeState>,
+    engine_setup: EngineSetup,
     uci_option_filter: String,
     uci_option_modified_only: bool,
     uci_option_sync_gen: i32,
@@ -616,6 +678,7 @@ fn main() -> Result<()> {
     if let Some(path) = startup_args.pgn_path {
         controller.borrow_mut().open_startup_file(path, &window);
     }
+    controller.borrow_mut().offer_engines_if_none();
     if saved_window_geometry.maximized {
         let win_weak = window.as_weak();
         Timer::single_shot(Duration::ZERO, move || {

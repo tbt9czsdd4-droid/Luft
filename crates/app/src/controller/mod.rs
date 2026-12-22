@@ -7,6 +7,7 @@ mod board;
 mod board_editor;
 mod engine;
 mod engine_log;
+mod engine_setup;
 mod game_analysis;
 mod import;
 mod menu;
@@ -24,8 +25,8 @@ use std::time::{Duration, Instant};
 use luft::{
     Action, AnalysisCache, AnimationPolicy, AppState, AssetRoots, BoardAnimationState,
     BoardEditorState, BoardPointerController, BoardTheme, ChessLink, ConfigStore, Effect,
-    EngineIoLog, EngineLogFilter, EngineProbeWorker, EvalGraphView, FileIoRequest, FileIoWorker,
-    GameAnalysisForm, Keymap, LinkImportWorker, MAX_ANIMATED_PIECES, PathPickTarget,
+    EngineFinder, EngineIoLog, EngineLogFilter, EngineProbeWorker, EvalGraphView, FileIoRequest,
+    FileIoWorker, GameAnalysisForm, Keymap, LinkImportWorker, MAX_ANIMATED_PIECES, PathPickTarget,
     RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker, is_navigation_note,
     project_move_list,
 };
@@ -35,8 +36,8 @@ use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::ui::MainWindow;
 use crate::{
-    ClipboardSink, EngineProbeState, EngineRefresh, FileIoSink, PieceAtlas, SecondaryWindows,
-    SystemClipboard, UiController, UiHost,
+    ClipboardSink, EngineFinderSink, EngineProbeState, EngineRefresh, EngineSetup, FileIoSink,
+    PieceAtlas, SecondaryWindows, SystemClipboard, UiController, UiHost,
 };
 
 #[cfg(test)]
@@ -108,6 +109,7 @@ impl UiController {
             active_theme,
             Box::new(SystemClipboard::new()),
             Box::new(FileIoWorker::new()),
+            Box::new(EngineFinder::new()),
         )
     }
 
@@ -127,6 +129,7 @@ impl UiController {
             active_theme,
             clipboard,
             file_io,
+            Box::new(crate::tests::NoEngineFinder),
         )
     }
 
@@ -137,6 +140,7 @@ impl UiController {
         active_theme: BoardTheme,
         clipboard: Box<dyn ClipboardSink>,
         file_io: Box<dyn FileIoSink>,
+        engine_finder: Box<dyn EngineFinderSink>,
     ) -> Self {
         let mut state = AppState::new();
         state.apply_config_defaults(config.config());
@@ -225,6 +229,7 @@ impl UiController {
             selected_engine_pref_id: None,
             engine_probes: Box::new(EngineProbeWorker::new()),
             probe_cache: HashMap::new(),
+            engine_setup: EngineSetup::new(engine_finder),
             uci_option_filter: String::new(),
             uci_option_modified_only: false,
             uci_option_sync_gen: 0,
@@ -262,6 +267,12 @@ impl UiController {
     #[cfg(test)]
     pub(crate) fn with_engine_probes(mut self, probes: Box<dyn EngineProbeSink>) -> Self {
         self.engine_probes = probes;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_engine_finder(mut self, finder: Box<dyn EngineFinderSink>) -> Self {
+        self.engine_setup = EngineSetup::new(finder);
         self
     }
 
@@ -361,6 +372,7 @@ impl UiController {
             || self.active_vision.is_some()
             || self.asset_catalog_rx.is_some()
             || self.opening_index_rx.is_some()
+            || self.engine_setup.searching.is_some()
             || self
                 .probe_cache
                 .values()
@@ -407,6 +419,7 @@ impl UiController {
         self.poll_link_import(window);
         self.poll_vision(window);
         self.poll_engine_probes(window);
+        self.poll_engine_search(window);
         self.poll_asset_catalog();
         self.poll_opening_index(window);
         self.sync_background_poll_timer();

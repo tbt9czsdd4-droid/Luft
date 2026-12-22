@@ -257,6 +257,26 @@ pub(crate) fn wire_preferences_callbacks_borrowed(
     }
 
     {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_found_engine_add_requested(move |index| {
+            if let (Some(win), Ok(index)) = (main_weak.upgrade(), usize::try_from(index)) {
+                controller.borrow_mut().add_found_engine(index, &win);
+            }
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
+        pref_window.on_engine_suggestion_apply_requested(move || {
+            if let Some(win) = main_weak.upgrade() {
+                controller.borrow_mut().apply_suggested_settings(&win);
+            }
+        });
+    }
+
+    {
         let pref_weak = pref_window.as_weak();
         let controller = Rc::clone(&controller);
         pref_window.on_engine_selected(move |id| {

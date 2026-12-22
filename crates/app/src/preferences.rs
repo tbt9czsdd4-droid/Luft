@@ -50,6 +50,8 @@ pub enum PreferenceUpdate {
     DefaultNodeLimit(Option<u64>),
     ResetAnalysisThresholds,
     AddEngineProfile,
+    /// Add an engine found on this computer, as offered to the user, and make it active.
+    AddFoundEngine(EngineProfile),
     RemoveEngineProfile(String),
     UpdateEngineProfile(EngineProfile),
     SetEngineUciOption {

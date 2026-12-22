@@ -103,6 +103,8 @@ On Linux you can also install your local build into `~/.local` with `cargo build
 
 Luft launches without requiring an engine and starts your configured engine lazily on `Space`. Any UCI engine works ([Stockfish](https://stockfishchess.org/), [Lc0](https://lczero.org/), Berserk, Obsidian, …):
 
+If no engine is configured, Luft looks for Stockfish and Lc0 on your `PATH` and in the usual install folders and offers to add what it finds, with suggested `Threads` and `Hash` values for Stockfish. Nothing is added or launched until you click. To add any other engine, or one in another folder:
+
 1. Open **Preferences** (`Ctrl+,` / `Cmd+,` on macOS) → **Engines** → **+ Add Engine**.
 2. Select your UCI executable and leave **Engine kind** on **Auto** (Lc0/Leela/Ceres are auto-detected and launched with `--show-hidden`).
 3. Tune common or dynamically probed UCI options (`Threads`, `Hash`, `MultiPV`, `SyzygyPath`, Lc0 `WeightsFile`/`Backend`).

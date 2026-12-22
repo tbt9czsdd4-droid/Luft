@@ -85,6 +85,14 @@ export struct EngineProfileItem {
     is-selected: bool,
 }
 
+// An installed engine without a profile.
+export struct FoundEngineItem {
+    index: int,
+    name: string,
+    path: string,
+    settings: string,
+}
+
 export struct UciOptionRow {
     name: string,
     // 0 = check, 1 = spin, 2 = combo, 3 = string, 4 = button
@@ -1001,6 +1009,9 @@ export component PreferencesWindow inherits Window {
 
     // Engines tab state (M5.4).
     in property <[EngineProfileItem]> engine-profiles;
+    in property <[FoundEngineItem]> found-engines;
+    // Suggested Threads and Hash for a new profile, or empty.
+    in property <string> engine-suggestion-text: "";
     in property <bool> has-selected-engine: false;
     in property <string> selected-engine-id: "";
     in property <bool> selected-engine-is-active: false;
@@ -1096,6 +1107,8 @@ export component PreferencesWindow inherits Window {
     callback show-legal-moves-toggled(bool);
     callback move-animation-selected(int);
     callback engine-add-requested();
+    callback found-engine-add-requested(int);
+    callback engine-suggestion-apply-requested();
     callback engine-selected(string);
     callback engine-set-active-requested(string);
     callback engine-remove-requested(string);
@@ -1971,6 +1984,57 @@ export component PreferencesWindow inherits Window {
                                     }
                                 }
 
+                                // Installed engines that can be added with one click.
+                                if root.found-engines.length > 0 : PrefCard {
+                                    Text {
+                                        text: "Found on this computer";
+                                        color: #f1f5f9;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    for item in root.found-engines : HorizontalLayout {
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: item.name;
+                                                color: #e2e8f0;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                            }
+
+                                            Text {
+                                                text: item.path;
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+
+                                            Text {
+                                                text: item.settings;
+                                                color: #8b949e;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+
+                                            PrefButton {
+                                                height: 26px;
+                                                label: "Add";
+                                                active: true;
+                                                clicked => { root.found-engine-add-requested(item.index); }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Engine profiles list.
                                 PrefCard {
                                     Text {
@@ -2321,6 +2385,25 @@ export component PreferencesWindow inherits Window {
                                         color: #8b949e;
                                         font-size: 11px;
                                         wrap: word-wrap;
+                                    }
+
+                                    if root.engine-suggestion-text != "" : HorizontalLayout {
+                                        spacing: 12px;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.engine-suggestion-text;
+                                            color: #bfdbfe;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+
+                                        PrefButton {
+                                            height: 26px;
+                                            label: "Apply";
+                                            clicked => { root.engine-suggestion-apply-requested(); }
+                                        }
                                     }
 
                                     if root.engine-show-threads-shortcut : StepperRow {
