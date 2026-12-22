@@ -14,7 +14,8 @@
 - M19.1 to M19.4, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
 ## Visual checks
-- **Open:** the user has not yet seen M19.4 (card, solution arrow, Retry buttons). Game for it: `tests/fixtures/retry_check.pgn` (3 mistakes per side). Checked headless, also with real Stockfish.
+- M19.4: the user confirmed the retry card and answers in the real window (2026-12-22). Game for it: `tests/fixtures/retry_check.pgn` (3 mistakes per side).
+- The installed `~/.local/bin/luft` is older and has no retry; run `target/release/luft` for visual checks.
 - Known limit: at the minimum window height (420 px) the report strip leaves no room for the move list while a status message is shown.
 
 ## Next
