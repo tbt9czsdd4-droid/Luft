@@ -738,9 +738,10 @@ impl AppState {
         self.retry.as_ref().map(|retry| &retry.session)
     }
 
-    /// Whether moves can be entered on the board; not while a retried mistake is already solved.
+    /// Whether moves can be entered on the board; not while an answer to a retried mistake is
+    /// being checked, or once the mistake is solved.
     pub fn board_accepts_moves(&self) -> bool {
-        self.retry().is_none_or(RetrySession::is_open)
+        self.retry().is_none_or(RetrySession::accepts_answer)
     }
 
     /// Legal destination squares for the currently selected square (for UI legal-move dots).

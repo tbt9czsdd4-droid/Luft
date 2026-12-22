@@ -564,7 +564,8 @@ struct UiController {
     pv_move_limit: usize,
     /// Hovered part of the analysis panel.
     line_hover: Option<LineHover>,
-    /// Line preview the board currently shows instead of the current position.
+    /// Line preview, or answer of a retry session, the board currently shows instead of the current
+    /// position.
     preview: Option<BoardPreview>,
     /// Separate Preferences window (kept hidden until opened via `Ctrl+,` or Edit menu).
     preferences: Option<slint::Weak<PreferencesWindow>>,

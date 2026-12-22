@@ -143,7 +143,7 @@ fn headless_retry_round_with_board_and_keyboard() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(
         UiController::with_sinks(
-            HashMap::new(),
+            HashMap::from([("bP", slint::Image::default())]),
             cfg_store,
             Box::new(RecordingClipboard::default()),
             Box::new(RecordingFileIo {
@@ -225,12 +225,20 @@ fn headless_retry_round_with_board_and_keyboard() {
     send("bestmove d1h5");
     assert_eq!(link.take(), Vec::<String>::new(), "the engine pauses");
 
+    let on_board = |square: Square| {
+        let (col, row) = square_to_grid(square, false);
+        let cell = window
+            .get_squares()
+            .row_data(usize::from(row) * 8 + usize::from(col))
+            .expect("square");
+        (cell.has_piece && !cell.hide_piece, cell.is_last_move)
+    };
     let nothing_given_away = || {
         let ctrl = controller.borrow();
         assert_eq!(ctrl.engine_arrows_model.row_count(), 0);
         assert_eq!(ctrl.engine_arrow_labels_model.row_count(), 0);
         assert_eq!(ctrl.user_drawings_model.row_count(), 0);
-        assert!(ctrl.head_moves.is_empty() && ctrl.preview.is_none());
+        assert!(ctrl.head_moves.is_empty());
         assert!(!window.get_engine_visible());
         assert_eq!(window.get_analysis_rows().row_count(), 0);
         assert_eq!(window.get_eval_bar().text, "");
@@ -259,15 +267,23 @@ fn headless_retry_round_with_board_and_keyboard() {
     window.invoke_board_left_up(x, y);
     nothing_given_away();
 
-    // A dragged wrong move snaps back, one dropped off the board is no answer.
+    // A dragged move stays on the board while it is checked, and no other one is taken. A wrong
+    // one snaps back; one dropped off the board is no answer.
     drag(Square::A7, Square::A6);
     assert_eq!(window.get_retry_card().feedback, "Checking a6\u{2026}");
     assert!(!window.get_drag_active());
+    assert_eq!(on_board(Square::A7), (false, true));
+    assert_eq!(on_board(Square::A6), (true, true));
     nothing_given_away();
     send("info depth 12 multipv 1 score cp -30 pv e7e5");
     send("info depth 12 multipv 2 score cp -130 pv a7a6");
+    drag(Square::E7, Square::E5);
+    assert_eq!(window.get_retry_card().feedback, "Checking a6\u{2026}");
+    assert_eq!(on_board(Square::A6), (true, true));
     nothing_given_away();
     send("bestmove e7e5");
+    assert_eq!(on_board(Square::A7), (true, false));
+    assert_eq!(on_board(Square::A6), (false, false));
     assert_eq!(
         window.get_retry_card().feedback,
         "a6 is not good enough. Try again."
@@ -279,22 +295,28 @@ fn headless_retry_round_with_board_and_keyboard() {
     window.invoke_board_left_up(-0.2, y);
     nothing_given_away();
 
-    // The right one shows its arrow and line; the position stays.
+    // The right one stays on the board and shows its line; the game is where it was.
     drag(Square::E7, Square::E5);
     let card = window.get_retry_card();
     assert_eq!((card.feedback_kind, &*card.solution), (2, "1... e5"));
-    assert_eq!(controller.borrow().engine_arrows_model.row_count(), 1);
+    assert_eq!(on_board(Square::E7), (false, true));
+    assert_eq!(on_board(Square::E5), (true, true));
+    assert_eq!(controller.borrow().engine_arrows_model.row_count(), 0);
     assert_eq!(controller.borrow().state.current_node_id(), line[1]);
     drag(Square::A7, Square::A6);
     assert_eq!(window.get_retry_card(), card);
+    assert_eq!(on_board(Square::E5), (true, true));
     assert!(!window.get_drag_active());
 
     // Space: next mistake, solution, result. The card's button does the same.
     key(" ");
     assert_eq!(window.get_retry_card().title, "Mistake 2 of 2");
+    assert!(controller.borrow().preview.is_none());
+    assert_eq!(on_board(Square::E5), (false, false));
     assert_eq!(controller.borrow().engine_arrows_model.row_count(), 0);
     window.invoke_retry_continued();
     assert_eq!(window.get_retry_card().solution, "2... e6");
+    assert_eq!(on_board(Square::E6), (false, false));
     assert_eq!(controller.borrow().engine_arrows_model.row_count(), 1);
     key(" ");
     assert_eq!(window.get_retry_card().prompt, "1 of 2 found");
@@ -556,7 +578,12 @@ fn headless_retry_compares_answers_with_recorded_searches() {
             "{}",
             card.solution
         );
-        assert_eq!(rig.controller.borrow().engine_arrows_model.row_count(), 1);
+        let shown = |rig: &EngineRig| {
+            let ctrl = rig.controller.borrow();
+            ctrl.preview.as_ref().map(|preview| preview.moves.clone())
+        };
+        assert_eq!(shown(&rig), Some(vec!["d8e7".to_owned()]));
+        assert_eq!(rig.controller.borrow().engine_arrows_model.row_count(), 0);
 
         // Back to the old search with its old settings; nothing was kept.
         rig.dispatch(Action::StopRetry);
@@ -568,6 +595,7 @@ fn headless_retry_compares_answers_with_recorded_searches() {
                 "go infinite"
             ]
         );
+        assert_eq!(shown(&rig), None);
         let ctrl = rig.controller.borrow();
         assert!(ctrl.analysis.get(line[5]).is_none());
         assert!(ctrl.analysis.restricted(line[5]).is_none());

@@ -242,17 +242,20 @@ impl UiController {
         self.sync_line_preview(window);
     }
 
-    /// Recomputes the line preview from the hover and the shown rows; redraws the board on change.
+    /// Recomputes the line preview from the hover and the shown rows, or from the answer of a
+    /// retry session; redraws the board on change.
     fn sync_line_preview(&mut self, window: &MainWindow) {
         self.line_hover = self
             .line_hover
             .filter(|&hover| hover_is_valid(&self.analysis_rows, hover));
-        let preview = hovered_preview(
-            &self.analysis_rows,
-            self.line_hover,
-            self.state.current_position(),
-            self.state.tree().castling_mode(),
-        );
+        let preview = self.retry_preview().or_else(|| {
+            hovered_preview(
+                &self.analysis_rows,
+                self.line_hover,
+                self.state.current_position(),
+                self.state.tree().castling_mode(),
+            )
+        });
         if preview != self.preview {
             self.preview = preview;
             if self.preview.is_some() {

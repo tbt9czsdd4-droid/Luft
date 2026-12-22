@@ -1,8 +1,8 @@
-//! The retry session in the main window: its card and the solution arrow.
+//! The retry session in the main window: its card, the answer on the board, and the solution arrow.
 
 use luft::{
-    Action, ArrowClass, MIN_ANALYSED_VISITS, MIN_COMPARED_VISITS, RetryFeedback, RetrySession,
-    StyledArrowPath, analysed_lines, project_retry_card,
+    Action, ArrowClass, BoardPreview, MIN_ANALYSED_VISITS, MIN_COMPARED_VISITS, RetryFeedback,
+    RetrySession, StyledArrowPath, analysed_lines, preview_after, project_retry_card,
 };
 use luft_core::Color;
 use luft_engine::{SearchLimit, SearchRequest};
@@ -141,15 +141,31 @@ impl UiController {
             solution: SharedString::from(card.solution),
             next_label: SharedString::from(card.next_label),
             next_key: SharedString::from(next_key),
-            is_open: session.is_open(),
+            is_open: session.accepts_answer(),
             is_finished: session.mistake().is_none(),
         });
         window.set_retry_active(true);
     }
 
-    /// Arrow of the solution, shown even when engine arrows are switched off.
+    /// The board with the answer played on it, while it is checked and once it is correct. The game
+    /// itself stays at the position before the mistake.
+    pub(super) fn retry_preview(&self) -> Option<BoardPreview> {
+        let answer = self.state.retry()?.shown_answer()?.to_owned();
+        preview_after(
+            self.state.current_position(),
+            self.state.tree().castling_mode(),
+            &[answer],
+        )
+    }
+
+    /// Arrow of a solution the user asked for, shown even when engine arrows are switched off. A
+    /// correct answer is on the board already.
     pub(super) fn retry_solution_arrow(&self) -> Option<StyledArrowPath> {
-        let uci = self.state.retry()?.solution()?.first()?;
+        let session = self.state.retry()?;
+        if session.shown_answer().is_some() {
+            return None;
+        }
+        let uci = session.solution()?.first()?;
         luft::single_arrow_path(
             uci,
             self.state.current_position(),

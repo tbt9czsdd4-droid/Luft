@@ -101,8 +101,7 @@ pub enum RetryStatus {
     Open {
         rejected: Option<(String, Rejection)>,
     },
-    /// The engine compares the answer (SAN and UCI) with the best move. Another answer can
-    /// replace it.
+    /// The engine compares the answer (SAN and UCI) with the best move.
     Checking { answer: String, uci: String },
     /// Answered correctly with the move `answer` (SAN). `line` is the best line, or the line of
     /// the answer if that is another good move.
@@ -233,6 +232,23 @@ impl RetrySession {
             )
     }
 
+    /// Whether a move entered on the board is taken as an answer.
+    #[must_use]
+    pub fn accepts_answer(&self) -> bool {
+        self.mistake().is_some() && matches!(self.status, RetryStatus::Open { .. })
+    }
+
+    /// UCI move of the answer the board shows as played: one that is being checked or is correct.
+    #[must_use]
+    pub fn shown_answer(&self) -> Option<&str> {
+        self.mistake()?;
+        match &self.status {
+            RetryStatus::Open { .. } | RetryStatus::Shown => None,
+            RetryStatus::Checking { uci, .. } => Some(uci),
+            RetryStatus::Found { line, .. } => line.first().map(String::as_str),
+        }
+    }
+
     /// Whether an engine can judge answers other than the best move.
     #[must_use]
     pub const fn has_engine(&self) -> bool {
@@ -286,7 +302,7 @@ impl RetrySession {
         match action {
             Action::ToggleAnalysis => Some(self.next_step()),
             Action::ClickSquare(_) | Action::PlayMove { .. } | Action::ChoosePromotion(_) => {
-                self.is_open().then_some(action)
+                self.accepts_answer().then_some(action)
             }
             // A slip of the finger must not restart an unfinished round.
             Action::RetryBottomSide => self.mistake().is_none().then_some(action),
@@ -318,11 +334,16 @@ impl RetrySession {
     /// Judge the UCI move `uci`: the best move and any checkmate are correct, and so is a move
     /// that loses less than an inaccuracy. The engine has to compare a move that was not analysed.
     ///
-    /// Returns whether the session changed; it does not once the mistake is solved or shown.
+    /// Returns whether the session changed; it does not while an answer is being checked, or once
+    /// the mistake is solved or shown.
     pub(crate) fn answer(&mut self, tree: &GameTree, uci: &str) -> Result<bool, CoreError> {
-        if !self.is_open() {
+        if !self.accepts_answer() {
             return Ok(false);
         }
+        self.judge(tree, uci)
+    }
+
+    fn judge(&mut self, tree: &GameTree, uci: &str) -> Result<bool, CoreError> {
         let Some(mistake) = self.mistakes.get(self.index) else {
             return Ok(false);
         };
@@ -381,7 +402,7 @@ impl RetrySession {
             mistake.best_move = Some(mv);
             mistake.best_line = line;
             return match self.status.clone() {
-                RetryStatus::Checking { uci, .. } => self.answer(tree, &uci),
+                RetryStatus::Checking { uci, .. } => self.judge(tree, &uci),
                 RetryStatus::Shown => Ok(true),
                 RetryStatus::Open { .. } | RetryStatus::Found { .. } => Ok(false),
             };
@@ -933,12 +954,17 @@ mod tests {
         assert_eq!(session.wanted_search(), None);
         assert_eq!(session.finish_search(&tree, Vec::new()), Ok(false));
 
-        // The answer can be replaced while it is checked. Nothing is given away meanwhile.
+        // The board shows the answer while it is checked, and takes no other one. Nothing is
+        // given away meanwhile.
         for (uci, feedback) in [
             ("a7a6", "Checking a6\u{2026}"),
             ("g8f6", "Checking Nf6\u{2026}"),
         ] {
+            let mut session = new();
+            assert_eq!(session.shown_answer(), None);
             assert_eq!(session.answer(&tree, uci), Ok(true));
+            assert_eq!(session.answer(&tree, "b8c6"), Ok(false));
+            assert_eq!(session.shown_answer(), Some(uci));
             let search = session.wanted_search().expect("search");
             assert_eq!(search.position_id, tree.main_line()[7]);
             assert_eq!(search.moves, ["b8c6", uci]);
@@ -978,10 +1004,17 @@ mod tests {
             assert_eq!(*session.status(), status);
             assert_eq!(session.wanted_search(), None);
             assert_eq!(session.found(), usize::from(!session.is_open()));
+            // A wrong answer is taken back, a good one stays until the next mistake.
+            let stays = (!session.is_open()).then_some("g8f6");
+            assert_eq!(session.shown_answer(), stays);
+            session.advance();
+            assert_eq!(session.shown_answer(), None);
         }
 
-        // Skipping drops the search; its answer does not count.
+        // Skipping drops the search; its answer does not count and is taken back.
+        assert_eq!(session.answer(&tree, "g8f6"), Ok(true));
         assert!(session.show_solution());
+        assert_eq!(session.shown_answer(), None);
         assert_eq!((session.wanted_search(), session.found()), (None, 0));
 
         // Without its engine, only the best move counts.

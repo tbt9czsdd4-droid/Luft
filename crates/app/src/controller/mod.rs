@@ -476,6 +476,8 @@ impl UiController {
         let mut cancel_link_import = false;
         let mut link_import_error: Option<&str> = None;
 
+        // An answer shown on the board is not where the next position is reached from.
+        let showed_retry_answer = window.get_retry_active() && self.preview.is_some();
         let position_changed = effects
             .iter()
             .any(|effect| matches!(effect, Effect::PositionChanged(_)));
@@ -565,8 +567,8 @@ impl UiController {
                     }
                     self.analysis.clear_threat();
                     self.line_hover = None;
-                    self.preview = None;
-                    // A wrong answer leaves the position as it was: put the dragged piece back.
+                    self.preview = self.retry_preview();
+                    // The board shows a good answer as played and takes a wrong one back.
                     needs_board = true;
                     needs_move_list = true;
                     needs_engine = true;
@@ -760,7 +762,7 @@ impl UiController {
 
         let will_sync_engine = needs_engine && switch_engine.is_none();
         if needs_board || game_replaced {
-            let effective_policy = if game_replaced {
+            let effective_policy = if game_replaced || showed_retry_answer {
                 AnimationPolicy::Snap
             } else {
                 animation_policy
