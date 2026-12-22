@@ -1,7 +1,7 @@
 # Handoff: 2026-12-22, M18 complete, v0.1.12
 
 ## State
-- Milestone: **M18: Everyday Comfort**, complete and reviewed by the user. No later milestone is planned in `ROADMAP.md`.
+- Milestone: **M18: Everyday Comfort**, complete and reviewed by the user. **M19: Learn from Your Games** is planned in `ROADMAP.md` and approved by the user; nothing is implemented yet.
 - Release: **v0.1.12** (M18), tagged once CI is green on all three systems; check with `gh release view v0.1.12`.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
@@ -19,7 +19,7 @@
 - **Not tried by hand:** the Windows and macOS parts (install folders, memory size); only CI compiles them and runs the offline tests there.
 
 ## Next
-- Plan the next milestone with the user.
+- **M19.1**: game report calculation. No open user decisions; the choices for M19 are in `DECISIONS.md`.
 
 ## Open issues and gotchas
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tool `take_screenshot` works there.
