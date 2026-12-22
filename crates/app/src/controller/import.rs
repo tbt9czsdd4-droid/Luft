@@ -1,5 +1,6 @@
 //! Clipboard paste, link import, file I/O results, and the game picker.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use luft::{
@@ -266,6 +267,25 @@ impl UiController {
         }
     }
 
+    /// Open the PGN file given on the command line.
+    ///
+    /// Its result arrives moments after the window, so a startup warning in the banner is kept
+    /// to be shown together with it.
+    pub(crate) fn open_startup_file(&mut self, path: PathBuf, window: &MainWindow) {
+        if window.get_status_banner_is_error() {
+            self.startup_warning = Some(window.get_status_banner_text());
+        }
+        self.dispatch(window, Action::OpenPgnFile(path));
+    }
+
+    /// Put a startup warning back into the banner that the startup file's result replaced.
+    fn restore_startup_warning(&mut self, window: &MainWindow) {
+        if let Some(warning) = self.startup_warning.take() {
+            let text = format!("{warning} | {}", window.get_status_banner_text());
+            self.set_banner(window, &text, true);
+        }
+    }
+
     pub(crate) fn poll_file_io(&mut self, window: &MainWindow) {
         let events = self.file_io.drain_events();
         self.state.set_save_in_flight(self.file_io.save_in_flight());
@@ -273,6 +293,7 @@ impl UiController {
             match event {
                 FileIoEvent::Opened { path, games } => {
                     self.dispatch(window, Action::PgnFileLoaded { path, games });
+                    self.restore_startup_warning(window);
                 }
                 FileIoEvent::ImagePathPicked { path } => {
                     self.dispatch(window, Action::RecognizeImageFile(path));
@@ -330,6 +351,7 @@ impl UiController {
                 }
                 FileIoEvent::Failed(msg) => {
                     self.dispatch(window, Action::FileIoFailed(msg));
+                    self.restore_startup_warning(window);
                 }
             }
         }

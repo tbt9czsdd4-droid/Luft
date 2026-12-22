@@ -123,6 +123,8 @@ pub enum Effect {
     ReadClipboardForSmartPaste,
     /// Open an OS file picker dialog off the UI thread to load a PGN file.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
+    /// Load the PGN file at this path off the UI thread, without a dialog.
+    ReadPgnFile(PathBuf),
     /// Open an OS file picker dialog off the UI thread to pick a PNG/JPEG/WebP image.
     OpenImageDialog { initial_dir: Option<PathBuf> },
     /// Run offline board recognition on a local PNG/JPEG/WebP image file off the UI thread.
@@ -729,6 +731,7 @@ impl AppState {
             Action::OpenPgn => vec![Effect::OpenPgnDialog {
                 initial_dir: self.current_file_dir(),
             }],
+            Action::OpenPgnFile(path) => vec![Effect::ReadPgnFile(path)],
             Action::SavePgn => {
                 let contents = self.store.serialize_all();
                 let token = self.save_token();
@@ -2925,6 +2928,12 @@ mod tests {
             state.apply(Action::OpenPgn),
             vec![Effect::OpenPgnDialog { initial_dir: None }]
         );
+        let path = PathBuf::from("/tmp/a.pgn");
+        assert_eq!(
+            state.apply(Action::OpenPgnFile(path.clone())),
+            vec![Effect::ReadPgnFile(path)]
+        );
+        assert_eq!(state.current_file_path(), None);
 
         // SavePgn on an unsaved game emits SavePgnDialog with suggested filename.
         let save_effects = state.apply(Action::SavePgn);

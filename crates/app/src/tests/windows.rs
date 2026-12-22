@@ -613,3 +613,93 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
     controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn headless_startup_file_loads_in_the_background_and_reports_problems() {
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("startup_file");
+    let good = dir.join("my game.pgn");
+    std::fs::write(&good, "[White \"Ann\"]\n\n1. e4 e5 *").expect("write game");
+    let broken = dir.join("broken.pgn");
+    std::fs::write(&broken, "1. e4 e5 2. Kxe8").expect("write broken game");
+
+    // Opens `path` the way `main` does, with `warning` already in the banner.
+    let open = |path: &Path, warning: &str| {
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::in_memory(dir.join("config.toml")),
+            Box::new(RecordingClipboard::default()),
+            Box::new(luft::FileIoWorker::new()),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        if !warning.is_empty() {
+            UiController::set_status_banner(&window, warning, true);
+        }
+        controller
+            .borrow_mut()
+            .open_startup_file(path.to_path_buf(), &window);
+        assert_eq!(
+            window.get_window_title().as_str(),
+            "Luft",
+            "nothing may be loaded on the UI thread"
+        );
+        assert!(controller.borrow().is_background_poll_timer_running());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while controller.borrow().is_background_poll_timer_running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            controller.borrow_mut().poll_background(&window);
+        }
+        assert!(
+            !controller.borrow().is_background_poll_timer_running(),
+            "polling must stop after loading"
+        );
+        (window, controller)
+    };
+
+    let (window, controller) = open(&good, "");
+    assert_eq!(window.get_window_title().as_str(), "Luft — my game.pgn");
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Opened my game.pgn"
+    );
+    assert!(!window.get_status_banner_is_error());
+    assert_eq!(
+        controller.borrow().state.current_file_path(),
+        Some(good.as_path())
+    );
+
+    for (path, problem) in [
+        (dir.join("missing.pgn"), "file or folder not found"),
+        (broken, "illegal move"),
+    ] {
+        let (window, _controller) = open(&path, "");
+        assert_eq!(window.get_window_title().as_str(), "Luft");
+        assert!(window.get_status_banner_is_error());
+        let text = window.get_status_banner_text();
+        assert!(text.contains(problem), "{text}");
+    }
+
+    let (window, controller) = open(&good, "Config is broken");
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Config is broken | Opened my game.pgn"
+    );
+    assert!(window.get_status_banner_is_error());
+    // Only the startup file's result carries the warning.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::PgnFileLoaded {
+            path: good.clone(),
+            games: luft_core::parse_pgn_bytes(b"1. d4 *").expect("parse"),
+        },
+    );
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Opened my game.pgn"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

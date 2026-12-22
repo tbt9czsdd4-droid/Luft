@@ -249,6 +249,7 @@ impl UiController {
             last_board_flipped: initial_board_flipped,
             opening_index: None,
             opening_index_rx: None,
+            startup_warning: None,
         }
     }
 
@@ -622,6 +623,10 @@ impl UiController {
                     self.file_io.submit(FileIoRequest::OpenPgnDialog {
                         initial_dir: initial_dir.clone(),
                     });
+                }
+                Effect::ReadPgnFile(path) => {
+                    self.file_io
+                        .submit(FileIoRequest::ReadPgnFile { path: path.clone() });
                 }
                 Effect::OpenImageDialog { initial_dir } => {
                     self.file_io.submit(FileIoRequest::OpenImageDialog {

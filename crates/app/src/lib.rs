@@ -13,6 +13,7 @@ pub mod arrows;
 pub mod batch_analysis;
 pub mod board;
 pub mod board_editor;
+pub mod cli;
 pub mod config;
 pub mod drawings;
 pub mod engine_log;
@@ -75,6 +76,7 @@ pub use board_editor::{
     EditorVisionReviewView, MIN_CROP_SIDE_PX, PALETTE_ROLES, PaletteItemView,
     piece_from_asset_code,
 };
+pub use cli::{StartupArgs, parse_startup_args};
 pub use config::{
     AnalysisConfig, AppConfig, BoardConfig, BoardCoordinates, CONFIG_PATH_ENV,
     CONFIG_SCHEMA_VERSION, ConfigLoadResult, ConfigStore, DEFAULT_WINDOW_HEIGHT,

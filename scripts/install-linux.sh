@@ -143,7 +143,7 @@ else
     ESCAPED_EXEC="${BIN_DIR//\\/\\\\}"
     ESCAPED_EXEC="${ESCAPED_EXEC//&/\\&}"
     ESCAPED_EXEC="${ESCAPED_EXEC//|/\\|}"
-    sed "s|^Exec=.*|Exec=${ESCAPED_EXEC}/luft|" "$DESKTOP_SRC" > "$DESKTOP_DIR/luft.desktop"
+    sed "s|^Exec=luft|Exec=${ESCAPED_EXEC}/luft|" "$DESKTOP_SRC" > "$DESKTOP_DIR/luft.desktop"
     chmod 644 "$DESKTOP_DIR/luft.desktop"
 fi
 

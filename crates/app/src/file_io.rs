@@ -32,6 +32,8 @@ pub enum PathPickTarget {
 pub enum FileIoRequest {
     /// Open an OS file chooser dialog, read the chosen PGN file, and parse all games.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
+    /// Read the PGN file at `path` and parse all games, without showing a dialog.
+    ReadPgnFile { path: PathBuf },
     /// Open an OS file chooser dialog to pick a PNG/JPEG/WebP image for board recognition.
     OpenImageDialog { initial_dir: Option<PathBuf> },
     /// Open an OS Save As dialog and write serialized PGN `contents` to the chosen path.
@@ -266,11 +268,9 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
             let Some(path) = dialog.pick_file() else {
                 return FileIoEvent::Cancelled;
             };
-            match read_and_parse_pgn_file(&path) {
-                Ok(games) => FileIoEvent::Opened { path, games },
-                Err(err) => FileIoEvent::Failed(format!("{err:#}")),
-            }
+            open_pgn_file(path)
         }
+        FileIoRequest::ReadPgnFile { path } => open_pgn_file(path),
         FileIoRequest::OpenImageDialog { initial_dir } => {
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Import Position from Image")
@@ -337,6 +337,13 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
                 None => FileIoEvent::Cancelled,
             }
         }
+    }
+}
+
+fn open_pgn_file(path: PathBuf) -> FileIoEvent {
+    match read_and_parse_pgn_file(&path) {
+        Ok(games) => FileIoEvent::Opened { path, games },
+        Err(err) => FileIoEvent::Failed(format!("{err:#}")),
     }
 }
 

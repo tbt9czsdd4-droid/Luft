@@ -63,12 +63,22 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 - **Linux (`x86_64`)** — `luft-<version>-linux-x86_64.tar.gz`
   - **Portable:** Extract and run `./luft`.
-  - **Desktop install:** Run `./install.sh` inside the extracted folder to install `luft`, bundled `assets/` (pieces, boards, offline vision model, ECO openings), desktop launcher, and icons into `~/.local` (or `PREFIX=/usr/local sudo -E ./install.sh`; uninstall with `./install.sh --uninstall`).
+  - **Desktop install:** Run `./install.sh` inside the extracted folder to install `luft`, bundled `assets/` (pieces, boards, offline vision model, ECO openings), desktop launcher (with the PGN file type), and icons into `~/.local` (or `PREFIX=/usr/local sudo -E ./install.sh`; uninstall with `./install.sh --uninstall`).
 - **macOS (`arm64` Apple Silicon)** — `luft-<version>-macos-arm64.zip`
   - Unzip and drag `Luft.app` into `/Applications`. (Intel Macs: build from source below.)
   - Builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Luft.app` or Control-click → **Open**.
 - **Windows (`x86_64`)** — `luft-<version>-windows-x86_64.zip`
   - Extract and run `luft.exe`, keeping the `assets/` folder beside it.
+
+### Open PGN files from outside Luft
+
+Run `luft game.pgn` to start with a file, or use your file manager. Each file opens in its own window.
+
+- **Linux:** after `./install.sh`, Luft is offered under **Open With** for `.pgn` files. To make it the default: `xdg-mime default luft.desktop application/vnd.chess-pgn`.
+- **Windows:** right-click a `.pgn` file → **Open with** → **Choose another app**, and pick `luft.exe`.
+- **macOS:** Finder's **Open With** is not supported yet; use `open -n -a Luft --args /full/path/game.pgn` or `Cmd+O`.
+
+Dropping a file onto the window is not supported yet.
 
 ### Build from source (Cargo)
 

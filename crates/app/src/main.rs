@@ -18,7 +18,7 @@ use luft::{
     EngineProbeWorker, EngineProfile, EngineSession, EvalGraphView, FileIoEvent, FileIoRequest,
     FileIoWorker, GameAnalysisForm, GamePicker, Keymap, LineHover, LinkImportEvent,
     LinkImportWorker, MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, VisionEvent,
-    VisionRequest, VisionWorker, WindowConfig, resolve_board_theme,
+    VisionRequest, VisionWorker, WindowConfig, parse_startup_args, resolve_board_theme,
 };
 use luft_core::{AutoAnnotateOptions, AutoAnnotateSummary, NodeId, OpeningIndex, Square};
 use luft_engine::{BatchEvent, BatchProgress, BatchRunner, EngineIdentity, EngineWaker};
@@ -550,6 +550,8 @@ struct UiController {
     opening_index: Option<Option<OpeningIndex>>,
     /// One-shot off-thread ECO dataset loader channel (active only during the first lazy load).
     opening_index_rx: Option<std::sync::mpsc::Receiver<Option<OpeningIndex>>>,
+    /// Startup warning to keep visible once the file from the command line has loaded.
+    startup_warning: Option<SharedString>,
 }
 
 fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
@@ -568,6 +570,11 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
 fn main() -> Result<()> {
     let _core = luft_core::CRATE_NAME;
     let _engine_core = luft_engine::core_crate_name();
+
+    let startup_args = parse_startup_args(std::env::args_os().skip(1));
+    for warning in &startup_args.warnings {
+        eprintln!("luft: {warning}");
+    }
 
     let config = ConfigStore::load();
     let roots = AssetRoots::discover(config.path());
@@ -606,6 +613,9 @@ fn main() -> Result<()> {
     // and stopped when idle for true zero-idle wakeups.
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_main_window_close(&window, Rc::clone(&controller));
+    if let Some(path) = startup_args.pgn_path {
+        controller.borrow_mut().open_startup_file(path, &window);
+    }
     if saved_window_geometry.maximized {
         let win_weak = window.as_weak();
         Timer::single_shot(Duration::ZERO, move || {
