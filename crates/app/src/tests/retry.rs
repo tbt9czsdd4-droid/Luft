@@ -540,6 +540,8 @@ fn headless_retry_compares_answers_with_recorded_searches() {
         rig.link.take();
 
         // The recordings: 3... Qe7 is good enough, 3... d5 loses a pawn and more.
+        // Git on Windows may check them out with CRLF.
+        let transcript = transcript.replace("\r\n", "\n");
         let searches: Vec<&str> = transcript.split_inclusive("ponder h5f3\n").collect();
         for (answer, search, feedback) in [
             ("d7d5", searches[1], "d5 is not good enough. Try again."),
