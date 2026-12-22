@@ -12,11 +12,14 @@
 
 ## Verification
 - `fmt`, `clippy`, and all 418 tests pass, including a new headless test for dragging, limits, saving, and reset.
-- Layout checked in software-rendered snapshots (automatic, 640 px, widest, smallest window, filled engine lines). The real app was not launched.
-- **User check pending** (`cargo run --release`): hover the edge between board and panel (blue line, resize cursor); drag both ways; restart and see the width restored; double-click to reset. With an engine running, a wide panel shows longer lines.
+- User confirmed the visual checks in the real app on 2026-12-22 (divider hover, drag, restore, reset, longer lines).
 
 ## Next
-- **M18.4** (players, result, clocks beside the board). **Ask the user first** about: placement of the two lines, the config key and default of the toggle, and its View menu label.
+- **M18.4** (players, result, clocks). No open blockers; the user confirmed on 2026-12-22:
+  - **Placement:** one slim line above the board and one below, each with name, rating, and clock at the displayed node (`[%clk]`), swapping when the board flips. The result sits next to each name. The lines take board height only when the game has player data; otherwise they are hidden.
+  - **Setting:** `[general].show_players`, default `true`, with a toggle in Preferences.
+  - **View menu label:** "Show Players & Clocks".
+- Record these in `DECISIONS.md` as **(user)** when M18.4 lands.
 
 ## Open issues and gotchas
 - Flaky under load, both in `crates/engine` `process::tests`: `handshake_sends_advertised_options_and_flushes_queued_commands` and `probe_engine_discovers_options_and_relaunches_lc0_with_show_hidden`. The mock's stderr arrives on a separate reader thread and can be missed. Run the engine tests alone. The probe case may also drop the stderr text from a real error message; worth a small fix.
