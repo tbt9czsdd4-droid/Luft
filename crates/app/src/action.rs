@@ -205,6 +205,8 @@ pub enum Action {
     ToggleEvalBar,
     /// Put the evaluation bar left or right of the board (View menu, session only).
     SetEvalBarSide(EvalBarSide),
+    /// Show or hide the player lines above and below the board (View menu, persisted).
+    TogglePlayers,
     /// Show or hide the passive ECO opening name strip (View menu, session only).
     ToggleOpeningName,
     /// Place the passive ECO opening name strip above or below the move list (View menu, session only).

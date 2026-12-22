@@ -1,28 +1,24 @@
-# Handoff: 2026-12-22, M18.3 and optional unsaved prompt complete
+# Handoff: 2026-12-22, M18.4 complete
 
 ## State
-- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.3` done, `M18.4` next.
+- Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.4` done, `M18.5` next.
 - Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
+- `ui/main.slint` has an uncommitted About dialog edit (footer 32 px, no Close button) that predates M18.4. It is the user's: keep it out of task commits unless they say otherwise.
 
-## What landed in M18.3
-- `ui/main.slint`: `panel-divider` (drag, double-click reset) sets `custom-panel-width` (0 = automatic); `panel-width` clamps it to 260 px and a board of about 320 px.
-- `[window].panel_width` in `config.rs`, saved through the existing debounced window geometry path (`controller/window.rs`) and restored in `apply_saved_window_geometry`.
-- Engine lines show 12-40 moves depending on the panel width (`on_side_panel_resized` in `controller/analysis_view.rs`).
-
-## Extra change (user request, outside the milestone)
-- `[general].confirm_unsaved` (default `false`, Preferences -> General): closing no longer asks about unsaved changes unless turned on. When off, closing still waits for a running save. Details in `DECISIONS.md`.
+## What landed in M18.4
+- `crates/app/src/players.rs`: `project_player_lines` (name, rating, score, clock per side; `None` when hidden), with unit tests.
+- `ui/main.slint`: `PlayerStrip` above and below the board, `player-strip-height` in the board size calculation; synced in `sync_board_only` (`controller/board.rs`).
+- `[general].show_players` (default `true`): Preferences -> General and View -> "Show Players & Clocks", saved from both. Details in `DECISIONS.md`.
 
 ## Verification
-- `fmt`, `clippy`, and all 420 tests pass, including new headless tests for the divider and for closing with and without the prompt.
-- User confirmed the visual checks in the real app on 2026-12-22 (divider hover, drag, restore, reset, longer lines). The new toggle in Preferences has not been checked visually yet.
+- `fmt`, `clippy`, and all 419 tests pass, including a new headless test for flip, clocks, board size, both toggles, and undo of a replaced game.
+- Layout inspected in offscreen renders (1020x700 and 640x420, outside coordinates, very long name). Not yet checked by the user in the real app:
+  - `cargo run --release`, open `tests/fixtures/lichess_game.pgn`, step with `Right`, flip with `F`, toggle in the View menu and in Preferences, restart to see it remembered, `Ctrl+N` to see the lines disappear.
+  - The "Ask about unsaved changes" toggle in Preferences.
 
 ## Next
-- **M18.4** (players, result, clocks). No open blockers; the user confirmed on 2026-12-22:
-  - **Placement:** one slim line above the board and one below, each with name, rating, and clock at the displayed node (`[%clk]`), swapping when the board flips. The result sits next to each name. The lines take board height only when the game has player data; otherwise they are hidden.
-  - **Setting:** `[general].show_players`, default `true`, with a toggle in Preferences.
-  - **View menu label:** "Show Players & Clocks".
-- Record these in `DECISIONS.md` as **(user)** when M18.4 lands.
+- **M18.5** (jump to next/previous mistake). **Open user decision:** the default shortcuts. Proposal: `M` next, `Shift+M` previous (both free), Navigate menu entries "Next Mistake" / "Previous Mistake".
 
 ## Open issues and gotchas
 - Flaky under load, both in `crates/engine` `process::tests`: `handshake_sends_advertised_options_and_flushes_queued_commands` and `probe_engine_discovers_options_and_relaunches_lc0_with_show_hidden`. The mock's stderr arrives on a separate reader thread and can be missed. Run the engine tests alone. The probe case may also drop the stderr text from a real error message; worth a small fix.

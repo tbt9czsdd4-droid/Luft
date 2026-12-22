@@ -973,6 +973,7 @@ export component PreferencesWindow inherits Window {
     in property <int> eval-bar-index: 0;
     // 0 = Above moves, 1 = Below moves, 2 = Hidden.
     in property <int> opening-name-index: 0;
+    in property <bool> show-players: true;
     in property <bool> scroll-wheel-navigation: true;
     in property <bool> fast-image-paste: false;
     in property <bool> confirm-unsaved: false;
@@ -1083,6 +1084,7 @@ export component PreferencesWindow inherits Window {
     callback score-pov-selected(int);
     callback eval-bar-selected(int);
     callback opening-name-selected(int);
+    callback show-players-toggled(bool);
     callback scroll-wheel-navigation-toggled(bool);
     callback fast-image-paste-toggled(bool);
     callback confirm-unsaved-toggled(bool);
@@ -1459,6 +1461,18 @@ export component PreferencesWindow inherits Window {
                                 }
 
                                 PrefCard {
+                                    ToggleRow {
+                                        title: "Players & clocks";
+                                        subtitle: "Show names, ratings, result, and clocks above and below the board when the game has them";
+                                        checked: root.show-players;
+                                        toggled(v) => { root.show-players-toggled(v); }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: #2f3744;
+                                    }
+
                                     ToggleRow {
                                         title: "Scroll wheel move navigation";
                                         subtitle: "Scroll down over the board for next move, scroll up for previous move";

@@ -585,3 +585,98 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
     controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn headless_player_lines_follow_the_game_and_take_height_only_when_shown() {
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("player_lines");
+    let cfg_path = dir.join("config.toml");
+    let window = MainWindow::new().expect("MainWindow");
+    let pref = PreferencesWindow::new().expect("PreferencesWindow");
+    let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
+    secondary_windows.borrow_mut().preferences = Some(pref.clone_strong());
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::load_from_path(cfg_path.clone()),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+    controller
+        .borrow_mut()
+        .attach_secondary_windows(Rc::downgrade(&secondary_windows));
+    controller.borrow_mut().sync_all(&window);
+    controller
+        .borrow_mut()
+        .sync_preferences(&pref, false, false);
+    window.show().expect("show");
+    let size = slint::LogicalSize::new(1400.0, 800.0);
+    window.window().set_size(size);
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::Resized { size });
+    let dispatch = |action: Action| controller.borrow_mut().dispatch(&window, action);
+
+    // A game without player data leaves the whole height to the board.
+    assert!(!window.get_players_visible());
+    let full_size = window.get_board_size();
+
+    let games =
+        luft_core::parse_pgn_games(include_str!("../../../../tests/fixtures/lichess_game.pgn"))
+            .expect("parse fixture");
+    dispatch(Action::PgnFileLoaded {
+        path: dir.join("lichess.pgn"),
+        games,
+    });
+    assert!(window.get_players_visible());
+    let (top, bottom) = (window.get_top_player(), window.get_bottom_player());
+    assert_eq!(bottom.name.as_str(), "alice_chess");
+    assert_eq!(bottom.rating.as_str(), "1920");
+    assert_eq!(bottom.score.as_str(), "1");
+    assert_eq!(top.name.as_str(), "bob_tactics");
+    assert_eq!(top.score.as_str(), "0");
+    let small_size = window.get_board_size();
+    assert!(small_size < full_size, "{small_size} < {full_size}");
+    assert!(window.get_board_y() >= 24.0, "room for the upper line");
+
+    // Clocks follow the node, the lines follow the board; the board keeps its size.
+    dispatch(Action::NextMove);
+    dispatch(Action::NextMove);
+    dispatch(Action::NextMove);
+    dispatch(Action::NextMove);
+    assert_eq!(window.get_bottom_player().clock.as_str(), "3:01");
+    assert_eq!(window.get_top_player().clock.as_str(), "2:59");
+    dispatch(Action::FlipBoard);
+    assert_eq!(window.get_bottom_player().name.as_str(), "bob_tactics");
+    assert_eq!(window.get_bottom_player().clock.as_str(), "2:59");
+    assert_eq!(window.get_board_size(), small_size);
+
+    // Both toggles act at once, stay in step, and are saved.
+    let saved = || {
+        luft::load_config_from_path(&cfg_path)
+            .config
+            .general
+            .show_players
+    };
+    window.invoke_menu_action(SharedString::from(MenuCommand::ShowPlayers.as_id()));
+    assert!(!window.get_players_visible() && !window.get_menu_show_players());
+    assert!(!pref.get_show_players() && !saved());
+    assert_eq!(window.get_board_size(), full_size);
+    pref.invoke_show_players_toggled(true);
+    assert!(window.get_players_visible() && window.get_menu_show_players());
+    assert!(pref.get_show_players() && saved());
+
+    // Replacing the game hides the lines again, undoing that brings them back.
+    dispatch(Action::NewGame);
+    assert!(!window.get_players_visible());
+    dispatch(Action::Undo);
+    assert!(window.get_players_visible());
+    assert_eq!(window.get_board_size(), small_size);
+
+    controller.borrow_mut().stop_all_timers();
+    let _ = std::fs::remove_dir_all(dir);
+}

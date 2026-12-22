@@ -240,7 +240,8 @@ impl PgnStore {
     }
 }
 
-fn clean_header<'a>(tree: &'a GameTree, key: &str) -> Option<&'a str> {
+/// Header value, or `None` when it is missing or only a PGN placeholder.
+pub(crate) fn clean_header<'a>(tree: &'a GameTree, key: &str) -> Option<&'a str> {
     let val = tree.header(key)?.trim();
     if val.is_empty() || val == "?" || val == "????.??.??" {
         None

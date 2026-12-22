@@ -280,6 +280,7 @@ impl UiController {
             })
             .collect();
         window.set_eval_bar_side_choices(ModelRc::new(VecModel::from(sides)));
+        window.set_menu_show_players(menu.show_players);
         window.set_menu_show_opening_name(menu.show_opening_name);
         let opening_positions: Vec<MenuChoice> = OpeningNamePosition::ALL
             .into_iter()

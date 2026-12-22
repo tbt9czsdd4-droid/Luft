@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use luft::{
     Action, AnimationChange, AnimationPolicy, AnimationTick, AppState, BoardAnimationState,
-    BoardCoordinates, BoardPointerController, BoardPreview, MAX_ANIMATED_PIECES,
-    outside_coordinate_labels, piece_asset_code, project_promotion_choices, project_squares,
-    square_to_grid,
+    BoardCoordinates, BoardPointerController, BoardPreview, MAX_ANIMATED_PIECES, PlayerLineView,
+    outside_coordinate_labels, piece_asset_code, project_player_lines, project_promotion_choices,
+    project_squares, square_to_grid,
 };
 use slint::{Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use super::update_model_in_place;
-use crate::ui::{BoardSquare, MainWindow, PromotionChoice};
+use crate::ui::{BoardSquare, MainWindow, PlayerLine, PromotionChoice};
 use crate::{PieceAtlas, UiController};
 
 /// On-demand board piece animation tick (~125 Hz); runs strictly while a 1-ply glide is active.
@@ -60,7 +60,26 @@ pub(crate) fn build_board_squares(
         .collect()
 }
 
+fn slint_player_line(line: PlayerLineView) -> PlayerLine {
+    PlayerLine {
+        name: line.name.into(),
+        rating: line.rating.into(),
+        score: line.score.into(),
+        clock: line.clock.into(),
+    }
+}
+
 impl UiController {
+    /// Player lines around the board; the texts stay as they are while the lines are hidden.
+    fn sync_player_lines(&self, window: &MainWindow) {
+        let lines = project_player_lines(&self.state);
+        window.set_players_visible(lines.is_some());
+        if let Some(lines) = lines {
+            window.set_top_player(slint_player_line(lines.top));
+            window.set_bottom_player(slint_player_line(lines.bottom));
+        }
+    }
+
     pub(crate) fn handle_board_wheel_scroll(&mut self, delta_y: f32, window: &MainWindow) {
         if !self.config.config().general.scroll_wheel_navigation
             || !delta_y.is_finite()
@@ -325,6 +344,7 @@ impl UiController {
             &self.pieces,
         );
         update_model_in_place(&self.squares_model, squares);
+        self.sync_player_lines(window);
         let show_outside = self.state.board_coordinates() == BoardCoordinates::Outside;
         if window.get_show_outside_coords() != show_outside {
             window.set_show_outside_coords(show_outside);

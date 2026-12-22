@@ -341,13 +341,15 @@ impl OpeningNamePosition {
 }
 
 /// `[general]` section: score display perspective, default eval-bar placement,
-/// passive ECO opening name display, mouse scroll-wheel move navigation, fast image paste mode, and
+/// player lines, passive ECO opening name display, mouse scroll-wheel move navigation, fast image paste mode, and
 /// the unsaved changes prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     pub score_pov: ScorePov,
     pub eval_bar: EvalBarPlacement,
+    /// Show players, result, and clocks above and below the board (default: `true`).
+    pub show_players: bool,
     /// Show the passive offline ECO opening name strip in the right panel (default: `true`).
     pub show_opening_name: bool,
     /// Placement of the opening name strip relative to the move list (default: `above_moves`).
@@ -366,6 +368,7 @@ impl Default for GeneralConfig {
         Self {
             score_pov: ScorePov::default(),
             eval_bar: EvalBarPlacement::default(),
+            show_players: true,
             show_opening_name: true,
             opening_name_position: OpeningNamePosition::default(),
             scroll_wheel_navigation: true,
@@ -974,6 +977,14 @@ impl ConfigStore {
         self.config.general.eval_bar = placement;
         self.patch(|doc| {
             set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
+        })
+    }
+
+    /// Set `[general].show_players` and persist it in place.
+    pub fn set_show_players(&mut self, show: bool) -> Result<Option<PathBuf>> {
+        self.config.general.show_players = show;
+        self.patch(|doc| {
+            set_table_value_keeping_decor(doc, "general", "show_players", show);
         })
     }
 
@@ -1818,6 +1829,7 @@ mod tests {
             general: GeneralConfig {
                 score_pov: ScorePov::SideToMove,
                 eval_bar: EvalBarPlacement::Right,
+                show_players: false,
                 show_opening_name: false,
                 opening_name_position: OpeningNamePosition::BelowMoves,
                 scroll_wheel_navigation: false,
@@ -2148,6 +2160,8 @@ some_setting = true
         store
             .set_opening_name_display(false, None)
             .expect("hide opening_name");
+        assert!(store.config().general.show_players);
+        store.set_show_players(false).expect("set show_players");
         assert!(!store.config().general.fast_image_paste);
         store
             .set_fast_image_paste(true)
@@ -2198,6 +2212,7 @@ some_setting = true
             "{on_disk}"
         );
         assert!(on_disk.contains("eval_bar = \"hidden\""), "{on_disk}");
+        assert!(on_disk.contains("show_players = false"), "{on_disk}");
         assert!(on_disk.contains("show_opening_name = false"), "{on_disk}");
         assert!(
             on_disk.contains("opening_name_position = \"below_moves\""),
@@ -2212,6 +2227,7 @@ some_setting = true
 
         let reloaded = load_config_from_path(&path);
         assert_eq!(reloaded.warning, None);
+        assert!(!reloaded.config.general.show_players);
         assert!(!reloaded.config.general.show_opening_name);
         assert_eq!(
             reloaded.config.general.opening_name_position,
@@ -2236,6 +2252,7 @@ some_setting = true
         let legacy = load_config_from_path(&legacy_path);
         assert_eq!(legacy.warning, None);
         // Omitting opening-name keys stays backward-compatible with defaults.
+        assert!(legacy.config.general.show_players);
         assert!(legacy.config.general.show_opening_name);
         assert_eq!(
             legacy.config.general.opening_name_position,

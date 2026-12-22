@@ -799,6 +799,7 @@ impl UiController {
             }
         };
         pref.set_opening_name_index(opening_idx);
+        pref.set_show_players(cfg.general.show_players);
         pref.set_scroll_wheel_navigation(cfg.general.scroll_wheel_navigation);
         pref.set_fast_image_paste(cfg.general.fast_image_paste);
         pref.set_confirm_unsaved(cfg.general.confirm_unsaved);
@@ -904,6 +905,7 @@ impl UiController {
             PreferenceUpdate::OpeningName { show, position } => {
                 Some(self.config.set_opening_name_display(*show, *position))
             }
+            PreferenceUpdate::ShowPlayers(show) => Some(self.config.set_show_players(*show)),
             PreferenceUpdate::ScrollWheelNavigation(enabled) => {
                 self.wheel_scroll_accum = 0.0;
                 window.set_scroll_wheel_navigation(*enabled);

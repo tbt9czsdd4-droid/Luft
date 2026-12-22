@@ -163,6 +163,14 @@ export struct MenuChoice {
     active: bool,
 }
 
+// One player beside the board projected from Rust `PlayerLineView`; missing details are empty.
+export struct PlayerLine {
+    name: string,
+    rating: string,
+    score: string,
+    clock: string,
+}
+
 // Dynamic menu shortcut entry projected from Rust `Keymap`.
 export struct MenuShortcut {
     keys: keys,
@@ -426,6 +434,53 @@ component DialogTextField inherits Rectangle {
     }
 }
 
+// Name, rating, result, and clock of one player, directly above or below the board.
+component PlayerStrip inherits Rectangle {
+    in property <PlayerLine> player;
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 7px;
+
+        Text {
+            text: root.player.name;
+            color: #e2e8f0;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.player.rating != "" : Text {
+            text: root.player.rating;
+            color: #94a3b8;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+
+        if root.player.score != "" : Text {
+            text: root.player.score;
+            color: #93c5fd;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        if root.player.clock != "" : Text {
+            text: root.player.clock;
+            color: #e2e8f0;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // Subtle passive 1-line ECO opening strip rendered above or below the move list.
 component OpeningStrip inherits Rectangle {
     in property <string> eco;
@@ -502,6 +557,10 @@ export component MainWindow inherits Window {
     in property <[BoardArrow]> engine-arrows;
     in property <[ArrowHeadLabel]> engine-arrow-labels;
     in property <EvalBar> eval-bar: { visible: true, left: true, bottom-share: 0.5, bottom-is-white: true };
+    // Player lines; hidden for games without player data.
+    in property <bool> players-visible: false;
+    in property <PlayerLine> top-player;
+    in property <PlayerLine> bottom-player;
     in property <color> light-square-color: #f0d9b5;
     in property <color> dark-square-color: #b58863;
     // Whole-board texture of the board theme; squares are transparent while it is shown.
@@ -596,6 +655,7 @@ export component MainWindow inherits Window {
     in property <[MenuChoice]> arrow-label-choices;
     in-out property <bool> menu-show-eval-bar: true;
     in property <[MenuChoice]> eval-bar-side-choices;
+    in-out property <bool> menu-show-players: true;
     in-out property <bool> menu-show-opening-name: true;
     in property <[MenuChoice]> opening-name-position-choices;
 
@@ -820,19 +880,20 @@ export component MainWindow inherits Window {
     property <length> eval-bar-gap: 6px;
     property <length> eval-bar-space: root.eval-bar.visible ? eval-bar-width + eval-bar-gap : 0px;
     property <length> coord-gutter: root.show-outside-coords ? 18px : 0px;
+    property <length> player-strip-height: root.players-visible ? 24px : 0px;
     property <length> available-size: Math.max(
         0px,
         Math.min(
             board-area-width - 2 * board-padding - eval-bar-space - coord-gutter,
-            content-height - 2 * board-padding - coord-gutter
+            content-height - 2 * board-padding - coord-gutter - 2 * player-strip-height
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
-    property <length> board-size: square-size * 8;
+    out property <length> board-size: square-size * 8;
     property <length> board-x: (board-area-width - board-size - eval-bar-space - coord-gutter) / 2
         + (root.eval-bar.left ? eval-bar-space : 0px)
         + coord-gutter;
-    property <length> board-y: (content-height - board-size - coord-gutter) / 2;
+    out property <length> board-y: (content-height - board-size - coord-gutter) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     public function ensure-move-visible(row-y: float, row-h: float) {
@@ -1139,6 +1200,19 @@ export component MainWindow inherits Window {
                         key-handler.focus();
                         root.menu-action(choice.id);
                     }
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Show Players & Clocks";
+                enabled: !root.modal-open;
+                checkable: true;
+                checked <=> root.menu-show-players;
+                activated => {
+                    key-handler.focus();
+                    root.menu-action("show-players");
                 }
             }
 
@@ -1791,6 +1865,23 @@ export component MainWindow inherits Window {
                 // Dark text on White's segment, light text on Black's.
                 color: root.eval-bar.text-at-bottom == root.eval-bar.bottom-is-white ? #303030 : #e8e8e8;
             }
+        }
+
+        // Players above and below the board (below the file labels, if those are outside).
+        if root.players-visible : PlayerStrip {
+            x: board-x;
+            y: board-y - self.height;
+            width: board-size;
+            height: player-strip-height;
+            player: root.top-player;
+        }
+
+        if root.players-visible : PlayerStrip {
+            x: board-x;
+            y: board-y + board-size + coord-gutter;
+            width: board-size;
+            height: player-strip-height;
+            player: root.bottom-player;
         }
 
         // Outside board coordinates (ranks on the left rim, files on the bottom rim).

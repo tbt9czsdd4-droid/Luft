@@ -204,6 +204,7 @@ pub struct AppState {
     show_next_move_arrow: bool,
     show_eval_bar: bool,
     eval_bar_side: EvalBarSide,
+    show_players: bool,
     show_opening_name: bool,
     opening_name_position: OpeningNamePosition,
     score_pov: ScorePov,
@@ -270,6 +271,7 @@ impl AppState {
             show_next_move_arrow: false,
             show_eval_bar: true,
             eval_bar_side: EvalBarSide::default(),
+            show_players: true,
             show_opening_name: true,
             opening_name_position: OpeningNamePosition::default(),
             score_pov: ScorePov::default(),
@@ -302,6 +304,7 @@ impl AppState {
         let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
         self.show_eval_bar = show_eval_bar;
         self.eval_bar_side = eval_bar_side;
+        self.show_players = config.general.show_players;
         self.show_opening_name = config.general.show_opening_name;
         self.opening_name_position = config.general.opening_name_position;
         self.fast_image_paste = config.general.fast_image_paste;
@@ -600,6 +603,11 @@ impl AppState {
     /// Which side of the board the evaluation bar sits on.
     pub const fn eval_bar_side(&self) -> EvalBarSide {
         self.eval_bar_side
+    }
+
+    /// Whether the player lines are shown around the board for games with player data.
+    pub const fn show_players(&self) -> bool {
+        self.show_players
     }
 
     /// Whether the passive ECO opening name strip is shown in the move panel.
@@ -1082,6 +1090,9 @@ impl AppState {
                 self.eval_bar_side = side;
                 vec![Effect::SyncBoard]
             }
+            Action::TogglePlayers => {
+                self.apply_preference(PreferenceUpdate::ShowPlayers(!self.show_players))
+            }
             Action::ToggleOpeningName => {
                 self.show_opening_name = !self.show_opening_name;
                 vec![Effect::SyncMoveList]
@@ -1257,6 +1268,10 @@ impl AppState {
                     self.opening_name_position = pos;
                 }
                 effects.push(Effect::SyncMoveList);
+            }
+            PreferenceUpdate::ShowPlayers(show) => {
+                self.show_players = show;
+                effects.push(Effect::SyncBoard);
             }
             PreferenceUpdate::ScrollWheelNavigation(_) => {}
             PreferenceUpdate::ConfirmUnsaved(enabled) => {

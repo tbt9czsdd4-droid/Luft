@@ -27,6 +27,7 @@ pub enum PreferenceUpdate {
         show: bool,
         position: Option<OpeningNamePosition>,
     },
+    ShowPlayers(bool),
     ScrollWheelNavigation(bool),
     FastImagePaste(bool),
     ConfirmUnsaved(bool),

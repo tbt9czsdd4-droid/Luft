@@ -28,6 +28,7 @@ pub mod menu;
 pub mod movelist;
 pub mod paste;
 pub mod pgn_store;
+pub mod players;
 pub mod preferences;
 pub mod preview;
 pub mod repaint;
@@ -132,6 +133,7 @@ pub use paste::{
     parse_image_file_paste, parse_smart_paste,
 };
 pub use pgn_store::{GameSummary, PgnStore, SaveToken};
+pub use players::{PlayerLineView, PlayerLinesView, project_player_lines};
 pub use preferences::{
     HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
     UciOptionsProjection, effective_identity_for_profile, format_cli_args,

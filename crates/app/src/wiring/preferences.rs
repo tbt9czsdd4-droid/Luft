@@ -124,6 +124,14 @@ pub(crate) fn wire_preferences_callbacks_borrowed(
     {
         let main_weak = main_window.as_weak();
         let controller = Rc::clone(&controller);
+        pref_window.on_show_players_toggled(move |show| {
+            dispatch_pref(PreferenceUpdate::ShowPlayers(show), &main_weak, &controller);
+        });
+    }
+
+    {
+        let main_weak = main_window.as_weak();
+        let controller = Rc::clone(&controller);
         pref_window.on_fast_image_paste_toggled(move |enabled| {
             dispatch_pref(
                 PreferenceUpdate::FastImagePaste(enabled),

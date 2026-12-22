@@ -41,6 +41,7 @@ pub enum MenuCommand {
     ArrowLabel(ArrowLabel),
     ShowEvalBar,
     EvalBarSide(EvalBarSide),
+    ShowPlayers,
     ShowOpeningName,
     OpeningNamePosition(OpeningNamePosition),
     ShowEngineStats,
@@ -78,7 +79,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 60] = [
         Self::NewGame,
         Self::SetupPosition,
         Self::OpenPgn,
@@ -109,6 +110,7 @@ impl MenuCommand {
         Self::ShowEvalBar,
         Self::EvalBarSide(EvalBarSide::Left),
         Self::EvalBarSide(EvalBarSide::Right),
+        Self::ShowPlayers,
         Self::ShowOpeningName,
         Self::OpeningNamePosition(OpeningNamePosition::AboveMoves),
         Self::OpeningNamePosition(OpeningNamePosition::BelowMoves),
@@ -179,6 +181,7 @@ impl MenuCommand {
                 EvalBarSide::Left => "eval-bar-left",
                 EvalBarSide::Right => "eval-bar-right",
             },
+            Self::ShowPlayers => "show-players",
             Self::ShowOpeningName => "show-opening-name",
             Self::OpeningNamePosition(pos) => match pos {
                 OpeningNamePosition::AboveMoves => "opening-name-above",
@@ -248,6 +251,7 @@ impl MenuCommand {
             "show-eval-bar" => Some(Self::ShowEvalBar),
             "eval-bar-left" => Some(Self::EvalBarSide(EvalBarSide::Left)),
             "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
+            "show-players" => Some(Self::ShowPlayers),
             "show-opening-name" => Some(Self::ShowOpeningName),
             "opening-name-above" => {
                 Some(Self::OpeningNamePosition(OpeningNamePosition::AboveMoves))
@@ -310,6 +314,7 @@ impl MenuCommand {
             Self::ArrowLabel(label) => Action::SetArrowLabel(label),
             Self::ShowEvalBar => Action::ToggleEvalBar,
             Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
+            Self::ShowPlayers => Action::TogglePlayers,
             Self::ShowOpeningName => Action::ToggleOpeningName,
             Self::OpeningNamePosition(pos) => Action::SetOpeningNamePosition(pos),
             Self::ShowEngineStats => Action::ToggleEngineStats,
@@ -363,6 +368,7 @@ impl MenuCommand {
             Self::ArrowLabel(label) => label.title(),
             Self::ShowEvalBar => "Evaluation Bar",
             Self::EvalBarSide(side) => side.title(),
+            Self::ShowPlayers => "Show Players & Clocks",
             Self::ShowOpeningName => "Opening Name",
             Self::OpeningNamePosition(pos) => pos.title(),
             Self::ShowEngineStats => "Lc0 Statistics",
@@ -425,6 +431,7 @@ impl MenuCommand {
             | Self::ArrowLabel(_)
             | Self::ShowEvalBar
             | Self::EvalBarSide(_)
+            | Self::ShowPlayers
             | Self::ShowOpeningName
             | Self::OpeningNamePosition(_)
             | Self::ShowEngineStats
@@ -638,6 +645,7 @@ pub struct MenuState {
     pub arrow_label: ArrowLabel,
     pub show_eval_bar: bool,
     pub eval_bar_side: EvalBarSide,
+    pub show_players: bool,
     pub show_opening_name: bool,
     pub opening_name_position: OpeningNamePosition,
     pub show_engine_stats: bool,
@@ -672,6 +680,7 @@ pub fn project_menu_state(state: &AppState) -> MenuState {
         arrow_label: state.arrow_label(),
         show_eval_bar: state.show_eval_bar(),
         eval_bar_side: state.eval_bar_side(),
+        show_players: state.show_players(),
         show_opening_name: state.show_opening_name(),
         opening_name_position: state.opening_name_position(),
         show_engine_stats: state.show_engine_stats(),
@@ -718,6 +727,7 @@ mod tests {
                     | MenuCommand::ArrowStyle(_)
                     | MenuCommand::ArrowLabel(_)
                     | MenuCommand::EvalBarSide(_)
+                    | MenuCommand::ShowPlayers
                     | MenuCommand::ShowOpeningName
                     | MenuCommand::OpeningNamePosition(_)
                     | MenuCommand::RemoveAutoAnnotations
