@@ -5602,7 +5602,7 @@ export component MainWindow inherits Window {
 
                     // Footer.
                     Rectangle {
-                        height: 44px;
+                        height: 32px;
                         background: #161920;
 
                         Rectangle {
@@ -5625,16 +5625,6 @@ export component MainWindow inherits Window {
                                 color: #7c8798;
                                 font-size: 11px;
                                 vertical-alignment: center;
-                            }
-
-                            DialogOptionButton {
-                                width: 84px;
-                                label: "Close";
-                                active: true;
-                                clicked => {
-                                    key-handler.focus();
-                                    root.about-closed();
-                                }
                             }
                         }
                     }

@@ -4,16 +4,15 @@
 - Milestone: **M18: Everyday Comfort**, `M18.1`-`M18.5` done, `M18.6` next.
 - Latest release: **v0.1.11** (M17). Everything since is committed locally, not pushed.
 - Build and tests: green. **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
-- `ui/main.slint` has an uncommitted About dialog edit (footer 32 px, no Close button) that predates M18.4. It is the user's: keep it out of task commits unless they say otherwise.
+- Working tree is clean. The user's About dialog edit (32 px footer, no Close button) is committed.
 
 ## What landed in M18.5
 - `Action::NextMistake` / `PrevMistake` (`M` / `Shift+M`, remappable), Navigate menu entries, cheat sheet, README, and ROADMAP shortcut tables.
 - `AppState::step_to_mistake` (`state.rs`) and `Nag::is_mistake` (`crates/core`). Rules for variations and the status notes are in `DECISIONS.md`.
 
 ## Verification
-- `fmt`, `clippy`, and all tests pass, including state tests and a headless keyboard/menu test. Not yet checked by the user in the real app:
-  - `cargo run --release`, open a game, mark a few moves with `Alt+2`, `Alt+4`, `Alt+6` (or run `Ctrl+Shift+A`), then `Shift+Left`, `M` repeatedly, `Shift+M` back. After the last mistake a note appears and disappears on the next jump. Also try from inside a variation and from the Navigate menu.
-  - From M18.4: player lines (`tests/fixtures/lichess_game.pgn`, step with `Right`, flip with `F`, toggle in the View menu and Preferences, restart), and the "Ask about unsaved changes" toggle.
+- `fmt`, `clippy`, and all tests pass, including state tests and a headless keyboard/menu test.
+- The user checked M18.4, M18.5, and the About dialog in the real app on 2026-12-22: all pass.
 
 ## Next
 - **M18.6** (faster multi-game files). **Open user decision:** default shortcuts for next/previous game. Proposal: `Ctrl+Right` next, `Ctrl+Left` previous; check that both are free and not taken by text editing. The filter field sits at the top of the game picker, focused when it opens, `Up`/`Down` select and `Enter` opens.
