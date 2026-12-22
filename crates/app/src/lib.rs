@@ -106,6 +106,7 @@ pub use eval_bar::{EvalBarSide, EvalBarView, eval_bar_view};
 pub use eval_graph::{
     EVAL_GRAPH_VIEWBOX_HEIGHT, EVAL_GRAPH_VIEWBOX_WIDTH, EvalGraphMarker, EvalGraphMarkerKind,
     EvalGraphPoint, EvalGraphReadout, EvalGraphTick, EvalGraphView, project_eval_graph,
+    project_game_report,
 };
 pub use file_io::{
     FileIoEvent, FileIoRequest, FileIoWorker, PathPickTarget, describe_io_error,

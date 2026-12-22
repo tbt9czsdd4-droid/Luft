@@ -2060,8 +2060,7 @@ impl AppState {
         };
         let is_mistake = |id: &NodeId| {
             tree.node(*id).is_some_and(|node| {
-                node.incoming().is_some()
-                    && node.annotations().nags.iter().any(|nag| nag.is_mistake())
+                node.incoming().is_some() && node.annotations().marked_mistake().is_some()
             })
         };
 

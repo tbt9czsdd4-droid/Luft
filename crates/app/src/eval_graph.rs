@@ -13,7 +13,10 @@
 
 use std::fmt::Write as _;
 
-use luft_core::{Color, Eval, GameTree, Nag, NodeId, eval_for_terminal_position};
+use luft_core::{
+    Color, Eval, GameReport, GameTree, MoveClassification, NodeId, eval_for_terminal_position,
+    game_report,
+};
 
 use crate::analysis::{AnalysisCache, NodeAnalysis};
 use crate::arrows::{compact_score, winrate};
@@ -58,12 +61,12 @@ impl EvalGraphMarkerKind {
         }
     }
 
-    fn from_move_nag(nag: Option<Nag>) -> Option<Self> {
-        match nag {
-            Some(Nag::DUBIOUS) => Some(Self::Inaccuracy),
-            Some(Nag::MISTAKE) => Some(Self::Mistake),
-            Some(Nag::BLUNDER) => Some(Self::Blunder),
-            _ => None,
+    const fn from_classification(classification: MoveClassification) -> Option<Self> {
+        match classification {
+            MoveClassification::Ok => None,
+            MoveClassification::Inaccuracy => Some(Self::Inaccuracy),
+            MoveClassification::Mistake => Some(Self::Mistake),
+            MoveClassification::Blunder => Some(Self::Blunder),
         }
     }
 }
@@ -230,6 +233,56 @@ impl EvalGraphView {
     }
 }
 
+/// Evaluation of every main-line position in ply order, from the sources listed in the module
+/// documentation. `None` when no position has an engine or PGN evaluation.
+fn main_line_evals(
+    tree: &GameTree,
+    main_line: &[NodeId],
+    analysis: &AnalysisCache,
+) -> Option<Vec<Option<Eval>>> {
+    let has_score = |eval: &Eval| eval.expected_score().is_some();
+    let mut has_real_eval = false;
+    let evals = main_line
+        .iter()
+        .map(|&node_id| {
+            let node = tree.node(node_id)?;
+            let real_eval = analysis
+                .get(node_id)
+                .and_then(NodeAnalysis::best_line)
+                .and_then(|line| line.best_eval())
+                .filter(has_score)
+                .or_else(|| {
+                    node.annotations()
+                        .eval
+                        .as_deref()
+                        .and_then(Eval::from_pgn_eval)
+                        .filter(has_score)
+                });
+            if real_eval.is_some() {
+                has_real_eval = true;
+                return real_eval;
+            }
+            // Interior nodes have at least one legal child so they cannot be checkmate or
+            // stalemate; only check O(1) insufficient material without legal-move generation.
+            if node.children().is_empty() || node.position().is_insufficient_material() {
+                eval_for_terminal_position(node.position()).filter(has_score)
+            } else {
+                None
+            }
+        })
+        .collect();
+    has_real_eval.then_some(evals)
+}
+
+/// Accuracy and mistake counts of both sides, or `None` until the whole main line is evaluated.
+///
+/// Uses the same evaluations and mistake marks as [`project_eval_graph`].
+#[must_use]
+pub fn project_game_report(tree: &GameTree, analysis: &AnalysisCache) -> Option<GameReport> {
+    let evals = main_line_evals(tree, &tree.main_line(), analysis)?;
+    game_report(tree, &evals)
+}
+
 /// Project the main-line evaluation graph from `tree`, `current` node, and engine `analysis`.
 #[must_use]
 pub fn project_eval_graph(
@@ -241,57 +294,15 @@ pub fn project_eval_graph(
     if main_line.len() <= 1 {
         return EvalGraphView::default();
     }
+    let Some(evals) = main_line_evals(tree, &main_line, analysis) else {
+        return EvalGraphView::default();
+    };
 
     let last_idx = main_line.len() - 1;
-    let mut has_real_eval = false;
-    let mut raw_entries: Vec<(NodeId, Option<Eval>, Option<Eval>)> =
-        Vec::with_capacity(main_line.len());
-
-    for &node_id in &main_line {
-        let Some(node) = tree.node(node_id) else {
-            continue;
-        };
-        let real_eval = analysis
-            .get(node_id)
-            .and_then(NodeAnalysis::best_line)
-            .and_then(|line| line.best_eval())
-            .filter(|e| e.expected_score().is_some())
-            .or_else(|| {
-                node.annotations()
-                    .eval
-                    .as_deref()
-                    .and_then(Eval::from_pgn_eval)
-                    .filter(|e| e.expected_score().is_some())
-            });
-        if real_eval.is_some() {
-            has_real_eval = true;
-        }
-        let terminal_eval = if real_eval.is_none() {
-            if node.children().is_empty() {
-                eval_for_terminal_position(node.position()).filter(|e| e.expected_score().is_some())
-            } else if node.position().is_insufficient_material() {
-                // Interior nodes have at least one legal child so they cannot be checkmate or
-                // stalemate; only check O(1) insufficient material without legal-move generation.
-                eval_for_terminal_position(node.position()).filter(|e| e.expected_score().is_some())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        raw_entries.push((node_id, real_eval, terminal_eval));
-    }
-
-    if !has_real_eval {
-        return EvalGraphView::default();
-    }
-
-    let resolved_scores: Vec<Option<f64>> = raw_entries
+    let resolved_scores: Vec<Option<f64>> = evals
         .iter()
-        .map(|(_, real_eval, terminal_eval)| {
-            real_eval
-                .or(*terminal_eval)
-                .and_then(|e| e.expected_score())
+        .map(|eval| {
+            eval.and_then(|e| e.expected_score())
                 .map(|e| e.clamp(0.0, 1.0))
         })
         .collect();
@@ -301,12 +312,14 @@ pub fn project_eval_graph(
     let guide_75_y = y_scale.guide_y_norm(0.75);
     let guide_25_y = y_scale.guide_y_norm(0.25);
 
-    let mut points = Vec::with_capacity(raw_entries.len());
-    for (idx, ((node_id, real_eval, terminal_eval), expected_score)) in
-        raw_entries.into_iter().zip(resolved_scores).enumerate()
+    let mut points = Vec::with_capacity(main_line.len());
+    for (idx, ((node_id, eval), expected_score)) in main_line
+        .into_iter()
+        .zip(evals)
+        .zip(resolved_scores)
+        .enumerate()
     {
         let x = idx as f32 / last_idx as f32;
-        let eval = real_eval.or(terminal_eval);
         let y = expected_score.map(|e| y_scale.y_norm(e));
         let move_label = format_main_line_move_label(tree, node_id);
         let eval_label = eval.map(format_graph_eval).unwrap_or_default();
@@ -314,7 +327,8 @@ pub fn project_eval_graph(
             None
         } else {
             tree.node(node_id)
-                .and_then(|n| EvalGraphMarkerKind::from_move_nag(n.annotations().move_nag()))
+                .and_then(|n| n.annotations().marked_mistake())
+                .and_then(EvalGraphMarkerKind::from_classification)
         };
 
         points.push(EvalGraphPoint {
@@ -710,7 +724,7 @@ fn build_move_ticks(tree: &GameTree, points: &[EvalGraphPoint]) -> Vec<EvalGraph
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luft_core::{CastlingMode, EngineKind, Score, Wdl};
+    use luft_core::{CastlingMode, EngineKind, Nag, Score, Wdl, parse_pgn};
     use luft_engine::{
         EngineEvent, EngineIdentity, EngineLine, SearchAction, SearchConfig, SearchId, SearchInfo,
         SearchKind, SearchLimit, SearchMachine, SearchRequest, parse_line,
@@ -1064,5 +1078,52 @@ mod tests {
             custom_view.ticks.last().map(|t| t.label.as_str()),
             Some("26")
         );
+    }
+
+    #[test]
+    fn report_uses_the_same_evaluations_and_marks_as_the_graph() {
+        let pgn = include_str!("../../../tests/fixtures/lichess_game.pgn");
+        let mut tree = parse_pgn(pgn).expect("fixture");
+        let mut cache = AnalysisCache::new();
+
+        // Imported evaluations are enough; only the start and the final checkmate lack a tag.
+        let report = project_game_report(&tree, &cache).expect("report");
+        let view = project_eval_graph(&tree, tree.root(), &cache);
+        let marks = |kind| {
+            let marked = view.points.iter().filter(|p| p.error_kind == Some(kind));
+            marked.count()
+        };
+        let black = report.black;
+        assert_eq!(black.inaccuracies, 1);
+        assert_eq!(black.mistakes, 1);
+        assert_eq!(black.blunders, 1);
+        assert_eq!(marks(EvalGraphMarkerKind::Inaccuracy), 1);
+        assert_eq!(marks(EvalGraphMarkerKind::Mistake), 1);
+        assert_eq!(marks(EvalGraphMarkerKind::Blunder), 1);
+        assert_eq!(report.white.inaccuracies + report.white.mistakes, 0);
+        assert!(report.white.accuracy > black.accuracy);
+
+        // Engine analysis overrides the imported evaluation, as in the graph.
+        let e4 = tree.main_line()[1];
+        cache_cp(&mut cache, e4, mint_search_id(), "e7e5", -300);
+        let analysed = project_game_report(&tree, &cache).expect("report");
+        assert!(analysed.white.accuracy < report.white.accuracy);
+
+        // One missing evaluation hides the report but not the graph.
+        let nf3 = tree.main_line()[3];
+        tree.annotations_mut(nf3).expect("node").set_eval(None);
+        assert_eq!(project_game_report(&tree, &cache), None);
+        assert!(project_eval_graph(&tree, nf3, &cache).visible);
+    }
+
+    #[test]
+    fn no_report_without_any_real_evaluation() {
+        // Bare kings: every position is a known draw, but nothing was analysed.
+        let fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
+        let mut tree = GameTree::from_fen(fen, CastlingMode::Standard).expect("fen");
+        let kd2 = tree.add_san_move(tree.root(), "Kd2").expect("Kd2");
+        let cache = AnalysisCache::new();
+        assert_eq!(project_game_report(&tree, &cache), None);
+        assert!(!project_eval_graph(&tree, kd2, &cache).visible);
     }
 }

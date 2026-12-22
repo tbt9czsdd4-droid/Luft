@@ -2,6 +2,8 @@
 
 use shakmaty::Square;
 
+use crate::annotate::MoveClassification;
+
 /// Standard PGN Numeric Annotation Glyph (`$1`..`$255`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Nag(pub u8);
@@ -37,11 +39,6 @@ impl Nag {
     /// Returns true if this NAG is a move-assessment glyph (`$1`–`$6`).
     pub const fn is_move_assessment(self) -> bool {
         self.0 >= 1 && self.0 <= 6
-    }
-
-    /// Returns true if this NAG criticises the move: `?!`, `?`, or `??`.
-    pub const fn is_mistake(self) -> bool {
-        matches!(self, Self::DUBIOUS | Self::MISTAKE | Self::BLUNDER)
     }
 
     /// Standard display symbol for common NAGs.
@@ -232,6 +229,16 @@ impl NodeAnnotations {
             .iter()
             .copied()
             .find(|nag| nag.is_move_assessment())
+    }
+
+    /// How this move is criticised (`?!`, `?`, or `??`), if at all; the first such NAG wins.
+    ///
+    /// Mistake jumps, the evaluation graph, and the game report all use this one definition.
+    #[must_use]
+    pub fn marked_mistake(&self) -> Option<MoveClassification> {
+        self.nags
+            .iter()
+            .find_map(|nag| MoveClassification::from_nag_code(nag.0))
     }
 
     /// Replace any existing move-assessment NAG (`$1`–`$6`) with `nag`, or clear it if `None`,

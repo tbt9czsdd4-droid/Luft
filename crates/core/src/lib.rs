@@ -11,6 +11,7 @@ pub mod eval;
 pub mod fen;
 pub mod openings;
 pub mod pgn;
+pub mod report;
 pub mod tree;
 
 pub use annotate::{
@@ -37,6 +38,7 @@ pub use pgn::{
     PgnError, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes, parse_pgn_games,
     serialize_pgn, serialize_pgn_games,
 };
+pub use report::{GameReport, SideReport, game_report, move_accuracy};
 pub use shakmaty::zobrist::Zobrist64;
 pub use shakmaty::{
     Bitboard, Board, CastlingMode, CastlingSide, Color, EnPassantMode, File, KnownOutcome, Move,

@@ -117,7 +117,7 @@ impl MoveClassification {
         }
     }
 
-    const fn from_nag_code(code: u8) -> Option<Self> {
+    pub(crate) const fn from_nag_code(code: u8) -> Option<Self> {
         match code {
             6 => Some(Self::Inaccuracy),
             2 => Some(Self::Mistake),
