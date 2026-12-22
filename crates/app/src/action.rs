@@ -13,8 +13,11 @@ use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
 use crate::pgn_store::SaveToken;
 use crate::preferences::PreferenceUpdate;
+use crate::retry::AnalysedLines;
 use crate::vision_worker::VisionImageSource;
-use luft_core::{BoardDrawing, CastlingMode, GameTree, Nag, NodeId, PositionState, Role, Square};
+use luft_core::{
+    BoardDrawing, CastlingMode, Color, GameTree, Nag, NodeId, PositionState, Role, Square,
+};
 use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
 
 /// A single command handled by [`crate::state::AppState::apply`].
@@ -176,6 +179,23 @@ pub enum Action {
     NextMistake,
     /// Jump directly to a specific node in the game tree (e.g. clicking a move in the move list).
     SelectNode(NodeId),
+
+    // --- Retrying mistakes ---
+    /// Retry this side's main-line moves marked `?` or `??`.
+    RetryMistakes(Color),
+    /// Start the retry session of `side`; `analysed` holds the best lines of the engine analysis.
+    StartRetry {
+        side: Color,
+        analysed: AnalysedLines,
+    },
+    /// Answer the open mistake with a move in UCI notation, without playing it in the game.
+    AnswerRetry(String),
+    /// Show the solution of the open mistake, which then no longer counts as found.
+    ShowRetrySolution,
+    /// Go to the next mistake, or finish the round after the last one.
+    NextRetry,
+    /// End the retry session and return to the position displayed before it.
+    StopRetry,
 
     // --- Variation & tree edits ---
     /// Undo the latest edit, or bring back the game that New Game, Open, etc. replaced (`Ctrl+Z`).

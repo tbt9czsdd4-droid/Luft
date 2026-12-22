@@ -35,6 +35,7 @@ pub mod players;
 pub mod preferences;
 pub mod preview;
 pub mod repaint;
+pub mod retry;
 pub mod state;
 pub mod themes;
 pub mod vision_worker;
@@ -155,6 +156,7 @@ pub use preferences::{
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
+pub use retry::{AnalysedLines, RetryMistake, RetrySession, RetryStatus, RetryUnavailable};
 pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_note};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,

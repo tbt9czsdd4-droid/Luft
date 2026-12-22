@@ -598,6 +598,72 @@ pub fn strip_auto_annotations(tree: &mut GameTree) -> StripAutoAnnotationsSummar
     summary
 }
 
+/// Best line saved in the game for the position before `move_id`, as UCI moves, if the move is
+/// not the best one itself.
+///
+/// Recognises the variation added by [`annotate_move`] and the note `"<move> was best."`, which
+/// both Luft and Lichess write. Other variations do not count, as they may show anything. A note
+/// without a matching variation gives a line of one move.
+#[must_use]
+pub fn saved_best_line(tree: &GameTree, move_id: NodeId) -> Option<Vec<String>> {
+    let node = tree.node(move_id)?;
+    let played = node.incoming()?.mv;
+    let parent = tree.node(node.parent()?)?;
+    let find_sibling = |wanted: &dyn Fn(&GameNode) -> bool| {
+        parent
+            .children()
+            .iter()
+            .copied()
+            .filter(|&id| id != move_id)
+            .find(|&id| tree.node(id).is_some_and(wanted))
+    };
+
+    if let Some(id) = find_sibling(&|sibling| is_auto_variation(sibling.annotations())) {
+        return Some(uci_line_from(tree, id));
+    }
+    let best = move_named_best(&node.annotations().comment, parent.position())?;
+    if best == played {
+        return None;
+    }
+    let is_best = |sibling: &GameNode| sibling.incoming().is_some_and(|rec| rec.mv == best);
+    match find_sibling(&is_best) {
+        Some(id) => Some(uci_line_from(tree, id)),
+        None => {
+            let (_, record) = parent.position().play(best).ok()?;
+            Some(vec![record.uci])
+        }
+    }
+}
+
+fn is_auto_variation(ann: &NodeAnnotations) -> bool {
+    let mut tag = AutoTag::default();
+    for cmd in &ann.extra_commands {
+        if cmd.name == AUTO_TAG_COMMAND {
+            tag.merge_from_str(&cmd.value);
+        }
+    }
+    tag.var_len.is_some()
+}
+
+/// The legal move `<move>` of a note `"<move> was best"` in `comment` (see [`format_auto_note`]).
+fn move_named_best(comment: &str, position: &PositionState) -> Option<Move> {
+    comment.match_indices(" was best").find_map(|(end, _)| {
+        let san = comment[..end].split_whitespace().next_back()?;
+        position.parse_san(san).ok()
+    })
+}
+
+/// UCI moves from `first` (inclusive) to the end of its line.
+fn uci_line_from(tree: &GameTree, first: NodeId) -> Vec<String> {
+    let mut line = Vec::new();
+    let mut next = tree.node(first);
+    while let Some(node) = next {
+        line.extend(node.incoming().map(|record| record.uci.clone()));
+        next = node.children().first().and_then(|&id| tree.node(id));
+    }
+    line
+}
+
 fn resolve_best_move(parent_pos: &PositionState, best_uci: Option<&str>) -> Option<(Move, String)> {
     let uci = best_uci?.trim();
     if uci.is_empty() {
@@ -1641,5 +1707,57 @@ mod tests {
 
         strip_auto_annotations(&mut tree);
         assert_eq!(tree.annotations(f3).expect("f3").comment, "Blunder.");
+    }
+
+    #[test]
+    fn saved_best_line_needs_an_auto_variation_or_a_best_move_note() {
+        fn lines(pgn: &str) -> Vec<Option<Vec<String>>> {
+            let tree = parse_pgn(pgn).expect("valid PGN");
+            tree.main_line()
+                .into_iter()
+                .skip(1)
+                .map(|id| saved_best_line(&tree, id))
+                .collect()
+        }
+        let line = |moves: &str| Some(moves.split(' ').map(str::to_owned).collect::<Vec<_>>());
+
+        // Lichess: the note names the move, its variation gives the line.
+        assert_eq!(
+            lines(
+                "1. e4 f6? { Mistake. e5 was best. } (1... c5 2. Nf3) (1... e5 2. Nf3 Nc6) \
+                 2. a3?? { Blunder. d4 was best. } *"
+            ),
+            [None, line("e7e5 g1f3 b8c6"), line("d2d4")]
+        );
+        // Luft's own variation needs no note.
+        assert_eq!(
+            lines("1. e4 f6? (1... c5) (1... e5 { [%luft var=2] } 2. Nf3) *"),
+            [None, line("e7e5 g1f3")]
+        );
+        // Neither other variations, nor notes naming no legal move or the played one, count.
+        assert_eq!(
+            lines(
+                "1. e4? (1. d4 d5) 1... f6? { That was best. } (1... e5) \
+                 2. d4? { d4 was best. } (2. Nc3) *"
+            ),
+            [None, None, None]
+        );
+    }
+
+    #[test]
+    fn saved_best_line_survives_annotating_saving_and_loading() {
+        let mut tree = parse_pgn("1. e4 f6 *").expect("valid PGN");
+        let line = tree.main_line();
+        let analyses = HashMap::from([
+            (line[1], analysis(eval_cp(20), &["e7e5", "g1f3"])),
+            (line[2], analysis(eval_cp(400), &["d2d4"])),
+        ]);
+        annotate_nodes(&mut tree, &line, &analyses, &AutoAnnotateOptions::default())
+            .expect("annotate");
+
+        let loaded = parse_pgn(&serialize_pgn(&tree)).expect("round trip");
+        let expected = Some(vec!["e7e5".to_owned(), "g1f3".to_owned()]);
+        assert_eq!(saved_best_line(&tree, line[2]), expected);
+        assert_eq!(saved_best_line(&loaded, loaded.main_line()[2]), expected);
     }
 }

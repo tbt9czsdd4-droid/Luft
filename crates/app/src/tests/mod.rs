@@ -10,6 +10,7 @@ mod game_analysis;
 mod games;
 mod perf;
 mod preferences;
+mod retry;
 mod search_focus;
 mod shortcuts;
 mod vision;

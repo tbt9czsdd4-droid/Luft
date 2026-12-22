@@ -29,6 +29,7 @@ use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::{PgnStore, SaveToken};
 use crate::preferences::PreferenceUpdate;
+use crate::retry::{AnalysedLines, RetrySession, RetryUnavailable};
 use crate::vision_worker::{
     VisionImageSource, format_fast_paste_summary, format_recognition_summary,
 };
@@ -73,8 +74,8 @@ const SINGLE_GAME_NOTE: &str = "Only one game is open.";
 const LAST_GAME_NOTE: &str = "This is the last game.";
 const FIRST_GAME_NOTE: &str = "This is the first game.";
 
-/// Whether `text` is a note from a mistake or game jump that found nothing. It describes the
-/// position it was shown for, so the UI removes it once the position changes.
+/// Whether `text` is a note from a mistake jump, game jump, or retry that found nothing. It
+/// describes the position it was shown for, so the UI removes it once the position changes.
 #[must_use]
 pub fn is_navigation_note(text: &str) -> bool {
     [
@@ -84,8 +85,22 @@ pub fn is_navigation_note(text: &str) -> bool {
         SINGLE_GAME_NOTE,
         LAST_GAME_NOTE,
         FIRST_GAME_NOTE,
+        RetryUnavailable::NoMistakes.note(Color::White),
+        RetryUnavailable::NoMistakes.note(Color::Black),
+        RetryUnavailable::NoBestMoves.note(Color::White),
     ]
     .contains(&text)
+}
+
+/// The retry session together with what it needs from the displayed game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveRetry {
+    session: RetrySession,
+    /// Node displayed before the session, where stopping returns to.
+    return_to: NodeId,
+    /// Content revision and game index the session was started for; it ends when they change.
+    revision: u64,
+    game_index: usize,
 }
 
 /// Side effects emitted by [`AppState::apply`] for the UI shell and background workers to perform.
@@ -171,6 +186,11 @@ pub enum Effect {
     /// Play the first move of the current position's analysis line of this 0-based rank; the UI
     /// shell resolves the rank against its analysis cache and applies [`Action::PlayUciLine`].
     PlayEngineLine(usize),
+    /// Collect the best lines of the analysed main-line positions; the UI shell reads them from its
+    /// analysis cache and applies [`Action::StartRetry`] for this side.
+    RetryMistakes(Color),
+    /// The retry session started, changed, or ended.
+    SyncRetry,
     /// Active per-position `searchmoves` Focus/Exclude filter changed; clear transient restricted
     /// analysis, re-sync engine search, board arrows, eval bar, and analysis header pill.
     SyncSearchFocus,
@@ -266,6 +286,7 @@ pub struct AppState {
     batch_run: Option<u64>,
     /// Identity of `store` for matching background save completions (see [`Self::install_store`]).
     store_id: u64,
+    retry: Option<ActiveRetry>,
 }
 
 impl Default for AppState {
@@ -326,6 +347,7 @@ impl AppState {
             history: EditHistory::default(),
             batch_run: None,
             store_id: 0,
+            retry: None,
         }
     }
 
@@ -479,7 +501,10 @@ impl AppState {
 
     /// Note that a whole-game analysis starts writing annotations: they form one undo step, and
     /// undo/redo stay unavailable until [`Self::end_batch_run`].
+    ///
+    /// Ends a retry session, as the engine is taken and the marks are about to change.
     pub fn begin_batch_run(&mut self) {
+        self.retry = None;
         self.batch_run = Some(self.next_revision());
     }
 
@@ -700,6 +725,11 @@ impl AppState {
         self.edit_revision != self.saved_revision
     }
 
+    /// The running retry session, if any.
+    pub fn retry(&self) -> Option<&RetrySession> {
+        self.retry.as_ref().map(|retry| &retry.session)
+    }
+
     /// Legal destination squares for the currently selected square (for UI legal-move dots).
     pub fn legal_targets_for_selection(&self) -> Vec<Square> {
         match self.selected_square {
@@ -723,6 +753,14 @@ impl AppState {
 
     /// Apply a single [`Action`] to `self` and return the resulting ordered [`Effect`]s.
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
+        let mut effects = self.apply_action(action);
+        if self.end_outdated_retry() {
+            effects.push(Effect::SyncRetry);
+        }
+        effects
+    }
+
+    fn apply_action(&mut self, action: Action) -> Vec<Effect> {
         if !matches!(action, Action::SetComment(_)) {
             self.history.end_comment_group();
         }
@@ -1013,6 +1051,17 @@ impl AppState {
                     vec![Effect::ShowError(CoreError::InvalidNodeId(id).to_string())]
                 }
             }
+
+            Action::RetryMistakes(side) => vec![Effect::RetryMistakes(side)],
+            Action::StartRetry { side, analysed } => self.start_retry(side, &analysed),
+            Action::AnswerRetry(uci) => {
+                self.change_retry(|session, tree| session.answer(tree, &uci))
+            }
+            Action::ShowRetrySolution => {
+                self.change_retry(|session, _| Ok(session.show_solution()))
+            }
+            Action::NextRetry => self.change_retry(|session, _| Ok(session.advance())),
+            Action::StopRetry => self.stop_retry(),
 
             Action::Undo => self.step_history(HistoryStep::Undo),
             Action::Redo => self.step_history(HistoryStep::Redo),
@@ -2023,7 +2072,15 @@ impl AppState {
         ]
     }
 
+    /// Go to `target`, except during a retry session, which decides itself what is displayed.
     fn navigate_to(&mut self, target: NodeId) -> Vec<Effect> {
+        if self.retry.is_some() {
+            return Vec::new();
+        }
+        self.display_node(target)
+    }
+
+    fn display_node(&mut self, target: NodeId) -> Vec<Effect> {
         let cleared = self.clear_interaction_state();
         if target == self.current {
             return if cleared {
@@ -2080,6 +2137,76 @@ impl AppState {
             NO_EARLIER_MISTAKES_NOTE
         };
         vec![Effect::ShowStatus(note.to_owned())]
+    }
+
+    /// Start retrying the mistakes of `side`, or explain why that is not possible.
+    fn start_retry(&mut self, side: Color, analysed: &AnalysedLines) -> Vec<Effect> {
+        if self.batch_run.is_some() {
+            return vec![Effect::ShowStatus(
+                "Stop the whole-game analysis before retrying mistakes.".to_owned(),
+            )];
+        }
+        let session = match RetrySession::new(self.tree(), side, analysed) {
+            Ok(session) => session,
+            Err(reason) => return vec![Effect::ShowStatus(reason.note(side).to_owned())],
+        };
+        let return_to = self
+            .retry
+            .as_ref()
+            .map_or(self.current, |retry| retry.return_to);
+        self.retry = Some(ActiveRetry {
+            session,
+            return_to,
+            revision: self.edit_revision,
+            game_index: self.store.active_index(),
+        });
+        self.show_retry_position()
+    }
+
+    /// Run `change` on the retry session, if there is one, and show the result if it did anything.
+    fn change_retry(
+        &mut self,
+        change: impl FnOnce(&mut RetrySession, &GameTree) -> Result<bool, CoreError>,
+    ) -> Vec<Effect> {
+        let Some(retry) = &mut self.retry else {
+            return Vec::new();
+        };
+        match change(&mut retry.session, self.store.active_game()) {
+            Ok(true) => self.show_retry_position(),
+            Ok(false) => Vec::new(),
+            Err(err) => vec![Effect::SyncRetry, Effect::ShowError(err.to_string())],
+        }
+    }
+
+    fn show_retry_position(&mut self) -> Vec<Effect> {
+        let position = self
+            .retry
+            .as_ref()
+            .and_then(|retry| retry.session.position_id());
+        let mut effects = position.map_or_else(Vec::new, |id| self.display_node(id));
+        effects.push(Effect::SyncRetry);
+        effects
+    }
+
+    fn stop_retry(&mut self) -> Vec<Effect> {
+        let Some(retry) = self.retry.take() else {
+            return Vec::new();
+        };
+        let mut effects = self.display_node(retry.return_to);
+        effects.push(Effect::SyncRetry);
+        effects
+    }
+
+    /// End the retry session if the game was edited or replaced, or another position is displayed.
+    /// Returns whether it ended.
+    fn end_outdated_retry(&mut self) -> bool {
+        self.retry
+            .take_if(|retry| {
+                retry.revision != self.edit_revision
+                    || retry.game_index != self.store.active_index()
+                    || retry.session.position_id() != Some(self.current)
+            })
+            .is_some()
     }
 
     fn click_square(&mut self, square: Square) -> Vec<Effect> {
@@ -2384,6 +2511,166 @@ mod tests {
         state.apply(Action::FirstMove);
         state.apply(Action::NextMistake);
         assert_eq!(san(&state), Some("e4"));
+    }
+
+    /// Two games; in the first, Black's 1... f6 and 2... g5 are mistakes with known better moves.
+    fn retry_state() -> AppState {
+        let mut state = AppState::new();
+        state.apply(load_pgn(
+            "1. e4 f6? { Mistake. e5 was best. } (1... e5 2. Nf3) 2. d4 \
+             g5?? { Blunder. e6 was best. } 3. Qh5# 1-0\n\n[White \"B\"]\n\n1. c4 *\n",
+        ));
+        state.apply(Action::CloseGamePicker);
+        state.apply(Action::SelectNode(state.tree().main_line()[3]));
+        state
+    }
+
+    fn start_retry(side: Color) -> Action {
+        Action::StartRetry {
+            side,
+            analysed: AnalysedLines::new(),
+        }
+    }
+
+    #[test]
+    fn retry_round_leaves_no_trace_in_the_game() {
+        let mut state = retry_state();
+        // An undone edit: redo must survive the round as well.
+        state.apply(Action::SetMoveNag(Some(Nag::GOOD)));
+        state.apply(Action::Undo);
+        let before = state.clone();
+        let line = state.tree().main_line();
+        assert_eq!(
+            state.apply(Action::RetryMistakes(Color::Black)),
+            [Effect::RetryMistakes(Color::Black)]
+        );
+
+        let effects = state.apply(start_retry(Color::Black));
+        assert!(effects.contains(&Effect::PositionChanged(line[1])));
+        assert!(effects.contains(&Effect::SyncRetry));
+        assert_eq!(state.current_node_id(), line[1]);
+
+        // A wrong move, an illegal one, and navigation keep the position.
+        let effects = state.apply(Action::AnswerRetry("a7a6".to_owned()));
+        assert_eq!(effects, [Effect::SyncRetry]);
+        let effects = state.apply(Action::AnswerRetry("a7a1".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::SyncRetry, Effect::ShowError(_)]
+        ));
+        for action in [
+            Action::NextMove,
+            Action::LastMove,
+            Action::NextMistake,
+            Action::SelectNode(line[4]),
+        ] {
+            assert_eq!(state.apply(action), []);
+        }
+        assert_eq!(state.current_node_id(), line[1]);
+
+        state.apply(Action::AnswerRetry("e7e5".to_owned()));
+        assert_eq!(state.retry().map(RetrySession::found), Some(1));
+        state.apply(Action::NextRetry);
+        assert_eq!(state.current_node_id(), line[3]);
+        state.apply(Action::ShowRetrySolution);
+        state.apply(Action::NextRetry);
+        let retry = state.retry().expect("finished round");
+        assert_eq!(retry.mistake(), None);
+        assert_eq!((retry.found(), retry.total()), (1, 2));
+
+        // Starting again keeps the place to return to.
+        state.apply(start_retry(Color::Black));
+        assert_eq!(state.current_node_id(), line[1]);
+        let effects = state.apply(Action::StopRetry);
+        assert!(effects.contains(&Effect::PositionChanged(line[3])));
+        assert!(effects.contains(&Effect::SyncRetry));
+        assert_eq!(state, before);
+
+        // Without a session the retry actions do nothing.
+        for action in [
+            Action::AnswerRetry("e7e5".to_owned()),
+            Action::ShowRetrySolution,
+            Action::NextRetry,
+            Action::StopRetry,
+        ] {
+            assert_eq!(state.apply(action), []);
+        }
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn retry_explains_why_it_cannot_start() {
+        let mut state = retry_state();
+        let before = state.clone();
+        let note = RetryUnavailable::NoMistakes.note(Color::White);
+        assert!(is_navigation_note(note));
+        assert_eq!(
+            state.apply(start_retry(Color::White)),
+            [Effect::ShowStatus(note.to_owned())]
+        );
+        assert_eq!(state, before);
+
+        // A whole-game analysis ends a session and prevents a new one.
+        state.apply(start_retry(Color::Black));
+        state.begin_batch_run();
+        assert_eq!(state.retry(), None);
+        assert!(matches!(
+            state.apply(start_retry(Color::Black)).as_slice(),
+            [Effect::ShowStatus(_)]
+        ));
+        assert_eq!(state.retry(), None);
+    }
+
+    #[test]
+    fn editing_replacing_or_switching_the_game_ends_a_retry() {
+        let ending = [
+            Action::SetComment("note".to_owned()),
+            Action::SetMoveNag(None),
+            Action::ToggleDrawing(BoardDrawing::from_squares(
+                DrawingColor::Green,
+                Square::E2,
+                Square::E4,
+            )),
+            Action::PlaySanMove("a6".to_owned()),
+            // Exists already, so this only changes the position.
+            Action::PlaySanMove("f6".to_owned()),
+            Action::DeleteFromHere,
+            Action::Undo,
+            Action::NewGame,
+            Action::NextGame,
+            load_pgn("1. d4 *"),
+        ];
+        for action in ending {
+            let mut state = retry_state();
+            // Gives the position before the first mistake a mark to clear and an edit to undo.
+            state.apply(Action::SelectNode(state.tree().main_line()[1]));
+            state.apply(Action::SetMoveNag(Some(Nag::GOOD)));
+            state.apply(start_retry(Color::Black));
+            assert!(state.retry().is_some());
+            let effects = state.apply(action.clone());
+            assert_eq!(state.retry(), None, "{action:?}");
+            assert_eq!(effects.last(), Some(&Effect::SyncRetry), "{action:?}");
+        }
+
+        // Neither saving nor view changes do.
+        let mut state = retry_state();
+        state.apply(start_retry(Color::Black));
+        let token = SaveToken {
+            store_id: state.store_id,
+            revision: state.edit_revision,
+        };
+        for action in [
+            Action::FlipBoard,
+            Action::SavePgn,
+            Action::PgnFileSaved {
+                path: PathBuf::from("game.pgn"),
+                token,
+            },
+            Action::SetAnalysis(true),
+        ] {
+            state.apply(action);
+            assert!(state.retry().is_some());
+        }
     }
 
     #[test]

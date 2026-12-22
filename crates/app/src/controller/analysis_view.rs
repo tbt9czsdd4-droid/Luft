@@ -9,7 +9,7 @@ use luft::{
     hover_is_valid, hovered_preview, project_analysis_rows, project_eval_graph,
     project_user_drawings, threat_arrow_path, threat_banner_label, threat_position,
 };
-use luft_core::{GameReport, SideReport};
+use luft_core::{Color, GameReport, SideReport};
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::update_model_in_place;
@@ -279,6 +279,18 @@ impl UiController {
         if let Some(uci) = first_move {
             self.dispatch(window, Action::PlayUciLine(vec![uci]));
         }
+    }
+
+    /// Starts retrying the mistakes of `side` with the best lines analysed so far.
+    pub(super) fn start_retry(&mut self, side: Color, window: &MainWindow) {
+        let analysed = self
+            .state
+            .tree()
+            .main_line()
+            .into_iter()
+            .filter_map(|id| Some((id, self.analysis.get(id)?.best_line()?.pv.clone())))
+            .collect();
+        self.dispatch(window, Action::StartRetry { side, analysed });
     }
 
     /// Excludes the top ranked move of the current node's displayed analysis, if any.

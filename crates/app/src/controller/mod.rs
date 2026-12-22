@@ -466,6 +466,7 @@ impl UiController {
         let mut needs_analysis_view = false;
         let mut switch_engine: Option<&str> = None;
         let mut play_engine_line = None;
+        let mut retry_side = None;
         let mut exclude_top_move = false;
         let mut step_multipv: Option<i64> = None;
         let mut cancel_batch = false;
@@ -553,6 +554,9 @@ impl UiController {
                 Effect::OpenEngineIoLog => self.open_engine_log_window(window),
                 Effect::OpenBoardEditor => self.open_board_editor(),
                 Effect::PlayEngineLine(rank) => play_engine_line = Some(*rank),
+                Effect::RetryMistakes(side) => retry_side = Some(*side),
+                // A wrong answer leaves the position as it was: put the dragged piece back.
+                Effect::SyncRetry => needs_board = true,
                 Effect::StepMultiPv(delta) => step_multipv = Some(*delta),
                 Effect::OpenPreferences => self.open_preferences(),
                 Effect::SyncShortcutHelp => self.sync_shortcut_help(window),
@@ -813,6 +817,9 @@ impl UiController {
         }
         if let Some(rank) = play_engine_line {
             self.play_engine_line(rank, window);
+        }
+        if let Some(side) = retry_side {
+            self.start_retry(side, window);
         }
         if exclude_top_move {
             self.exclude_top_search_move(window);

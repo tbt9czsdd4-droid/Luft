@@ -19,7 +19,7 @@ pub use annotate::{
     DEFAULT_MAX_VARIATION_PLIES, MoveAnnotationOutcome, MoveAssessment, MoveClassification,
     PositionAnalysis, StripAutoAnnotationsSummary, annotate_move, annotate_nodes, classify_loss,
     classify_move, eval_for_terminal_position, expected_score_loss, format_auto_note,
-    has_auto_annotations, strip_auto_annotations,
+    has_auto_annotations, saved_best_line, strip_auto_annotations,
 };
 pub use annotations::{BoardDrawing, CommentCommand, DrawingColor, Nag, NodeAnnotations};
 pub use chess::{MoveRecord, NullMoveError, PositionState, standard_castle_king_dest};
