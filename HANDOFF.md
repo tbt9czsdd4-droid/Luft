@@ -13,8 +13,9 @@
 ## Not yet released
 - M19.1 to M19.3, and complete stderr lines in engine exit errors (`crates/engine/src/process.rs`).
 
-## Not yet confirmed by the user
-- The look of the M19.2 report strip: `cargo run -- tests/fixtures/lichess_game.pgn`; above the graph it shows White 99% and Black 76% with one `?!`, `?`, and `??` each for Black. At the minimum window height (420 px) it leaves no room for the move list while a status message is shown.
+## Visual checks
+- The user confirmed the look of the M19.2 report strip on 2026-12-22. No visual checks are open.
+- Known limit: at the minimum window height (420 px) the strip leaves no room for the move list while a status message is shown.
 
 ## Next
 - **M19.4**: retry in the main window. No open user decisions; the choices for M19 are in `DECISIONS.md`. Consider splitting it (board input and hiding, then card and shortcuts).
