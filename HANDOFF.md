@@ -12,7 +12,7 @@
 ## Verification
 - `fmt`, `clippy`, and all tests pass, including a headless test that types into the filter and steps through games by keyboard.
 - `perf_stress_benchmark` on 1,000 games: picker opens in 2 ms, filtering under 0.3 ms, drawing about 5 ms.
-- Rendered frames of the picker and cheat sheet were inspected. **The user has not yet checked it in the real app:** run `cargo run --release`, open a PGN with several games, type part of a name, use `Up`/`Down` and `Enter`, then `Ctrl+Right` / `Ctrl+Left` on the board. The same keys in the comment field must only move the text cursor.
+- The user checked the filter, keyboard selection, and game stepping in the real app on 2026-12-22: all pass.
 
 ## Next
 - **M18.7** (open PGNs from outside the app). Nothing is blocking. The path argument should go through `FileIoWorker`, so loading stays off the UI thread and errors use the existing banner.
