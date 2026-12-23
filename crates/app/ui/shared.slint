@@ -35,6 +35,8 @@ export global UiColors {
     out property <color> text-soft: #cbd5e1;
     out property <color> text-muted: #94a3b8;
     out property <color> text-faint: #64748b;
+    // Names and headings that stand out.
+    out property <color> text-accent: #93c5fd;
 
     // Messages: the text and, one step stronger, its symbol.
     out property <color> error-text: #fecaca;
@@ -43,6 +45,13 @@ export global UiColors {
     out property <color> notice-symbol: #93c5fd;
     out property <color> success-text: #bbf7d0;
     out property <color> success-symbol: #86efac;
+
+    // Boxes with a message, and the quieter text of hints in them.
+    out property <color> error-panel: #3f1d24;
+    out property <color> error-border: #7f1d1d;
+    out property <color> notice-panel: #182334;
+    out property <color> notice-border: #2b3a55;
+    out property <color> notice-text-soft: #bfdbfe;
 }
 
 export component Button inherits Rectangle {
@@ -57,6 +66,7 @@ export component Button inherits Rectangle {
     // An action that accepts something, or a switch that is on, in green.
     in property <bool> confirm: false;
     in property <length> side-padding: 10px;
+    in property <color> disabled-border: UiColors.panel-border;
     in property <TextOverflow> overflow: TextOverflow.elide;
     callback clicked();
 
@@ -72,7 +82,7 @@ export component Button inherits Rectangle {
         : touch.has-hover ? UiColors.control-hover
         : UiColors.control;
     border-width: 1px;
-    border-color: !root.enabled ? UiColors.panel-border
+    border-color: !root.enabled ? root.disabled-border
         : root.active ? (root.danger ? #ef4444 : UiColors.accent-border)
         : root.primary ? #60a5fa
         : root.confirm ? #22c55e
@@ -174,12 +184,16 @@ export component CheckChip inherits Rectangle {
 export component TextField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "";
-    in property <length> placeholder-size: 12px;
+    in property <length> font-size: 12px;
+    in property <length> placeholder-size: root.font-size;
+    in property <int> placeholder-weight: 400;
     in property <bool> invalid: false;
     // For short numbers: centred and bolder.
     in property <bool> centered: false;
     in property <string> font-family: "";
     in property <length> side-padding: 8px;
+    // More than `side-padding` leaves room for a button in the field.
+    in property <length> right-padding: root.side-padding;
     in property <color> idle-border: UiColors.control-border;
     out property <bool> input-focused: input.has-focus;
     // Every change while typing.
@@ -202,6 +216,7 @@ export component TextField inherits Rectangle {
         text: root.placeholder;
         color: UiColors.text-faint;
         font-size: root.placeholder-size;
+        font-weight: root.placeholder-weight;
         horizontal-alignment: root.centered ? center : left;
         vertical-alignment: center;
         overflow: elide;
@@ -209,11 +224,11 @@ export component TextField inherits Rectangle {
 
     input := TextInput {
         x: root.side-padding;
-        width: Math.max(0px, parent.width - 2 * root.side-padding);
+        width: Math.max(0px, parent.width - root.side-padding - root.right-padding);
         height: parent.height;
         text <=> root.text;
         color: UiColors.text-input;
-        font-size: 12px;
+        font-size: root.font-size;
         font-family: root.font-family;
         font-weight: root.centered ? 600 : 400;
         horizontal-alignment: root.centered ? center : left;
@@ -231,6 +246,9 @@ export component TextField inherits Rectangle {
             }
         }
     }
+
+    // For example a button on the right.
+    @children
 }
 
 // Dims the window and shows a card in its middle. A click beside the card calls `dismissed`.

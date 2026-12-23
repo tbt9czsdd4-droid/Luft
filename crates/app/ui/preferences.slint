@@ -1,4 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
+import { Button, OptionRow, TextField, UiColors } from "shared.slint";
 
 export struct BoardArrow {
     commands: string,
@@ -107,40 +108,67 @@ export struct UciOptionRow {
     button-enabled: bool,
 }
 
-component PrefButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    callback clicked();
+component PageTitle inherits Text {
+    color: UiColors.text-title;
+    font-size: 18px;
+    font-weight: 700;
+}
 
-    height: 30px;
-    border-radius: 5px;
-    background: !enabled ? #23272e
-        : active ? #2563eb
-        : (touch.pressed ? #3b4452 : (touch.has-hover ? #333b47 : #2b313c));
-    border-width: 1px;
-    border-color: active ? #3b82f6 : #39414e;
+component CardTitle inherits Text {
+    color: UiColors.text-input;
+    font-size: 13px;
+    font-weight: 600;
+}
 
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+// Capitals above a part of a card.
+component GroupTitle inherits Text {
+    color: #8b949e;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+}
 
-        Text {
-            text: root.label;
-            color: !root.enabled ? #64748b : (root.active ? #ffffff : #e2e8f0);
-            font-size: 12px;
-            font-weight: root.active ? 700 : 500;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+component FieldLabel inherits Text {
+    color: UiColors.text-soft;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+component Hint inherits Text {
+    color: #8b949e;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: UiColors.line;
+}
+
+component Switch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: self.height / 2;
+    background: root.checked ? UiColors.accent : UiColors.control-border;
+    animate background { duration: 120ms; }
+
+    Rectangle {
+        width: self.height;
+        height: parent.height - 6px;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        border-radius: self.height / 2;
+        background: #f8fafc;
+        animate x { duration: 120ms; easing: ease-out; }
     }
 
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+    TouchArea {
+        mouse-cursor: pointer;
         clicked => {
-            root.clicked();
+            root.toggled(!root.checked);
         }
     }
 }
@@ -164,46 +192,67 @@ component ToggleRow inherits Rectangle {
 
             Text {
                 text: root.title;
-                color: #e2e8f0;
+                color: UiColors.text;
                 font-size: 13px;
                 font-weight: 500;
                 overflow: elide;
             }
 
-            if root.subtitle != "" : Text {
+            if root.subtitle != "" : Hint {
                 text: root.subtitle;
-                color: #8b949e;
-                font-size: 11px;
-                wrap: word-wrap;
             }
         }
 
-        // Pill toggle switch.
-        Rectangle {
-            width: 40px;
-            height: 22px;
+        Switch {
             y: (parent.height - self.height) / 2;
-            border-radius: 11px;
-            background: root.checked ? #2563eb : #39414e;
-            animate background { duration: 120ms; }
-
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                x: root.checked ? parent.width - self.width - 3px : 3px;
-                y: 3px;
-                border-radius: 8px;
-                background: #f8fafc;
-                animate x { duration: 120ms; easing: ease-out; }
-            }
-
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.toggled(!root.checked);
-                }
-            }
+            checked: root.checked;
+            toggled(value) => { root.toggled(value); }
         }
+    }
+}
+
+// A number field between minus and plus.
+component NumberStepper inherits HorizontalLayout {
+    in-out property <string> text <=> field.text;
+    in property <string> placeholder: "";
+    in property <int> placeholder-weight: 400;
+    in property <length> button-width: 28px;
+    in property <length> field-width: 78px;
+    in property <color> idle-border: UiColors.line;
+    out property <bool> input-focused: field.input-focused;
+    callback stepped(int);
+    // Enter, or the field loses the focus.
+    callback submitted(string);
+
+    spacing: 4px;
+
+    Button {
+        width: root.button-width;
+        height: 26px;
+        y: (parent.height - self.height) / 2;
+        label: "−";
+        clicked => { root.stepped(-1); }
+    }
+
+    field := TextField {
+        width: root.field-width;
+        height: 26px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        side-padding: 4px;
+        centered: true;
+        placeholder: root.placeholder;
+        placeholder-weight: root.placeholder-weight;
+        idle-border: root.idle-border;
+        submitted(value) => { root.submitted(value); }
+    }
+
+    Button {
+        width: root.button-width;
+        height: 26px;
+        y: (parent.height - self.height) / 2;
+        label: "+";
+        clicked => { root.stepped(1); }
     }
 }
 
@@ -212,10 +261,8 @@ component StepperRow inherits Rectangle {
     in property <string> subtitle: "";
     in-out property <string> value-text;
     in property <string> placeholder: "";
-    in property <length> input-width: 78px;
     in property <color> swatch: transparent;
-    callback decrement();
-    callback increment();
+    callback stepped(int);
     callback submitted(string);
 
     min-height: 36px;
@@ -243,83 +290,27 @@ component StepperRow inherits Rectangle {
 
                 Text {
                     text: root.title;
-                    color: #e2e8f0;
+                    color: UiColors.text;
                     font-size: 12px;
                     font-weight: 500;
                     overflow: elide;
                 }
 
-                if root.subtitle != "" : Text {
+                if root.subtitle != "" : Hint {
                     text: root.subtitle;
-                    color: #8b949e;
                     font-size: 10px;
+                    wrap: no-wrap;
                     overflow: elide;
                 }
             }
         }
 
-        HorizontalLayout {
-            spacing: 4px;
-
-            PrefButton {
-                width: 28px;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                label: "−";
-                clicked => { root.decrement(); }
-            }
-
-            Rectangle {
-                width: root.input-width;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: #181b21;
-                border-width: 1px;
-                border-color: val-input.has-focus ? #3b82f6 : #333944;
-
-                if root.value-text == "" && root.placeholder != "" : Text {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height;
-                    text: root.placeholder;
-                    color: #64748b;
-                    font-size: 12px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                val-input := TextInput {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height;
-                    text <=> root.value-text;
-                    color: #f1f5f9;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    single-line: true;
-                    accepted => {
-                        root.submitted(root.value-text);
-                    }
-                    changed has-focus => {
-                        if (!self.has-focus) {
-                            root.submitted(root.value-text);
-                        }
-                    }
-                }
-            }
-
-            PrefButton {
-                width: 28px;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                label: "+";
-                clicked => { root.increment(); }
-            }
+        NumberStepper {
+            text <=> root.value-text;
+            placeholder: root.placeholder;
+            placeholder-weight: 500;
+            stepped(delta) => { root.stepped(delta); }
+            submitted(value) => { root.submitted(value); }
         }
     }
 }
@@ -334,9 +325,9 @@ component PrefDropdown inherits Rectangle {
     width: 176px;
     height: 26px;
     border-radius: 4px;
-    background: trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : #181b21);
+    background: trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : UiColors.inset);
     border-width: 1px;
-    border-color: root.modified ? #3b82f6 : #39414e;
+    border-color: root.modified ? UiColors.accent-border : UiColors.control-border;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -346,7 +337,7 @@ component PrefDropdown inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.current-text != "" ? root.current-text : "—";
-            color: root.modified ? #f8fafc : #cbd5e1;
+            color: root.modified ? UiColors.text-title : UiColors.text-soft;
             font-size: 12px;
             font-weight: root.modified ? 600 : 500;
             vertical-alignment: center;
@@ -355,7 +346,7 @@ component PrefDropdown inherits Rectangle {
 
         Text {
             text: "▾";
-            color: #94a3b8;
+            color: UiColors.text-muted;
             font-size: 11px;
             vertical-alignment: center;
         }
@@ -380,9 +371,9 @@ component PrefDropdown inherits Rectangle {
             width: 100%;
             height: 100%;
             border-radius: 5px;
-            background: #1d2128;
+            background: UiColors.panel;
             border-width: 1px;
-            border-color: #3b82f6;
+            border-color: UiColors.accent-border;
             clip: true;
 
             ScrollView {
@@ -396,8 +387,8 @@ component PrefDropdown inherits Rectangle {
                     for opt[idx] in root.options : Rectangle {
                         height: 26px;
                         border-radius: 4px;
-                        background: idx == root.current-index ? #1e3a8a
-                            : (opt-touch.has-hover ? #2d3440 : transparent);
+                        background: idx == root.current-index ? UiColors.accent-dim
+                            : (opt-touch.has-hover ? UiColors.chip-hover : transparent);
 
                         HorizontalLayout {
                             padding-left: 8px;
@@ -405,7 +396,7 @@ component PrefDropdown inherits Rectangle {
 
                             Text {
                                 text: opt;
-                                color: idx == root.current-index ? #ffffff : #e2e8f0;
+                                color: idx == root.current-index ? #ffffff : UiColors.text;
                                 font-size: 12px;
                                 font-weight: idx == root.current-index ? 600 : 400;
                                 vertical-alignment: center;
@@ -425,6 +416,14 @@ component PrefDropdown inherits Rectangle {
             }
         }
     }
+}
+
+// Marks a changed option or shortcut.
+component ModifiedDot inherits Rectangle {
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: UiColors.accent-border;
 }
 
 component UciOptionRowItem inherits Rectangle {
@@ -451,9 +450,9 @@ component UciOptionRowItem inherits Rectangle {
 
     min-height: 40px;
     border-radius: 5px;
-    background: item.modified ? #1b2436 : #1d2128;
+    background: item.modified ? #1b2436 : UiColors.panel;
     border-width: 1px;
-    border-color: item.modified ? #2563eb : #2d333d;
+    border-color: item.modified ? UiColors.accent : UiColors.panel-border;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -474,119 +473,47 @@ component UciOptionRowItem inherits Rectangle {
 
                 Text {
                     text: item.name;
-                    color: item.modified ? #f8fafc : #e2e8f0;
+                    color: item.modified ? UiColors.text-title : UiColors.text;
                     font-size: 12px;
                     font-weight: item.modified ? 700 : 500;
                     vertical-alignment: center;
                     overflow: elide;
                 }
 
-                if item.modified : Rectangle {
-                    width: 6px;
-                    height: 6px;
+                if item.modified : ModifiedDot {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 3px;
-                    background: #3b82f6;
                 }
             }
 
-            if item.meta != "" : Text {
+            if item.meta != "" : Hint {
                 text: item.meta;
-                color: #8b949e;
                 font-size: 10px;
+                wrap: no-wrap;
                 overflow: elide;
             }
         }
 
         // Typed control by UCI option kind:
         // 0 = check
-        if item.kind == 0 : Rectangle {
+        if item.kind == 0 : Switch {
             width: 38px;
-            height: 22px;
             y: (parent.height - self.height) / 2;
-            border-radius: 11px;
-            background: item.bool-value ? #2563eb : #39414e;
-            animate background { duration: 120ms; }
-
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                x: item.bool-value ? parent.width - self.width - 3px : 3px;
-                y: 3px;
-                border-radius: 8px;
-                background: #f8fafc;
-                animate x { duration: 120ms; easing: ease-out; }
-            }
-
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.check-toggled(item.name, !item.bool-value);
-                }
-            }
+            checked: item.bool-value;
+            toggled(value) => { root.check-toggled(item.name, value); }
         }
 
-        // 1 = spin (−, editable numeric TextInput, +)
-        if item.kind == 1 : HorizontalLayout {
-            spacing: 4px;
-
-            PrefButton {
-                width: 26px;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                label: "−";
-                clicked => { root.spin-stepped(item.name, -1); }
-            }
-
-            Rectangle {
-                width: 84px;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: #181b21;
-                border-width: 1px;
-                border-color: spin-input.has-focus ? #3b82f6 : (item.modified ? #2563eb : #333944);
-
-                if root.draft-text == "" && item.placeholder != "" : Text {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height;
-                    text: item.placeholder;
-                    color: #64748b;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    overflow: elide;
+        // 1 = spin. Without a change, only Enter submits.
+        if item.kind == 1 : NumberStepper {
+            button-width: 26px;
+            field-width: 84px;
+            text <=> root.draft-text;
+            placeholder: item.placeholder;
+            idle-border: item.modified ? UiColors.accent : UiColors.line;
+            stepped(delta) => { root.spin-stepped(item.name, delta); }
+            submitted(value) => {
+                if (self.input-focused || value != root.synced-text) {
+                    root.spin-submitted(item.name, value);
                 }
-
-                spin-input := TextInput {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height;
-                    text <=> root.draft-text;
-                    color: #f1f5f9;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    single-line: true;
-                    accepted => {
-                        root.spin-submitted(item.name, root.draft-text);
-                    }
-                    changed has-focus => {
-                        if (!self.has-focus && root.draft-text != root.synced-text) {
-                            root.spin-submitted(item.name, root.draft-text);
-                        }
-                    }
-                }
-            }
-
-            PrefButton {
-                width: 26px;
-                height: 26px;
-                y: (parent.height - self.height) / 2;
-                label: "+";
-                clicked => { root.spin-stepped(item.name, 1); }
             }
         }
 
@@ -600,59 +527,36 @@ component UciOptionRowItem inherits Rectangle {
             selected(val) => { root.combo-selected(item.name, val); }
         }
 
-        // 3 = string
-        if item.kind == 3 : Rectangle {
+        // 3 = string. Without a change, only Enter submits.
+        if item.kind == 3 : TextField {
             width: 176px;
             height: 26px;
             y: (parent.height - self.height) / 2;
             border-radius: 4px;
-            background: #181b21;
-            border-width: 1px;
-            border-color: str-input.has-focus ? #3b82f6 : (item.modified ? #2563eb : #39414e);
-
-            if root.draft-text == "" && item.placeholder != "" : Text {
-                x: 8px;
-                width: parent.width - 16px;
-                height: parent.height;
-                text: item.placeholder;
-                color: #64748b;
-                font-size: 11px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            str-input := TextInput {
-                x: 8px;
-                width: parent.width - 16px;
-                height: parent.height;
-                text <=> root.draft-text;
-                color: #f1f5f9;
-                font-size: 11px;
-                vertical-alignment: center;
-                single-line: true;
-                accepted => {
-                    root.string-submitted(item.name, root.draft-text);
-                }
-                changed has-focus => {
-                    if (!self.has-focus && root.draft-text != root.synced-text) {
-                        root.string-submitted(item.name, root.draft-text);
-                    }
+            font-size: 11px;
+            text <=> root.draft-text;
+            placeholder: item.placeholder;
+            idle-border: item.modified ? UiColors.accent : UiColors.control-border;
+            submitted(value) => {
+                if (self.input-focused || value != root.synced-text) {
+                    root.string-submitted(item.name, value);
                 }
             }
         }
 
         // 4 = button
-        if item.kind == 4 : PrefButton {
+        if item.kind == 4 : Button {
             width: 72px;
             height: 26px;
             y: (parent.height - self.height) / 2;
             label: "Trigger";
             enabled: item.button-enabled;
+            disabled-border: UiColors.control-border;
             clicked => { root.button-pressed(item.name); }
         }
 
         // Per-option reset button when overridden.
-        if item.modified : PrefButton {
+        if item.modified : Button {
             width: 60px;
             height: 26px;
             y: (parent.height - self.height) / 2;
@@ -666,7 +570,7 @@ component PrefCard inherits Rectangle {
     border-radius: 6px;
     background: #242830;
     border-width: 1px;
-    border-color: #333944;
+    border-color: UiColors.line;
 
     VerticalLayout {
         padding: 14px;
@@ -675,46 +579,9 @@ component PrefCard inherits Rectangle {
     }
 }
 
-component PrefTextField inherits Rectangle {
-    in-out property <string> text;
-    in property <string> placeholder: "";
-    callback submitted(string);
-
+component PrefTextField inherits TextField {
     height: 30px;
-    border-radius: 5px;
-    background: #181b21;
-    border-width: 1px;
-    border-color: field.has-focus ? #3b82f6 : #39414e;
-
-    if root.text == "" : Text {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        text: root.placeholder;
-        color: #64748b;
-        font-size: 12px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    field := TextInput {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        text <=> root.text;
-        color: #f1f5f9;
-        font-size: 12px;
-        vertical-alignment: center;
-        single-line: true;
-        accepted => {
-            root.submitted(root.text);
-        }
-        changed has-focus => {
-            if (!self.has-focus) {
-                root.submitted(root.text);
-            }
-        }
-    }
+    side-padding: 10px;
 }
 
 component CompactToggleRow inherits Rectangle {
@@ -731,37 +598,19 @@ component CompactToggleRow inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.title;
-            color: #e2e8f0;
+            color: UiColors.text;
             font-size: 12px;
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;
         }
 
-        Rectangle {
+        Switch {
             width: 36px;
             height: 20px;
             y: (parent.height - self.height) / 2;
-            border-radius: 10px;
-            background: root.checked ? #2563eb : #39414e;
-            animate background { duration: 120ms; }
-
-            Rectangle {
-                width: 14px;
-                height: 14px;
-                x: root.checked ? parent.width - self.width - 3px : 3px;
-                y: 3px;
-                border-radius: 7px;
-                background: #f8fafc;
-                animate x { duration: 120ms; easing: ease-out; }
-            }
-
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.toggled(!root.checked);
-                }
-            }
+            checked: root.checked;
+            toggled(value) => { root.toggled(value); }
         }
     }
 }
@@ -775,10 +624,10 @@ component PieceSetTile inherits Rectangle {
     height: 76px;
     border-radius: 6px;
     background: item.empty ? transparent
-        : item.active ? #1e3a8a
-        : (touch.pressed ? #333b47 : (touch.has-hover ? #2d3440 : #1d2128));
+        : item.active ? UiColors.accent-dim
+        : (touch.pressed ? #333b47 : (touch.has-hover ? UiColors.chip-hover : UiColors.panel));
     border-width: item.empty ? 0px : (item.active ? 2px : 1px);
-    border-color: item.empty ? transparent : (item.active ? #3b82f6 : #333944);
+    border-color: item.empty ? transparent : (item.active ? UiColors.accent-border : UiColors.line);
 
     if !item.empty : VerticalLayout {
         padding: 6px;
@@ -833,7 +682,7 @@ component PieceSetTile inherits Rectangle {
 
         Text {
             text: item.is-user ? item.name + " *" : item.name;
-            color: item.active ? #ffffff : #cbd5e1;
+            color: item.active ? #ffffff : UiColors.text-soft;
             font-size: 11px;
             font-weight: item.active ? 700 : 500;
             horizontal-alignment: center;
@@ -857,10 +706,10 @@ component BoardThemeTile inherits Rectangle {
     height: 78px;
     border-radius: 6px;
     background: item.empty ? transparent
-        : item.active ? #1e3a8a
-        : (touch.pressed ? #333b47 : (touch.has-hover ? #2d3440 : #1d2128));
+        : item.active ? UiColors.accent-dim
+        : (touch.pressed ? #333b47 : (touch.has-hover ? UiColors.chip-hover : UiColors.panel));
     border-width: item.empty ? 0px : (item.active ? 2px : 1px);
-    border-color: item.empty ? transparent : (item.active ? #3b82f6 : #333944);
+    border-color: item.empty ? transparent : (item.active ? UiColors.accent-border : UiColors.line);
 
     if !item.empty : VerticalLayout {
         padding: 6px;
@@ -914,7 +763,7 @@ component BoardThemeTile inherits Rectangle {
 
         Text {
             text: item.is-user ? item.name + " *" : item.name;
-            color: item.active ? #ffffff : #cbd5e1;
+            color: item.active ? #ffffff : UiColors.text-soft;
             font-size: 11px;
             font-weight: item.active ? 700 : 500;
             horizontal-alignment: center;
@@ -938,7 +787,7 @@ component SidebarTab inherits Rectangle {
 
     height: 34px;
     border-radius: 5px;
-    background: active ? #2563eb : (touch.has-hover ? #282d36 : transparent);
+    background: active ? UiColors.accent : (touch.has-hover ? #282d36 : transparent);
 
     HorizontalLayout {
         padding-left: 12px;
@@ -946,7 +795,7 @@ component SidebarTab inherits Rectangle {
 
         Text {
             text: root.label;
-            color: root.active ? #ffffff : #cbd5e1;
+            color: root.active ? #ffffff : UiColors.text-soft;
             font-size: 13px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
@@ -1219,7 +1068,7 @@ export component PreferencesWindow inherits Window {
                 // Left tab navigation sidebar.
                 Rectangle {
                     width: 172px;
-                    background: #181b21;
+                    background: UiColors.inset;
 
                     VerticalLayout {
                         padding: 12px;
@@ -1227,7 +1076,7 @@ export component PreferencesWindow inherits Window {
 
                         Text {
                             text: "PREFERENCES";
-                            color: #64748b;
+                            color: UiColors.text-faint;
                             font-size: 10px;
                             font-weight: 700;
                             letter-spacing: 0.8px;
@@ -1301,7 +1150,7 @@ export component PreferencesWindow inherits Window {
 
                         Text {
                             text: "Settings are saved to config.toml automatically.";
-                            color: #64748b;
+                            color: UiColors.text-faint;
                             font-size: 10px;
                             wrap: word-wrap;
                         }
@@ -1311,7 +1160,7 @@ export component PreferencesWindow inherits Window {
                         x: parent.width - 1px;
                         width: 1px;
                         height: parent.height;
-                        background: #333944;
+                        background: UiColors.line;
                     }
                 }
 
@@ -1331,16 +1180,16 @@ export component PreferencesWindow inherits Window {
 
                             if root.save-error != "" : Rectangle {
                                 border-radius: 5px;
-                                background: #3f1d24;
+                                background: UiColors.error-panel;
                                 border-width: 1px;
-                                border-color: #7f1d1d;
+                                border-color: UiColors.error-border;
 
                                 HorizontalLayout {
                                     padding: 10px;
 
                                     Text {
                                         text: root.save-error;
-                                        color: #fecaca;
+                                        color: UiColors.error-text;
                                         font-size: 12px;
                                         wrap: word-wrap;
                                     }
@@ -1351,126 +1200,61 @@ export component PreferencesWindow inherits Window {
                             if root.active-tab == 0 : VerticalLayout {
                                 spacing: 14px;
 
-                                Text {
+                                PageTitle {
                                     text: "General";
-                                    color: #f8fafc;
-                                    font-size: 18px;
-                                    font-weight: 700;
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Score perspective";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Applies to analysis lines, Lc0 Q/V stats, and arrowhead labels. The evaluation bar always shows White vs Black.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
-                                    HorizontalLayout {
+                                    OptionRow {
                                         spacing: 8px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "White POV";
-                                            active: root.score-pov-index == 0;
-                                            clicked => { root.score-pov-selected(0); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Side to move";
-                                            active: root.score-pov-index == 1;
-                                            clicked => { root.score-pov-selected(1); }
-                                        }
+                                        button-height: 30px;
+                                        options: ["White POV", "Side to move"];
+                                        current-index: root.score-pov-index;
+                                        selected(index) => { root.score-pov-selected(index); }
                                     }
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Evaluation bar";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Default placement beside the board. Use View menu or press B to toggle temporarily during a session.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
-                                    HorizontalLayout {
+                                    OptionRow {
                                         spacing: 8px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Left";
-                                            active: root.eval-bar-index == 0;
-                                            clicked => { root.eval-bar-selected(0); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Right";
-                                            active: root.eval-bar-index == 1;
-                                            clicked => { root.eval-bar-selected(1); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Hidden";
-                                            active: root.eval-bar-index == 2;
-                                            clicked => { root.eval-bar-selected(2); }
-                                        }
+                                        button-height: 30px;
+                                        options: ["Left", "Right", "Hidden"];
+                                        current-index: root.eval-bar-index;
+                                        selected(index) => { root.eval-bar-selected(index); }
                                     }
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Opening name";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Passive offline ECO code and opening name in the move panel. Hidden automatically when unmatched or in Chess960.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
-                                    HorizontalLayout {
+                                    OptionRow {
                                         spacing: 8px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Above moves";
-                                            active: root.opening-name-index == 0;
-                                            clicked => { root.opening-name-selected(0); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Below moves";
-                                            active: root.opening-name-index == 1;
-                                            clicked => { root.opening-name-selected(1); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Hidden";
-                                            active: root.opening-name-index == 2;
-                                            clicked => { root.opening-name-selected(2); }
-                                        }
+                                        button-height: 30px;
+                                        options: ["Above moves", "Below moves", "Hidden"];
+                                        current-index: root.opening-name-index;
+                                        selected(index) => { root.opening-name-selected(index); }
                                     }
                                 }
 
@@ -1482,10 +1266,7 @@ export component PreferencesWindow inherits Window {
                                         toggled(v) => { root.show-players-toggled(v); }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #2f3744;
-                                    }
+                                    Divider { }
 
                                     ToggleRow {
                                         title: "Scroll wheel move navigation";
@@ -1494,10 +1275,7 @@ export component PreferencesWindow inherits Window {
                                         toggled(v) => { root.scroll-wheel-navigation-toggled(v); }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #2f3744;
-                                    }
+                                    Divider { }
 
                                     ToggleRow {
                                         title: "Fast image paste";
@@ -1506,10 +1284,7 @@ export component PreferencesWindow inherits Window {
                                         toggled(v) => { root.fast-image-paste-toggled(v); }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #2f3744;
-                                    }
+                                    Divider { }
 
                                     ToggleRow {
                                         title: "Ask about unsaved changes";
@@ -1520,16 +1295,13 @@ export component PreferencesWindow inherits Window {
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Configuration file";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     Text {
                                         text: root.config-path;
-                                        color: #94a3b8;
+                                        color: UiColors.text-muted;
                                         font-size: 11px;
                                         wrap: word-wrap;
                                     }
@@ -1540,11 +1312,8 @@ export component PreferencesWindow inherits Window {
                             if root.active-tab == 1 : VerticalLayout {
                                 spacing: 14px;
 
-                                Text {
+                                PageTitle {
                                     text: "Board & Pieces";
-                                    color: #f8fafc;
-                                    font-size: 18px;
-                                    font-weight: 700;
                                 }
 
                                 // Live mini-board preview beside coordinates & highlight controls.
@@ -1564,9 +1333,9 @@ export component PreferencesWindow inherits Window {
                                             width: 192px;
                                             height: 192px;
                                             border-radius: 6px;
-                                            background: #181b21;
+                                            background: UiColors.inset;
                                             border-width: 1px;
-                                            border-color: #333944;
+                                            border-color: UiColors.line;
 
                                             if outside-coords : Rectangle {
                                                 x: 2px;
@@ -1580,7 +1349,7 @@ export component PreferencesWindow inherits Window {
                                                     width: parent.width;
                                                     height: mini-sq;
                                                     text: label;
-                                                    color: #94a3b8;
+                                                    color: UiColors.text-muted;
                                                     font-size: 10px;
                                                     font-weight: 600;
                                                     horizontal-alignment: right;
@@ -1600,7 +1369,7 @@ export component PreferencesWindow inherits Window {
                                                     width: mini-sq;
                                                     height: parent.height;
                                                     text: label;
-                                                    color: #94a3b8;
+                                                    color: UiColors.text-muted;
                                                     font-size: 10px;
                                                     font-weight: 600;
                                                     horizontal-alignment: center;
@@ -1705,51 +1474,20 @@ export component PreferencesWindow inherits Window {
                                             spacing: 8px;
                                             alignment: center;
 
-                                            Text {
+                                            CardTitle {
                                                 text: "Coordinates";
-                                                color: #f1f5f9;
-                                                font-size: 13px;
-                                                font-weight: 600;
                                             }
 
-                                            HorizontalLayout {
-                                                spacing: 6px;
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    height: 28px;
-                                                    label: "Inside";
-                                                    active: root.board-coordinates-index == 0;
-                                                    clicked => { root.board-coordinates-selected(0); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    height: 28px;
-                                                    label: "Outside";
-                                                    active: root.board-coordinates-index == 1;
-                                                    clicked => { root.board-coordinates-selected(1); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    height: 28px;
-                                                    label: "Hidden";
-                                                    active: root.board-coordinates-index == 2;
-                                                    clicked => { root.board-coordinates-selected(2); }
-                                                }
+                                            OptionRow {
+                                                options: ["Inside", "Outside", "Hidden"];
+                                                current-index: root.board-coordinates-index;
+                                                selected(index) => { root.board-coordinates-selected(index); }
                                             }
 
-                                            Rectangle {
-                                                height: 1px;
-                                                background: #333944;
-                                            }
+                                            Divider { }
 
-                                            Text {
+                                            CardTitle {
                                                 text: "Highlights";
-                                                color: #f1f5f9;
-                                                font-size: 13px;
-                                                font-weight: 600;
                                             }
 
                                             CompactToggleRow {
@@ -1772,10 +1510,7 @@ export component PreferencesWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #333944;
-                                    }
+                                    Divider { }
 
                                     // Piece move animation speed selector.
                                     VerticalLayout {
@@ -1784,11 +1519,8 @@ export component PreferencesWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: space-between;
 
-                                            Text {
+                                            CardTitle {
                                                 text: "Move animation";
-                                                color: #f1f5f9;
-                                                font-size: 13px;
-                                                font-weight: 600;
                                             }
 
                                             Text {
@@ -1802,40 +1534,10 @@ export component PreferencesWindow inherits Window {
                                             }
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 6px;
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Off";
-                                                active: root.move-animation-index == 0;
-                                                clicked => { root.move-animation-selected(0); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Fast";
-                                                active: root.move-animation-index == 1;
-                                                clicked => { root.move-animation-selected(1); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Normal";
-                                                active: root.move-animation-index == 2;
-                                                clicked => { root.move-animation-selected(2); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Smooth";
-                                                active: root.move-animation-index == 3;
-                                                clicked => { root.move-animation-selected(3); }
-                                            }
+                                        OptionRow {
+                                            options: ["Off", "Fast", "Normal", "Smooth"];
+                                            current-index: root.move-animation-index;
+                                            selected(index) => { root.move-animation-selected(index); }
                                         }
                                     }
                                 }
@@ -1845,16 +1547,13 @@ export component PreferencesWindow inherits Window {
                                     HorizontalLayout {
                                         alignment: space-between;
 
-                                        Text {
+                                        CardTitle {
                                             text: "Piece set";
-                                            color: #f1f5f9;
-                                            font-size: 13px;
-                                            font-weight: 600;
                                         }
 
                                         Text {
                                             text: root.current-pieces-name;
-                                            color: #93c5fd;
+                                            color: UiColors.text-accent;
                                             font-size: 12px;
                                             font-weight: 600;
                                         }
@@ -1888,16 +1587,13 @@ export component PreferencesWindow inherits Window {
                                     HorizontalLayout {
                                         alignment: space-between;
 
-                                        Text {
+                                        CardTitle {
                                             text: "Board theme";
-                                            color: #f1f5f9;
-                                            font-size: 13px;
-                                            font-weight: 600;
                                         }
 
                                         Text {
                                             text: root.current-theme-name;
-                                            color: #93c5fd;
+                                            color: UiColors.text-accent;
                                             font-size: 12px;
                                             font-weight: 600;
                                         }
@@ -1909,12 +1605,8 @@ export component PreferencesWindow inherits Window {
                                         font-size: 11px;
                                     }
 
-                                    if root.featured-theme-rows.length > 0 : Text {
+                                    if root.featured-theme-rows.length > 0 : GroupTitle {
                                         text: "FEATURED";
-                                        color: #8b949e;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.6px;
                                     }
 
                                     if root.featured-theme-rows.length > 0 : VerticalLayout {
@@ -1931,12 +1623,8 @@ export component PreferencesWindow inherits Window {
                                         }
                                     }
 
-                                    if root.more-theme-rows.length > 0 : Text {
+                                    if root.more-theme-rows.length > 0 : GroupTitle {
                                         text: "MORE THEMES";
-                                        color: #8b949e;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.6px;
                                     }
 
                                     if root.more-theme-rows.length > 0 : VerticalLayout {
@@ -1955,7 +1643,7 @@ export component PreferencesWindow inherits Window {
 
                                     if root.user-assets-hint != "" : Text {
                                         text: root.user-assets-hint;
-                                        color: #64748b;
+                                        color: UiColors.text-faint;
                                         font-size: 10px;
                                         wrap: word-wrap;
                                     }
@@ -1969,15 +1657,12 @@ export component PreferencesWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: space-between;
 
-                                    Text {
+                                    PageTitle {
                                         text: "Engines";
-                                        color: #f8fafc;
-                                        font-size: 18px;
-                                        font-weight: 700;
                                         vertical-alignment: center;
                                     }
 
-                                    PrefButton {
+                                    Button {
                                         height: 28px;
                                         label: "+ Add Engine";
                                         active: true;
@@ -1987,11 +1672,8 @@ export component PreferencesWindow inherits Window {
 
                                 // Installed engines that can be added with one click.
                                 if root.found-engines.length > 0 : PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Found on this computer";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     for item in root.found-engines : HorizontalLayout {
@@ -2003,30 +1685,27 @@ export component PreferencesWindow inherits Window {
 
                                             Text {
                                                 text: item.name;
-                                                color: #e2e8f0;
+                                                color: UiColors.text;
                                                 font-size: 12px;
                                                 font-weight: 600;
                                             }
 
                                             Text {
                                                 text: item.path;
-                                                color: #94a3b8;
+                                                color: UiColors.text-muted;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
 
-                                            Text {
+                                            Hint {
                                                 text: item.settings;
-                                                color: #8b949e;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
                                             }
                                         }
 
                                         VerticalLayout {
                                             alignment: center;
 
-                                            PrefButton {
+                                            Button {
                                                 height: 26px;
                                                 label: "Add";
                                                 active: true;
@@ -2038,11 +1717,8 @@ export component PreferencesWindow inherits Window {
 
                                 // Engine profiles list.
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Engine profiles";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     if root.engine-profiles.length == 0 : Text {
@@ -2055,10 +1731,10 @@ export component PreferencesWindow inherits Window {
                                     for item in root.engine-profiles : Rectangle {
                                         height: 52px;
                                         border-radius: 6px;
-                                        background: item.is-selected ? #1e3a8a
-                                            : (row-touch.has-hover ? #2d3440 : #1d2128);
+                                        background: item.is-selected ? UiColors.accent-dim
+                                            : (row-touch.has-hover ? UiColors.chip-hover : UiColors.panel);
                                         border-width: item.is-selected ? 2px : 1px;
-                                        border-color: item.is-selected ? #3b82f6 : #333944;
+                                        border-color: item.is-selected ? UiColors.accent-border : UiColors.line;
 
                                         row-touch := TouchArea {
                                             mouse-cursor: pointer;
@@ -2081,7 +1757,7 @@ export component PreferencesWindow inherits Window {
 
                                                     Text {
                                                         text: item.name;
-                                                        color: #f8fafc;
+                                                        color: UiColors.text-title;
                                                         font-size: 13px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -2092,7 +1768,7 @@ export component PreferencesWindow inherits Window {
                                                         height: 18px;
                                                         y: (parent.height - self.height) / 2;
                                                         border-radius: 4px;
-                                                        background: #2b313c;
+                                                        background: UiColors.control;
                                                         border-width: 1px;
                                                         border-color: #3f4857;
 
@@ -2102,7 +1778,7 @@ export component PreferencesWindow inherits Window {
 
                                                             Text {
                                                                 text: item.kind-badge;
-                                                                color: #cbd5e1;
+                                                                color: UiColors.text-soft;
                                                                 font-size: 10px;
                                                                 font-weight: 600;
                                                                 vertical-alignment: center;
@@ -2135,20 +1811,20 @@ export component PreferencesWindow inherits Window {
 
                                                 Text {
                                                     text: item.path-display;
-                                                    color: item.missing-path ? #fca5a5 : #94a3b8;
+                                                    color: item.missing-path ? UiColors.error-symbol : UiColors.text-muted;
                                                     font-size: 11px;
                                                     overflow: elide;
                                                 }
                                             }
 
-                                            if !item.is-active : PrefButton {
+                                            if !item.is-active : Button {
                                                 height: 26px;
                                                 y: (parent.height - self.height) / 2;
                                                 label: "Use";
                                                 clicked => { root.engine-set-active-requested(item.id); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 height: 26px;
                                                 y: (parent.height - self.height) / 2;
                                                 label: "Remove";
@@ -2160,21 +1836,15 @@ export component PreferencesWindow inherits Window {
 
                                 // Selected profile editor.
                                 if root.has-selected-engine : PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Profile & Binary";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     VerticalLayout {
                                         spacing: 4px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Display name";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         PrefTextField {
@@ -2187,11 +1857,8 @@ export component PreferencesWindow inherits Window {
                                     VerticalLayout {
                                         spacing: 4px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Engine executable";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         HorizontalLayout {
@@ -2204,8 +1871,9 @@ export component PreferencesWindow inherits Window {
                                                 submitted(v) => { root.engine-path-submitted(v); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 width: 82px;
+                                                height: 30px;
                                                 label: "Browse...";
                                                 clicked => { root.engine-browse-binary-requested(); }
                                             }
@@ -2215,11 +1883,8 @@ export component PreferencesWindow inherits Window {
                                     VerticalLayout {
                                         spacing: 4px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Command-line arguments";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         PrefTextField {
@@ -2230,7 +1895,7 @@ export component PreferencesWindow inherits Window {
 
                                         if root.engine-args-error != "" : Text {
                                             text: root.engine-args-error;
-                                            color: #fca5a5;
+                                            color: UiColors.error-symbol;
                                             font-size: 11px;
                                             wrap: word-wrap;
                                         }
@@ -2239,46 +1904,18 @@ export component PreferencesWindow inherits Window {
                                     VerticalLayout {
                                         spacing: 6px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Engine kind";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 6px;
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Auto";
-                                                active: root.engine-kind-index == 0;
-                                                clicked => { root.engine-kind-selected(0); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "Alpha-Beta";
-                                                active: root.engine-kind-index == 1;
-                                                clicked => { root.engine-kind-selected(1); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 28px;
-                                                label: "MCTS (Lc0)";
-                                                active: root.engine-kind-index == 2;
-                                                clicked => { root.engine-kind-selected(2); }
-                                            }
+                                        OptionRow {
+                                            options: ["Auto", "Alpha-Beta", "MCTS (Lc0)"];
+                                            current-index: root.engine-kind-index;
+                                            selected(index) => { root.engine-kind-selected(index); }
                                         }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #333944;
-                                    }
+                                    Divider { }
 
                                     ToggleRow {
                                         title: "Analysis defaults";
@@ -2287,19 +1924,13 @@ export component PreferencesWindow inherits Window {
                                         toggled(v) => { root.engine-nibbler-defaults-toggled(v); }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #333944;
-                                    }
+                                    Divider { }
 
                                     VerticalLayout {
                                         spacing: 6px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Per-engine node limit";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         HorizontalLayout {
@@ -2312,8 +1943,9 @@ export component PreferencesWindow inherits Window {
                                                 submitted(v) => { root.engine-node-limit-submitted(v); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 width: 68px;
+                                                height: 30px;
                                                 label: "Apply";
                                                 clicked => { root.engine-node-limit-submitted(root.engine-node-limit-text); }
                                             }
@@ -2321,71 +1953,28 @@ export component PreferencesWindow inherits Window {
 
                                         if root.engine-node-limit-error != "" : Text {
                                             text: root.engine-node-limit-error;
-                                            color: #fca5a5;
+                                            color: UiColors.error-symbol;
                                             font-size: 11px;
                                             wrap: word-wrap;
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 6px;
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 26px;
-                                                label: "Default";
-                                                active: root.engine-node-limit-preset == 0;
-                                                clicked => { root.engine-node-limit-preset-selected(0); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 26px;
-                                                label: "Unlimited";
-                                                active: root.engine-node-limit-preset == 1;
-                                                clicked => { root.engine-node-limit-preset-selected(1); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 26px;
-                                                label: "1M";
-                                                active: root.engine-node-limit-preset == 2;
-                                                clicked => { root.engine-node-limit-preset-selected(2); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 26px;
-                                                label: "5M";
-                                                active: root.engine-node-limit-preset == 3;
-                                                clicked => { root.engine-node-limit-preset-selected(3); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 26px;
-                                                label: "10M";
-                                                active: root.engine-node-limit-preset == 4;
-                                                clicked => { root.engine-node-limit-preset-selected(4); }
-                                            }
+                                        OptionRow {
+                                            button-height: 26px;
+                                            options: ["Default", "Unlimited", "1M", "5M", "10M"];
+                                            current-index: root.engine-node-limit-preset;
+                                            selected(index) => { root.engine-node-limit-preset-selected(index); }
                                         }
                                     }
                                 }
 
                                 // Common UCI option shortcuts.
                                 if root.has-selected-engine : PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Common UCI options";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Saved under uci_options and sent live to the active engine. Eval-affecting options (MultiPV, SyzygyPath, WeightsFile) invalidate cached analysis.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
                                     if root.engine-suggestion-text != "" : HorizontalLayout {
@@ -2394,13 +1983,13 @@ export component PreferencesWindow inherits Window {
                                         Text {
                                             horizontal-stretch: 1;
                                             text: root.engine-suggestion-text;
-                                            color: #bfdbfe;
+                                            color: UiColors.notice-text-soft;
                                             font-size: 12px;
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             height: 26px;
                                             label: "Apply";
                                             clicked => { root.engine-suggestion-apply-requested(); }
@@ -2412,8 +2001,7 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-threads-subtitle;
                                         value-text <=> root.engine-threads-text;
                                         placeholder: root.engine-threads-placeholder;
-                                        decrement => { root.engine-step-threads(-1); }
-                                        increment => { root.engine-step-threads(1); }
+                                        stepped(delta) => { root.engine-step-threads(delta); }
                                         submitted(v) => { root.engine-threads-submitted(v); }
                                     }
 
@@ -2422,8 +2010,7 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-hash-subtitle;
                                         value-text <=> root.engine-hash-text;
                                         placeholder: root.engine-hash-placeholder;
-                                        decrement => { root.engine-step-hash(-1); }
-                                        increment => { root.engine-step-hash(1); }
+                                        stepped(delta) => { root.engine-step-hash(delta); }
                                         submitted(v) => { root.engine-hash-submitted(v); }
                                     }
 
@@ -2432,19 +2019,15 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-multipv-subtitle;
                                         value-text <=> root.engine-multipv-text;
                                         placeholder: root.engine-multipv-placeholder;
-                                        decrement => { root.engine-step-multipv(-1); }
-                                        increment => { root.engine-step-multipv(1); }
+                                        stepped(delta) => { root.engine-step-multipv(delta); }
                                         submitted(v) => { root.engine-multipv-submitted(v); }
                                     }
 
                                     if root.engine-show-syzygy-shortcut : VerticalLayout {
                                         spacing: 4px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "SyzygyPath";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         HorizontalLayout {
@@ -2457,41 +2040,33 @@ export component PreferencesWindow inherits Window {
                                                 submitted(v) => { root.engine-syzygy-submitted(v); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 width: 78px;
+                                                height: 30px;
                                                 label: "Browse...";
                                                 clicked => { root.engine-browse-syzygy-requested(); }
                                             }
 
-                                            if root.engine-syzygy-text != "" : PrefButton {
+                                            if root.engine-syzygy-text != "" : Button {
                                                 width: 54px;
+                                                height: 30px;
                                                 label: "Clear";
                                                 clicked => { root.engine-syzygy-submitted(""); }
                                             }
                                         }
                                     }
 
-                                    if root.engine-show-lc0-shortcuts : Rectangle {
-                                        height: 1px;
-                                        background: #333944;
-                                    }
+                                    if root.engine-show-lc0-shortcuts : Divider { }
 
-                                    if root.engine-show-lc0-shortcuts : Text {
+                                    if root.engine-show-lc0-shortcuts : GroupTitle {
                                         text: "LC0 / MCTS SHORTCUTS";
-                                        color: #8b949e;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.6px;
                                     }
 
                                     if root.engine-show-lc0-shortcuts : VerticalLayout {
                                         spacing: 4px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "WeightsFile";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         HorizontalLayout {
@@ -2504,14 +2079,16 @@ export component PreferencesWindow inherits Window {
                                                 submitted(v) => { root.engine-weights-submitted(v); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 width: 78px;
+                                                height: 30px;
                                                 label: "Browse...";
                                                 clicked => { root.engine-browse-weights-requested(); }
                                             }
 
-                                            if root.engine-weights-text != "" : PrefButton {
+                                            if root.engine-weights-text != "" : Button {
                                                 width: 54px;
+                                                height: 30px;
                                                 label: "Clear";
                                                 clicked => { root.engine-weights-submitted(""); }
                                             }
@@ -2521,11 +2098,8 @@ export component PreferencesWindow inherits Window {
                                     if root.engine-show-lc0-shortcuts : VerticalLayout {
                                         spacing: 6px;
 
-                                        Text {
+                                        FieldLabel {
                                             text: "Backend";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 600;
                                         }
 
                                         HorizontalLayout {
@@ -2538,63 +2112,19 @@ export component PreferencesWindow inherits Window {
                                                 submitted(v) => { root.engine-backend-submitted(v); }
                                             }
 
-                                            PrefButton {
+                                            Button {
                                                 width: 64px;
+                                                height: 30px;
                                                 label: "Apply";
                                                 clicked => { root.engine-backend-submitted(root.engine-backend-text); }
                                             }
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 6px;
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "Default";
-                                                active: root.engine-backend-preset == 0;
-                                                clicked => { root.engine-backend-preset-selected(0); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "cuda-auto";
-                                                active: root.engine-backend-preset == 1;
-                                                clicked => { root.engine-backend-preset-selected(1); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "cudnn-auto";
-                                                active: root.engine-backend-preset == 2;
-                                                clicked => { root.engine-backend-preset-selected(2); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "blas";
-                                                active: root.engine-backend-preset == 3;
-                                                clicked => { root.engine-backend-preset-selected(3); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "eigen";
-                                                active: root.engine-backend-preset == 4;
-                                                clicked => { root.engine-backend-preset-selected(4); }
-                                            }
-
-                                            PrefButton {
-                                                horizontal-stretch: 1;
-                                                height: 24px;
-                                                label: "metal";
-                                                active: root.engine-backend-preset == 5;
-                                                clicked => { root.engine-backend-preset-selected(5); }
-                                            }
+                                        OptionRow {
+                                            button-height: 24px;
+                                            options: ["Default", "cuda-auto", "cudnn-auto", "blas", "eigen", "metal"];
+                                            current-index: root.engine-backend-preset;
+                                            selected(index) => { root.engine-backend-preset-selected(index); }
                                         }
                                     }
                                 }
@@ -2609,111 +2139,78 @@ export component PreferencesWindow inherits Window {
                                             horizontal-stretch: 1;
                                             spacing: 2px;
 
-                                            Text {
+                                            CardTitle {
                                                 text: "All UCI options";
-                                                color: #f1f5f9;
-                                                font-size: 13px;
-                                                font-weight: 600;
                                             }
 
                                             if root.engine-uci-identity-label != "" : Text {
                                                 text: root.engine-uci-identity-label;
-                                                color: #93c5fd;
+                                                color: UiColors.text-accent;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
                                         }
 
-                                        if root.engine-uci-modified-count > 0 : PrefButton {
+                                        if root.engine-uci-modified-count > 0 : Button {
                                             height: 26px;
                                             y: (parent.height - self.height) / 2;
                                             label: "Reset all (" + root.engine-uci-modified-count + ")";
                                             clicked => { root.engine-uci-reset-all-requested(); }
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             height: 26px;
                                             y: (parent.height - self.height) / 2;
                                             label: root.engine-uci-probe-status == 1 ? "Querying..." : "Re-query";
                                             enabled: root.engine-uci-probe-status != 1 && root.engine-path-text != "";
+                                            disabled-border: UiColors.control-border;
                                             clicked => { root.engine-uci-requery-requested(); }
                                         }
                                     }
 
-                                    if root.engine-uci-probe-status == 0 : Text {
+                                    if root.engine-uci-probe-status == 0 : Hint {
                                         text: "Set an engine executable above to discover its UCI options.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
                                     if root.engine-uci-probe-status == 1 : Text {
                                         text: "Querying UCI options from the engine in the background...";
-                                        color: #93c5fd;
+                                        color: UiColors.text-accent;
                                         font-size: 11px;
                                         wrap: word-wrap;
                                     }
 
                                     if root.engine-uci-probe-status == 3 : Rectangle {
                                         border-radius: 5px;
-                                        background: #3f1d24;
+                                        background: UiColors.error-panel;
                                         border-width: 1px;
-                                        border-color: #7f1d1d;
+                                        border-color: UiColors.error-border;
 
                                         HorizontalLayout {
                                             padding: 8px;
 
                                             Text {
                                                 text: root.engine-uci-probe-error;
-                                                color: #fecaca;
+                                                color: UiColors.error-text;
                                                 font-size: 11px;
                                                 wrap: word-wrap;
                                             }
                                         }
                                     }
 
-                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count == 0 : Text {
+                                    if root.engine-uci-probe-status == 2 && root.engine-uci-total-count == 0 : Hint {
                                         text: "This engine does not advertise any configurable non-UCI_* options.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
                                     if root.engine-uci-probe-status == 2 && root.engine-uci-total-count > 0 : HorizontalLayout {
                                         spacing: 6px;
 
-                                        Rectangle {
+                                        TextField {
                                             horizontal-stretch: 1;
-                                            height: 28px;
-                                            border-radius: 5px;
-                                            background: #181b21;
-                                            border-width: 1px;
-                                            border-color: uci-filter-input.has-focus ? #3b82f6 : #39414e;
-
-                                            if root.engine-uci-filter-text == "" : Text {
-                                                x: 9px;
-                                                width: parent.width - 18px;
-                                                height: parent.height;
-                                                text: "Filter UCI options by name...";
-                                                color: #64748b;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-
-                                            uci-filter-input := TextInput {
-                                                x: 9px;
-                                                width: parent.width - (root.engine-uci-filter-text != "" ? 32px : 18px);
-                                                height: parent.height;
-                                                text <=> root.engine-uci-filter-text;
-                                                color: #f1f5f9;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                single-line: true;
-                                                edited => {
-                                                    root.engine-uci-filter-changed(root.engine-uci-filter-text);
-                                                }
-                                            }
+                                            side-padding: 9px;
+                                            right-padding: root.engine-uci-filter-text != "" ? 23px : 9px;
+                                            text <=> root.engine-uci-filter-text;
+                                            placeholder: "Filter UCI options by name...";
+                                            edited(value) => { root.engine-uci-filter-changed(value); }
 
                                             if root.engine-uci-filter-text != "" : Rectangle {
                                                 x: parent.width - 24px;
@@ -2721,11 +2218,11 @@ export component PreferencesWindow inherits Window {
                                                 width: 21px;
                                                 height: 22px;
                                                 border-radius: 4px;
-                                                background: clear-filter-touch.has-hover ? #2d3440 : transparent;
+                                                background: clear-filter-touch.has-hover ? UiColors.chip-hover : transparent;
 
                                                 Text {
                                                     text: "×";
-                                                    color: #94a3b8;
+                                                    color: UiColors.text-muted;
                                                     font-size: 13px;
                                                     font-weight: 700;
                                                     horizontal-alignment: center;
@@ -2742,14 +2239,14 @@ export component PreferencesWindow inherits Window {
                                             }
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             height: 28px;
                                             label: "All (" + root.engine-uci-total-count + ")";
                                             active: !root.engine-uci-modified-only;
                                             clicked => { root.engine-uci-modified-only-toggled(false); }
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             height: 28px;
                                             label: "Modified (" + root.engine-uci-modified-count + ")";
                                             active: root.engine-uci-modified-only;
@@ -2783,7 +2280,7 @@ export component PreferencesWindow inherits Window {
 
                                     if root.engine-uci-probe-status == 2 && root.engine-uci-total-count > 0 : Text {
                                         text: "GUI-managed UCI_* options (such as UCI_Chess960 and UCI_ShowWDL) are hidden and controlled automatically by Luft.";
-                                        color: #64748b;
+                                        color: UiColors.text-faint;
                                         font-size: 10px;
                                         wrap: word-wrap;
                                     }
@@ -2794,20 +2291,14 @@ export component PreferencesWindow inherits Window {
                             if root.active-tab == 3 : VerticalLayout {
                                 spacing: 14px;
 
-                                Text {
+                                PageTitle {
                                     text: "Analysis";
-                                    color: #f8fafc;
-                                    font-size: 18px;
-                                    font-weight: 700;
                                 }
 
                                 // Live arrow-style preview + style & knight-routing controls.
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Arrow appearance";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     HorizontalLayout {
@@ -2821,9 +2312,9 @@ export component PreferencesWindow inherits Window {
                                             width: 192px;
                                             height: 192px;
                                             border-radius: 6px;
-                                            background: #181b21;
+                                            background: UiColors.inset;
                                             border-width: 1px;
-                                            border-color: #333944;
+                                            border-color: UiColors.line;
 
                                             Rectangle {
                                                 x: 8px;
@@ -2906,82 +2397,44 @@ export component PreferencesWindow inherits Window {
 
                                             Text {
                                                 text: "Arrow style";
-                                                color: #e2e8f0;
+                                                color: UiColors.text;
                                                 font-size: 12px;
                                                 font-weight: 600;
                                             }
 
-                                            HorizontalLayout {
-                                                spacing: 6px;
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Minimal";
-                                                    active: root.arrow-style-index == 0;
-                                                    clicked => { root.arrow-style-selected(0); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Nibbler";
-                                                    active: root.arrow-style-index == 1;
-                                                    clicked => { root.arrow-style-selected(1); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Classic";
-                                                    active: root.arrow-style-index == 2;
-                                                    clicked => { root.arrow-style-selected(2); }
-                                                }
+                                            OptionRow {
+                                                button-height: 30px;
+                                                options: ["Minimal", "Nibbler", "Classic"];
+                                                current-index: root.arrow-style-index;
+                                                selected(index) => { root.arrow-style-selected(index); }
                                             }
 
-                                            Text {
+                                            Hint {
                                                 text: root.arrow-style-description;
-                                                color: #8b949e;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
                                             }
 
-                                            Rectangle {
-                                                height: 1px;
-                                                background: #333944;
-                                            }
+                                            Divider { }
 
                                             Text {
                                                 text: "Knight arrows";
-                                                color: #e2e8f0;
+                                                color: UiColors.text;
                                                 font-size: 12px;
                                                 font-weight: 600;
                                             }
 
-                                            HorizontalLayout {
-                                                spacing: 6px;
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "Straight";
-                                                    active: root.knight-arrows-index == 0;
-                                                    clicked => { root.knight-arrows-selected(0); }
-                                                }
-
-                                                PrefButton {
-                                                    horizontal-stretch: 1;
-                                                    label: "L-Elbow";
-                                                    active: root.knight-arrows-index == 1;
-                                                    clicked => { root.knight-arrows-selected(1); }
-                                                }
+                                            OptionRow {
+                                                button-height: 30px;
+                                                options: ["Straight", "L-Elbow"];
+                                                current-index: root.knight-arrows-index;
+                                                selected(index) => { root.knight-arrows-selected(index); }
                                             }
                                         }
                                     }
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Board arrows & panel";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
                                     ToggleRow {
@@ -3005,66 +2458,27 @@ export component PreferencesWindow inherits Window {
                                         toggled(v) => { root.show-lc0-stats-toggled(v); }
                                     }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: #333944;
-                                    }
+                                    Divider { }
 
                                     Text {
                                         text: "Arrowhead label";
-                                        color: #e2e8f0;
+                                        color: UiColors.text;
                                         font-size: 12px;
                                         font-weight: 600;
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Score";
-                                            active: root.arrow-label-index == 0;
-                                            clicked => { root.arrow-label-selected(0); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Winrate";
-                                            active: root.arrow-label-index == 1;
-                                            clicked => { root.arrow-label-selected(1); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Visits % (Lc0)";
-                                            active: root.arrow-label-index == 2;
-                                            clicked => { root.arrow-label-selected(2); }
-                                        }
+                                    OptionRow {
+                                        button-height: 30px;
+                                        options: ["Score", "Winrate", "Visits % (Lc0)"];
+                                        current-index: root.arrow-label-index;
+                                        selected(index) => { root.arrow-label-selected(index); }
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Policy (Lc0)";
-                                            active: root.arrow-label-index == 3;
-                                            clicked => { root.arrow-label-selected(3); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "Rank";
-                                            active: root.arrow-label-index == 4;
-                                            clicked => { root.arrow-label-selected(4); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            label: "None";
-                                            active: root.arrow-label-index == 5;
-                                            clicked => { root.arrow-label-selected(5); }
-                                        }
+                                    OptionRow {
+                                        button-height: 30px;
+                                        options: ["Policy (Lc0)", "Rank", "None"];
+                                        current-index: root.arrow-label-index - 3;
+                                        selected(index) => { root.arrow-label-selected(index + 3); }
                                     }
                                 }
 
@@ -3072,26 +2486,20 @@ export component PreferencesWindow inherits Window {
                                     HorizontalLayout {
                                         alignment: space-between;
 
-                                        Text {
+                                        CardTitle {
                                             text: "Arrow thresholds";
-                                            color: #f1f5f9;
-                                            font-size: 13px;
-                                            font-weight: 600;
                                             vertical-alignment: center;
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             height: 24px;
                                             label: "Reset defaults";
                                             clicked => { root.reset-arrow-thresholds(); }
                                         }
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Expected-score (E) loss relative to the best move colours secondary arrows; moves losing more than the Bad threshold are coloured red.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
                                     StepperRow {
@@ -3099,8 +2507,7 @@ export component PreferencesWindow inherits Window {
                                         subtitle: "Green arrow while E loss is below this";
                                         swatch: #66aa66;
                                         value-text <=> root.good-loss-text;
-                                        decrement => { root.step-good-loss(-1); }
-                                        increment => { root.step-good-loss(1); }
+                                        stepped(delta) => { root.step-good-loss(delta); }
                                         submitted(v) => { root.good-loss-submitted(v); }
                                     }
 
@@ -3109,8 +2516,7 @@ export component PreferencesWindow inherits Window {
                                         subtitle: "Yellow arrow below this; red at or above";
                                         swatch: #cccc66;
                                         value-text <=> root.bad-loss-text;
-                                        decrement => { root.step-bad-loss(-1); }
-                                        increment => { root.step-bad-loss(1); }
+                                        stepped(delta) => { root.step-bad-loss(delta); }
                                         submitted(v) => { root.bad-loss-submitted(v); }
                                     }
 
@@ -3119,66 +2525,38 @@ export component PreferencesWindow inherits Window {
                                         subtitle: "Hide non-best MCTS arrows below this share of visits (N)";
                                         swatch: #66aaaa;
                                         value-text <=> root.min-visit-text;
-                                        decrement => { root.step-min-visit(-1); }
-                                        increment => { root.step-min-visit(1); }
+                                        stepped(delta) => { root.step-min-visit(delta); }
                                         submitted(v) => { root.min-visit-submitted(v); }
                                     }
                                 }
 
                                 PrefCard {
-                                    Text {
+                                    CardTitle {
                                         text: "Default node limit";
-                                        color: #f1f5f9;
-                                        font-size: 13px;
-                                        font-weight: 600;
                                     }
 
-                                    Text {
+                                    Hint {
                                         text: "Per-position limit for engines that do not specify their own node_limit (helps cap Lc0 RAM). Leave blank or 0 for unlimited; suffixes like 500k or 10M are supported.";
-                                        color: #8b949e;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
                                         spacing: 8px;
 
-                                        Rectangle {
+                                        // Only Enter and Apply submit, not a loss of the focus.
+                                        PrefTextField {
                                             horizontal-stretch: 1;
-                                            height: 30px;
-                                            border-radius: 5px;
-                                            background: #181b21;
-                                            border-width: 1px;
-                                            border-color: limit-input.has-focus ? #3b82f6 : #39414e;
-
-                                            if root.node-limit-text == "" : Text {
-                                                x: 10px;
-                                                width: parent.width - 20px;
-                                                height: parent.height;
-                                                text: "Unlimited (e.g. 10M, 500k)";
-                                                color: #64748b;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-
-                                            limit-input := TextInput {
-                                                x: 10px;
-                                                width: parent.width - 20px;
-                                                height: parent.height;
-                                                text <=> root.node-limit-text;
-                                                color: #f1f5f9;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                single-line: true;
-                                                accepted => {
-                                                    root.node-limit-submitted(root.node-limit-text);
+                                            text <=> root.node-limit-text;
+                                            placeholder: "Unlimited (e.g. 10M, 500k)";
+                                            submitted(value) => {
+                                                if (self.input-focused) {
+                                                    root.node-limit-submitted(value);
                                                 }
                                             }
                                         }
 
-                                        PrefButton {
+                                        Button {
                                             width: 68px;
+                                            height: 30px;
                                             label: "Apply";
                                             clicked => {
                                                 root.node-limit-submitted(root.node-limit-text);
@@ -3188,53 +2566,16 @@ export component PreferencesWindow inherits Window {
 
                                     if root.node-limit-error != "" : Text {
                                         text: root.node-limit-error;
-                                        color: #fca5a5;
+                                        color: UiColors.error-symbol;
                                         font-size: 11px;
                                         wrap: word-wrap;
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            height: 26px;
-                                            label: "Unlimited";
-                                            active: root.node-limit-preset == 0;
-                                            clicked => { root.node-limit-preset-selected(0); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            height: 26px;
-                                            label: "1M";
-                                            active: root.node-limit-preset == 1;
-                                            clicked => { root.node-limit-preset-selected(1); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            height: 26px;
-                                            label: "5M";
-                                            active: root.node-limit-preset == 2;
-                                            clicked => { root.node-limit-preset-selected(2); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            height: 26px;
-                                            label: "10M";
-                                            active: root.node-limit-preset == 3;
-                                            clicked => { root.node-limit-preset-selected(3); }
-                                        }
-
-                                        PrefButton {
-                                            horizontal-stretch: 1;
-                                            height: 26px;
-                                            label: "25M";
-                                            active: root.node-limit-preset == 4;
-                                            clicked => { root.node-limit-preset-selected(4); }
-                                        }
+                                    OptionRow {
+                                        button-height: 26px;
+                                        options: ["Unlimited", "1M", "5M", "10M", "25M"];
+                                        current-index: root.node-limit-preset;
+                                        selected(index) => { root.node-limit-preset-selected(index); }
                                     }
                                 }
                             }
@@ -3247,20 +2588,18 @@ export component PreferencesWindow inherits Window {
                                     alignment: space-between;
                                     spacing: 10px;
 
-                                    Text {
+                                    PageTitle {
                                         horizontal-stretch: 1;
                                         text: "Keyboard Shortcuts";
-                                        color: #f8fafc;
-                                        font-size: 18px;
-                                        font-weight: 700;
                                         vertical-alignment: center;
                                     }
 
-                                    PrefButton {
+                                    Button {
                                         width: 136px;
                                         height: 28px;
                                         label: "Reset All Defaults";
                                         enabled: root.shortcuts-has-overrides;
+                                        disabled-border: UiColors.control-border;
                                         clicked => {
                                             pref-keys.focus();
                                             root.shortcuts-reset-all();
@@ -3268,20 +2607,17 @@ export component PreferencesWindow inherits Window {
                                     }
                                 }
 
-                                Text {
+                                Hint {
                                     text: "Click any shortcut to record a new key combination. Reassigning a key in use clears the previous binding. Changes are saved to [shortcuts] in config.toml.";
-                                    color: #8b949e;
-                                    font-size: 11px;
-                                    wrap: word-wrap;
                                 }
 
                                 if root.shortcut-recording-id != "" || root.shortcut-notice != "" : Rectangle {
                                     border-radius: 5px;
                                     background: root.shortcut-recording-id != "" ? #172554
-                                        : (root.shortcut-notice-is-error ? #3f1d24 : #182334);
+                                        : (root.shortcut-notice-is-error ? UiColors.error-panel : UiColors.notice-panel);
                                     border-width: 1px;
-                                    border-color: root.shortcut-recording-id != "" ? #3b82f6
-                                        : (root.shortcut-notice-is-error ? #7f1d1d : #2b3a55);
+                                    border-color: root.shortcut-recording-id != "" ? UiColors.accent-border
+                                        : (root.shortcut-notice-is-error ? UiColors.error-border : UiColors.notice-border);
 
                                     HorizontalLayout {
                                         padding-left: 10px;
@@ -3295,14 +2631,14 @@ export component PreferencesWindow inherits Window {
                                             text: root.shortcut-recording-id != ""
                                                 ? "Listening for a key combination… Press Esc to cancel."
                                                 : root.shortcut-notice;
-                                            color: root.shortcut-recording-id != "" ? #dbeafe
-                                                : (root.shortcut-notice-is-error ? #fecaca : #bfdbfe);
+                                            color: root.shortcut-recording-id != "" ? UiColors.notice-text
+                                                : (root.shortcut-notice-is-error ? UiColors.error-text : UiColors.notice-text-soft);
                                             font-size: 11px;
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
-                                        if root.shortcut-recording-id != "" : PrefButton {
+                                        if root.shortcut-recording-id != "" : Button {
                                             width: 62px;
                                             height: 22px;
                                             label: "Cancel";
@@ -3323,7 +2659,7 @@ export component PreferencesWindow inherits Window {
                                             y: 6px;
                                             width: parent.width;
                                             text: item.label;
-                                            color: #93c5fd;
+                                            color: UiColors.text-accent;
                                             font-size: 11px;
                                             font-weight: 700;
                                         }
@@ -3339,19 +2675,15 @@ export component PreferencesWindow inherits Window {
 
                                                 Text {
                                                     text: item.label;
-                                                    color: item.modified ? #f8fafc : #e2e8f0;
+                                                    color: item.modified ? UiColors.text-title : UiColors.text;
                                                     font-size: 12px;
                                                     font-weight: item.modified ? 600 : 400;
                                                     vertical-alignment: center;
                                                     overflow: elide;
                                                 }
 
-                                                if item.modified : Rectangle {
-                                                    width: 6px;
-                                                    height: 6px;
+                                                if item.modified : ModifiedDot {
                                                     y: (parent.height - self.height) / 2;
-                                                    border-radius: 3px;
-                                                    background: #3b82f6;
                                                 }
                                             }
 
@@ -3365,10 +2697,10 @@ export component PreferencesWindow inherits Window {
                                                     border-radius: 4px;
                                                     background: item.recording ? #1d4ed8
                                                         : (item.modified ? #1b2436
-                                                        : (key-touch.has-hover ? #28303d : #181b21));
+                                                        : (key-touch.has-hover ? UiColors.chip-hover : UiColors.inset));
                                                     border-width: 1px;
                                                     border-color: item.recording ? #60a5fa
-                                                        : (item.modified ? #3b82f6 : #39414e);
+                                                        : (item.modified ? UiColors.accent-border : UiColors.control-border);
 
                                                     HorizontalLayout {
                                                         padding-left: 8px;
@@ -3377,7 +2709,7 @@ export component PreferencesWindow inherits Window {
                                                         Text {
                                                             text: item.shortcut;
                                                             color: item.recording ? #ffffff
-                                                                : (item.unbound ? #64748b : #f1f5f9);
+                                                                : (item.unbound ? UiColors.text-faint : UiColors.text-input);
                                                             font-size: 11px;
                                                             font-weight: item.unbound && !item.recording ? 500 : 600;
                                                             horizontal-alignment: center;
@@ -3402,9 +2734,9 @@ export component PreferencesWindow inherits Window {
                                                         height: 24px;
                                                         y: (parent.height - self.height) / 2;
                                                         border-radius: 4px;
-                                                        background: #181b21;
+                                                        background: UiColors.inset;
                                                         border-width: 1px;
-                                                        border-color: #2d333d;
+                                                        border-color: UiColors.panel-border;
 
                                                         HorizontalLayout {
                                                             padding-left: 8px;
@@ -3412,7 +2744,7 @@ export component PreferencesWindow inherits Window {
 
                                                             Text {
                                                                 text: item.shortcut;
-                                                                color: #94a3b8;
+                                                                color: UiColors.text-muted;
                                                                 font-size: 11px;
                                                                 font-weight: 600;
                                                                 horizontal-alignment: center;
@@ -3423,13 +2755,13 @@ export component PreferencesWindow inherits Window {
 
                                                     Text {
                                                         text: "Fixed";
-                                                        color: #64748b;
+                                                        color: UiColors.text-faint;
                                                         font-size: 10px;
                                                         vertical-alignment: center;
                                                     }
                                                 }
 
-                                                if item.editable && !item.unbound && !item.recording : PrefButton {
+                                                if item.editable && !item.unbound && !item.recording : Button {
                                                     width: 48px;
                                                     height: 24px;
                                                     y: (parent.height - self.height) / 2;
@@ -3440,7 +2772,7 @@ export component PreferencesWindow inherits Window {
                                                     }
                                                 }
 
-                                                if item.editable && item.modified && !item.recording : PrefButton {
+                                                if item.editable && item.modified && !item.recording : Button {
                                                     width: 50px;
                                                     height: 24px;
                                                     y: (parent.height - self.height) / 2;
@@ -3463,13 +2795,13 @@ export component PreferencesWindow inherits Window {
             // Footer bar.
             Rectangle {
                 height: 46px;
-                background: #181b21;
+                background: UiColors.inset;
 
                 Rectangle {
                     y: 0px;
                     width: parent.width;
                     height: 1px;
-                    background: #333944;
+                    background: UiColors.line;
                 }
 
                 HorizontalLayout {
@@ -3480,12 +2812,12 @@ export component PreferencesWindow inherits Window {
                     Text {
                         horizontal-stretch: 1;
                         text: "Esc to close";
-                        color: #64748b;
+                        color: UiColors.text-faint;
                         font-size: 11px;
                         vertical-alignment: center;
                     }
 
-                    PrefButton {
+                    Button {
                         width: 72px;
                         height: 28px;
                         y: (parent.height - self.height) / 2;
