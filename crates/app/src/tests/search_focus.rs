@@ -89,8 +89,8 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
     controller.borrow_mut().poll_engine(&window);
 
     assert!(!window.get_search_focus_active());
-    assert!(!window.get_menu_has_search_focus());
-    assert!(window.get_menu_can_exclude_top_move());
+    assert!(!menu_row(&window, "clear-search-focus").enabled);
+    assert!(menu_row(&window, "exclude-top-search-move").enabled);
     assert_eq!(window.get_analysis_rows().row_count(), 3);
     assert_eq!(window.get_engine_arrows().row_count(), 3);
     let normal_cached = controller
@@ -115,7 +115,7 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
         SearchFocusBannerKind::Focus.code()
     );
     assert_eq!(window.get_search_focus_label().as_str(), "Focus: d4");
-    assert!(window.get_menu_has_search_focus());
+    assert!(menu_row(&window, "clear-search-focus").enabled);
     // Old normal rows/arrows are immediately cleared while awaiting restricted output.
     assert_eq!(window.get_analysis_rows().row_count(), 0);
     assert_eq!(window.get_engine_arrows().row_count(), 0);
@@ -160,7 +160,7 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
     // Clicking the lit inline Focus button toggles focus back off -> restores normal cache at once.
     window.invoke_analysis_row_focus_clicked(0);
     assert!(!window.get_search_focus_active());
-    assert!(!window.get_menu_has_search_focus());
+    assert!(!menu_row(&window, "clear-search-focus").enabled);
     assert_eq!(window.get_analysis_rows().row_count(), 3);
     assert_eq!(window.get_engine_arrows().row_count(), 3);
     assert!(link.take().iter().any(|l| l == "stop"));
@@ -500,12 +500,12 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
     let tree_len = controller.borrow().state.tree().len();
     assert!(!controller.borrow().state.analysis_enabled());
     assert!(!window.get_threat_active());
-    assert!(!window.get_menu_show_threat());
+    assert!(!menu_row(&window, "show-threat").checked);
 
     // Engine -> Show Threat starts the engine even though continuous analysis is off.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowThreat.as_id()));
+    window.invoke_menu_action("show-threat".into());
     assert!(controller.borrow().state.show_threat());
-    assert!(window.get_menu_show_threat());
+    assert!(menu_row(&window, "show-threat").checked);
     assert_eq!(launched.borrow().len(), 1);
     let tx = launched.borrow()[0].clone();
     tx.send(EngineEvent::Ready {
@@ -572,7 +572,7 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
     // Hide stops the threat search; with analysis off no new search starts.
     window.invoke_threat_clear_clicked();
     assert!(!window.get_threat_active());
-    assert!(!window.get_menu_show_threat());
+    assert!(!menu_row(&window, "show-threat").checked);
     assert_eq!(window.get_engine_arrows().row_count(), 0);
     assert!(link.take().iter().any(|l| l == "stop"));
     tx.send(EngineEvent::Line(parse_line("bestmove h5f7")))
@@ -591,7 +591,7 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
         false
     ));
     assert!(window.get_threat_active());
-    assert!(window.get_menu_show_threat());
+    assert!(menu_row(&window, "show-threat").checked);
     assert!(link.take().iter().any(|l| l == "go infinite"));
     controller
         .borrow_mut()
@@ -613,10 +613,17 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
         },
     );
     let _ = link.take();
-    // The checkable menu item flips its own check mark before the action is refused.
-    window.set_menu_show_threat(true);
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowThreat.as_id()));
-    assert!(!window.get_menu_show_threat());
+    // The shortcut chooses the menu entry, which flips its own check mark before the action is
+    // refused.
+    let key = || SharedString::from("t");
+    let events = [
+        slint::platform::WindowEvent::KeyPressed { text: key() },
+        slint::platform::WindowEvent::KeyReleased { text: key() },
+    ];
+    for event in events {
+        window.window().dispatch_event(event);
+    }
+    assert!(!menu_row(&window, "show-threat").checked);
     assert!(!controller.borrow().state.show_threat());
     assert!(!window.get_threat_active());
     assert_eq!(

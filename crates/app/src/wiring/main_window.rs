@@ -6,14 +6,14 @@ use std::time::Instant;
 
 use luft::{
     Action, AnimationPolicy, BatchLimitKind, ClosePrompt, ENGINE_REPAINT_INTERVAL, KeyChord,
-    LineHover, MenuCommand, Modifiers, PointerMoveUpdate, direction_from_index,
-    promotion_role_from_index, sides_from_index,
+    LineHover, Modifiers, PointerMoveUpdate, direction_from_index, promotion_role_from_index,
+    sides_from_index,
 };
 use luft_core::{Color, Nag};
 use slint::{ComponentHandle, SharedString, Timer};
 
 use crate::UiController;
-use crate::controller::{ENGINE_MENU_PREFIX, slint_text_to_key};
+use crate::controller::slint_text_to_key;
 use crate::ui::MainWindow;
 
 pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiController>>) {
@@ -357,22 +357,15 @@ pub(crate) fn wire_ui_callbacks(window: &MainWindow, controller: Rc<RefCell<UiCo
     {
         let win_weak = window.as_weak();
         let controller = Rc::clone(&controller);
-        window.on_menu_action(move |command_id| {
+        window.on_menu_action(move |id| {
             let Some(win) = win_weak.upgrade() else {
                 return;
             };
-            if let Some(cmd) = MenuCommand::from_id(command_id.as_str()) {
-                let mut ctrl = controller.borrow_mut();
-                ctrl.dispatch(&win, cmd.to_action());
-                if cmd == MenuCommand::ShowThreat {
-                    // A refused toggle (in check, game over) only shows a status note: undo the
-                    // checkable item's local check mark.
-                    ctrl.sync_menu(&win);
-                }
-            } else if let Some(id) = command_id.strip_prefix(ENGINE_MENU_PREFIX) {
-                controller
-                    .borrow_mut()
-                    .dispatch(&win, Action::SelectEngine(id.to_owned()));
+            let mut ctrl = controller.borrow_mut();
+            if let Some(action) = ctrl.menu_action(&id) {
+                ctrl.dispatch(&win, action);
+                // Choosing an entry flips its check mark, even if the action was refused.
+                ctrl.sync_menu(&win);
             }
         });
     }

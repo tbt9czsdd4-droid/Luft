@@ -52,7 +52,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     // 1. Smart Paste of a Chess.com URL submits off-UI fetch, streams progress, and loads game.
     *clipboard_content.borrow_mut() =
         Some("https://www.chess.com/game/live/123456789012".to_string());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert!(window.get_link_import_running());
     assert_eq!(link_requests.borrow().len(), 1);
     let (req1, link1) = link_requests.borrow()[0].clone();
@@ -106,7 +106,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         ("https://lichess.org/study/éabc", "éabc"),
     ] {
         *clipboard_content.borrow_mut() = Some(url.to_string());
-        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        window.invoke_menu_action("smart-paste".into());
         assert!(!window.get_link_import_running());
         assert_eq!(link_requests.borrow().len(), 1);
         assert!(window.get_status_banner_is_error());
@@ -118,7 +118,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     }
 
     // 3. File -> Import from Link... dialog: Paste, invalid URL validation, then valid study chapter link.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+    window.invoke_menu_action("import-link".into());
     assert!(window.get_link_import_open());
     assert_eq!(window.get_link_import_url().as_str(), "");
     assert!(!window.get_link_import_can_submit());
@@ -179,7 +179,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     );
 
     // 4. Whole study URL (without chapter ID) opens the multi-game picker on load.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));
+    window.invoke_menu_action("import-link".into());
     window.invoke_link_import_url_changed(SharedString::from("lichess.org/study/AbCd1234"));
     window.invoke_link_import_submitted();
     let (req3, link3) = link_requests.borrow()[2].clone();
@@ -203,7 +203,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
 
     // 5. Cancelling an in-flight import hides the progress bar and ignores late events.
     *clipboard_content.borrow_mut() = Some("https://lichess.org/q7ZvsdUF".to_string());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert!(window.get_link_import_running());
     let (req4, link4) = link_requests.borrow()[3].clone();
     window.invoke_link_import_cancelled();
@@ -231,7 +231,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
 
     // 6. Failed network fetch hides progress bar, shows clear error suggesting PGN paste, and preserves game.
     *clipboard_content.borrow_mut() = Some("https://lichess.org/Missing1".to_string());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     let (req5, link5) = link_requests.borrow()[4].clone();
     link_events.borrow_mut().push(LinkImportEvent::Failed {
         request_id: req5,
@@ -447,7 +447,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
     assert_eq!(window.get_opening_eco().as_str(), "");
     assert_eq!(window.get_opening_name().as_str(), "");
     assert!(!window.get_opening_below_moves());
-    assert!(window.get_menu_show_opening_name());
+    assert!(menu_row(&window, "show-opening-name").checked);
     assert_eq!(pref.get_opening_name_index(), 0);
 
     // 2. Playing a standard opening lazily loads the ECO dataset once and displays it,
@@ -523,19 +523,17 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
     );
 
     // 4. View menu toggles visibility and Above/Below placement live.
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::OpeningNamePosition(OpeningNamePosition::BelowMoves).as_id(),
-    ));
+    window.invoke_menu_action("opening-name-below".into());
     assert!(window.get_opening_below_moves());
     assert!(!window.get_opening_name().is_empty());
 
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
-    assert!(!window.get_menu_show_opening_name());
+    window.invoke_menu_action("show-opening-name".into());
+    assert!(!menu_row(&window, "show-opening-name").checked);
     assert_eq!(window.get_opening_eco().as_str(), "");
     assert_eq!(window.get_opening_name().as_str(), "");
 
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowOpeningName.as_id()));
-    assert!(window.get_menu_show_opening_name());
+    window.invoke_menu_action("show-opening-name".into());
+    assert!(menu_row(&window, "show-opening-name").checked);
     assert!(window.get_opening_below_moves());
     assert!(window.get_opening_name().as_str().contains("Two Knights"));
 
@@ -553,7 +551,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
 
     pref.invoke_opening_name_selected(2); // Hidden
     assert_eq!(pref.get_opening_name_index(), 2);
-    assert!(!window.get_menu_show_opening_name());
+    assert!(!menu_row(&window, "show-opening-name").checked);
     assert_eq!(window.get_opening_name().as_str(), "");
     let reloaded = luft::load_config_from_path(&cfg_path);
     assert!(!reloaded.config.general.show_opening_name);
@@ -564,7 +562,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
 
     pref.invoke_opening_name_selected(0); // Above moves
     assert_eq!(pref.get_opening_name_index(), 0);
-    assert!(window.get_menu_show_opening_name());
+    assert!(menu_row(&window, "show-opening-name").checked);
     assert!(!window.get_opening_below_moves());
     assert!(window.get_opening_name().as_str().contains("Two Knights"));
     let reloaded = luft::load_config_from_path(&cfg_path);
@@ -679,12 +677,12 @@ fn headless_player_lines_follow_the_game_and_take_height_only_when_shown() {
             .general
             .show_players
     };
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowPlayers.as_id()));
-    assert!(!window.get_players_visible() && !window.get_menu_show_players());
+    window.invoke_menu_action("show-players".into());
+    assert!(!window.get_players_visible() && !menu_row(&window, "show-players").checked);
     assert!(!pref.get_show_players() && !saved());
     assert_eq!(window.get_board_size(), full_size);
     pref.invoke_show_players_toggled(true);
-    assert!(window.get_players_visible() && window.get_menu_show_players());
+    assert!(window.get_players_visible() && menu_row(&window, "show-players").checked);
     assert!(pref.get_show_players() && saved());
 
     // Replacing the game hides the lines again, undoing that brings them back.
@@ -814,9 +812,9 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
     assert_eq!(banner(), "", "the note belongs to the old position");
     press_primary(SlintKey::LeftArrow);
     assert_eq!(active_game(), 48);
-    window.invoke_menu_action(SharedString::from(MenuCommand::PrevGame.as_id()));
+    window.invoke_menu_action("prev-game".into());
     assert_eq!(active_game(), 47);
-    window.invoke_menu_action(SharedString::from(MenuCommand::NextGame.as_id()));
+    window.invoke_menu_action("next-game".into());
     assert_eq!(active_game(), 48);
 
     // In the comment field the same keys move the text cursor.

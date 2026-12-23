@@ -53,7 +53,7 @@ pub(crate) use assets::{apply_board_theme, load_configured_pieces};
 pub(crate) use board::build_board_squares;
 #[cfg(test)]
 pub(crate) use menu::key_chord_to_slint_keys;
-pub(crate) use menu::{ENGINE_MENU_PREFIX, slint_text_to_key};
+pub(crate) use menu::slint_text_to_key;
 pub(crate) use preferences::{
     ENGINE_NODE_LIMIT_PRESETS, LC0_BACKEND_PRESETS, LOSS_FINE_STEP, NODE_LIMIT_PRESETS,
     VISIT_SHARE_STEP, find_uci_option, uci_option_i64, uci_option_string,
@@ -311,7 +311,6 @@ impl UiController {
         self.cancel_board_animation(window, false);
         self.sync_board(window);
         self.sync_move_list(window);
-        self.sync_menu(window);
         self.sync_menu_shortcuts(window);
         self.sync_shortcut_help(window);
         self.sync_about(window);

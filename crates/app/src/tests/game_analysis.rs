@@ -109,7 +109,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
     controller
         .borrow_mut()
         .dispatch(&window, Action::SelectNode(root_id));
-    assert!(!window.get_menu_has_auto_annotations());
+    assert!(!menu_row(&window, "remove-auto-annotations").enabled);
 
     // Open Whole-Game Analysis dialog via Ctrl+Shift+A.
     let (ctrl_mod, meta_mod) = if cfg!(target_os = "macos") {
@@ -218,7 +218,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
     controller.borrow_mut().poll_engine(&window);
     assert_eq!(controller.borrow().state.current_node_id(), f3_id);
     assert_eq!(window.get_batch_tally().as_str(), "?? 1");
-    assert!(window.get_menu_has_auto_annotations());
+    assert!(menu_row(&window, "remove-auto-annotations").enabled);
 
     // Complete steps 2 (`f3`) and 3 (`root`).
     sf_tx
@@ -268,7 +268,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
 
     // Invoke "Remove Auto-Annotations" from Engine menu: strips generated annotations only.
     window.invoke_menu_action(SharedString::from("remove-auto-annotations"));
-    assert!(!window.get_menu_has_auto_annotations());
+    assert!(!menu_row(&window, "remove-auto-annotations").enabled);
     {
         let ctrl = controller.borrow();
         let g4_ann = ctrl.state.tree().node(g4_id).expect("g4").annotations();
@@ -291,7 +291,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
         "warm session must be reused without respawning"
     );
     assert!(window.get_batch_running());
-    assert!(!window.get_menu_can_undo(), "undo waits for the run");
+    assert!(!menu_row(&window, "undo").enabled, "undo waits for the run");
     let _ = link.take();
     window.invoke_batch_cancel_requested();
     assert!(window.get_batch_cancelling());
@@ -318,16 +318,16 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
             in_text_field,
         )
     };
-    assert!(window.get_menu_can_undo());
+    assert!(menu_row(&window, "undo").enabled);
     assert!(!press("z", true));
-    assert!(!window.get_menu_has_auto_annotations());
+    assert!(!menu_row(&window, "remove-auto-annotations").enabled);
     assert!(press("z", false));
-    assert!(window.get_menu_has_auto_annotations());
-    assert!(window.get_menu_can_redo());
+    assert!(menu_row(&window, "remove-auto-annotations").enabled);
+    assert!(menu_row(&window, "redo").enabled);
 
     // One step undoes the whole analysis run, the next one the comment typed before it.
     window.invoke_menu_action(SharedString::from("undo"));
-    assert!(!window.get_menu_has_auto_annotations());
+    assert!(!menu_row(&window, "remove-auto-annotations").enabled);
     controller
         .borrow_mut()
         .dispatch(&window, Action::SelectNode(g4_id));
@@ -353,7 +353,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
         assert_ne!(g3_id, g4_id);
         assert!(ctrl.analysis.get(g3_id).is_none());
     }
-    assert!(!window.get_menu_can_redo());
+    assert!(!menu_row(&window, "redo").enabled);
 
     let _ = std::fs::remove_file(&config_path);
 }

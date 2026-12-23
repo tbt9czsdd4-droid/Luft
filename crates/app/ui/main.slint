@@ -185,13 +185,6 @@ export struct BatchEngineChoice {
     missing-path: bool,
 }
 
-// One radio-style menu choice; `id` is the `menu-action` command id.
-export struct MenuChoice {
-    id: string,
-    title: string,
-    active: bool,
-}
-
 // One player beside the board projected from Rust `PlayerLineView`; missing details are empty.
 export struct PlayerLine {
     name: string,
@@ -200,56 +193,32 @@ export struct PlayerLine {
     clock: string,
 }
 
-// Dynamic menu shortcut entry projected from Rust `Keymap`.
-export struct MenuShortcut {
-    keys: keys,
-    no-text-input: bool,
+// The menu bar projected from the table in `menu.rs`. `id` is the `menu-action` command id.
+export struct MenuBarRow {
+    id: string,
+    title: string,
+    enabled: bool,
+    checkable: bool,
+    checked: bool,
+    shortcut: keys,
+    // The shortcut waits while the comment field has the focus.
+    pauses-while-typing: bool,
 }
 
-export struct MenuShortcuts {
-    new-game: MenuShortcut,
-    setup-position: MenuShortcut,
-    open-pgn: MenuShortcut,
-    import-link: MenuShortcut,
-    import-image: MenuShortcut,
-    save-pgn: MenuShortcut,
-    save-pgn-as: MenuShortcut,
-    undo: MenuShortcut,
-    redo: MenuShortcut,
-    copy-fen: MenuShortcut,
-    copy-pgn: MenuShortcut,
-    smart-paste: MenuShortcut,
-    preferences: MenuShortcut,
-    flip-board: MenuShortcut,
-    clear-drawings: MenuShortcut,
-    show-engine-arrows: MenuShortcut,
-    show-eval-bar: MenuShortcut,
-    toggle-analysis: MenuShortcut,
-    whole-game-analysis: MenuShortcut,
-    remove-auto-annotations: MenuShortcut,
-    play-engine-line-1: MenuShortcut,
-    play-engine-line-2: MenuShortcut,
-    play-engine-line-3: MenuShortcut,
-    play-engine-line-4: MenuShortcut,
-    exclude-top-search-move: MenuShortcut,
-    clear-search-focus: MenuShortcut,
-    show-threat: MenuShortcut,
-    first-move: MenuShortcut,
-    prev-move: MenuShortcut,
-    next-move: MenuShortcut,
-    last-move: MenuShortcut,
-    prev-variation: MenuShortcut,
-    next-variation: MenuShortcut,
-    variation-branch-point: MenuShortcut,
-    return-to-main-line: MenuShortcut,
-    prev-mistake: MenuShortcut,
-    next-mistake: MenuShortcut,
-    prev-game: MenuShortcut,
-    next-game: MenuShortcut,
-    promote-variation: MenuShortcut,
-    promote-to-main-line: MenuShortcut,
-    delete-from-here: MenuShortcut,
-    shortcut-help: MenuShortcut,
+export struct MenuBarSubmenu {
+    title: string,
+    rows: [MenuBarRow],
+}
+
+// Rows between two separators, followed by submenus.
+export struct MenuBarGroup {
+    rows: [MenuBarRow],
+    submenus: [MenuBarSubmenu],
+}
+
+export struct MenuBarMenu {
+    title: string,
+    groups: [MenuBarGroup],
 }
 
 // One row in the `?` keyboard shortcut cheat-sheet overlay.
@@ -1155,39 +1124,12 @@ export component MainWindow inherits Window {
     in property <bool> analysis-context-can-exclude: false;
     in property <bool> analysis-context-has-filter: false;
 
-    // Menu bar state projected from Rust `MenuState`.
-    in property <bool> menu-has-multiple-games: false;
-    in-out property <bool> menu-board-flipped: false;
-    in property <bool> menu-can-undo: false;
-    in property <bool> menu-can-redo: false;
-    in property <bool> menu-has-drawings: false;
-    in property <bool> menu-has-auto-annotations: false;
-    in property <bool> menu-can-go-back: false;
-    in property <bool> menu-can-go-forward: false;
-    in property <bool> menu-can-prev-variation: false;
-    in property <bool> menu-can-next-variation: false;
-    in property <bool> menu-is-in-variation: false;
-    in property <bool> menu-can-delete-from-here: false;
-    in-out property <bool> menu-analysis-enabled: false;
-    in property <bool> menu-retrying: false;
-    in property <bool> menu-has-search-focus: false;
-    in-out property <bool> menu-show-threat: false;
-    in property <bool> menu-can-exclude-top-move: false;
-    in-out property <bool> menu-engine-io-logging: false;
+    in property <[MenuBarMenu]> menu-bar;
+    in property <bool> menu-analysis-enabled: false;
+    in property <bool> menu-show-engine-stats: false;
     in property <[EngineMenuItem]> engine-profiles;
     in property <string> active-engine-name: "";
     in property <bool> scroll-wheel-navigation: true;
-
-    in-out property <bool> menu-show-engine-stats: false;
-    in-out property <bool> menu-show-engine-arrows: true;
-    in-out property <bool> menu-show-next-move-arrow: false;
-    in property <[MenuChoice]> arrow-style-choices;
-    in property <[MenuChoice]> arrow-label-choices;
-    in-out property <bool> menu-show-eval-bar: true;
-    in property <[MenuChoice]> eval-bar-side-choices;
-    in-out property <bool> menu-show-players: true;
-    in-out property <bool> menu-show-opening-name: true;
-    in property <[MenuChoice]> opening-name-position-choices;
 
     // Passive ECO opening classification strip (hidden when `opening-name == ""`).
     in property <string> opening-eco: "";
@@ -1273,9 +1215,6 @@ export component MainWindow inherits Window {
     in property <string> batch-detail: "";
     in property <string> batch-tally: "";
     in property <bool> batch-follow-board: true;
-
-    // Dynamic MenuBar shortcuts projected from Rust `Keymap` (M9.1).
-    in property <MenuShortcuts> menu-shortcuts;
 
     // Import from Link dialog overlay & non-blocking progress banner state (M8.3).
     in property <bool> link-import-open: false;
@@ -1544,667 +1483,165 @@ export component MainWindow inherits Window {
         key-handler.focus();
     }
 
+    // Only the keyboard shortcut help can also be closed from the menu.
+    pure function menu-row-enabled(row: MenuBarRow) -> bool {
+        return row.enabled && (!root.modal-open || (root.shortcut-help-open && row.id == "shortcut-help"));
+    }
+
+    pure function menu-row-shortcut(row: MenuBarRow) -> keys {
+        return root.modal-open || (row.pauses-while-typing && root.comment-focused) ? @keys() : row.shortcut;
+    }
+
+    function choose-menu-row(row: MenuBarRow) {
+        key-handler.focus();
+        root.menu-action(row.id);
+    }
+
+    // A menu accepts neither own components nor a loop over mixed entries, so each group is written
+    // out: `MAX_MENU_GROUPS` in `menu.rs` times. Slint hides the separators of missing groups.
     MenuBar {
-        Menu {
-            title: "File";
+        for menu in root.menu-bar : Menu {
+            title: menu.title;
 
-            MenuItem {
-                title: "New Game";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.new-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.new-game.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("new-game");
-                }
+            for row in menu.groups[0].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            MenuItem {
-                title: "Setup Position...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.setup-position.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.setup-position.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("setup-position");
-                }
-            }
+            for submenu in menu.groups[0].submenus : Menu {
+                title: submenu.title;
 
-            MenuItem {
-                title: "Open PGN...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.open-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.open-pgn.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("open-pgn");
-                }
-            }
-
-            MenuItem {
-                title: "Import from Link...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.import-link.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.import-link.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("import-link");
-                }
-            }
-
-            MenuItem {
-                title: "Import Position from Image...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.import-image.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.import-image.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("import-image");
-                }
-            }
-
-            MenuItem {
-                title: "Save PGN";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.save-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.save-pgn.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("save-pgn");
-                }
-            }
-
-            MenuItem {
-                title: "Save PGN As...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.save-pgn-as.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.save-pgn-as.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("save-pgn-as");
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
 
             MenuSeparator {}
 
-            MenuItem {
-                title: "Choose Game...";
-                enabled: !root.modal-open && root.menu-has-multiple-games;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("choose-game");
-                }
-            }
-        }
-
-        Menu {
-            title: "Edit";
-
-            MenuItem {
-                title: "Undo";
-                enabled: !root.modal-open && root.menu-can-undo;
-                shortcut: (root.modal-open || (root.menu-shortcuts.undo.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.undo.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("undo");
-                }
+            for row in menu.groups[1].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            MenuItem {
-                title: "Redo";
-                enabled: !root.modal-open && root.menu-can-redo;
-                shortcut: (root.modal-open || (root.menu-shortcuts.redo.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.redo.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("redo");
+            for submenu in menu.groups[1].submenus : Menu {
+                title: submenu.title;
+
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
 
             MenuSeparator {}
 
-            MenuItem {
-                title: "Copy FEN";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.copy-fen.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.copy-fen.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("copy-fen");
-                }
+            for row in menu.groups[2].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            MenuItem {
-                title: "Copy PGN";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.copy-pgn.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.copy-pgn.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("copy-pgn");
-                }
-            }
+            for submenu in menu.groups[2].submenus : Menu {
+                title: submenu.title;
 
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Smart Paste";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.smart-paste.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.smart-paste.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("smart-paste");
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
 
             MenuSeparator {}
 
-            MenuItem {
-                title: "Preferences...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.preferences.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.preferences.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("preferences");
-                }
-            }
-        }
-
-        Menu {
-            title: "View";
-
-            MenuItem {
-                title: "Flip Board";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-board-flipped;
-                shortcut: (root.modal-open || (root.menu-shortcuts.flip-board.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.flip-board.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("flip-board");
-                }
+            for row in menu.groups[3].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            MenuItem {
-                title: "Clear Drawings";
-                enabled: !root.modal-open && root.menu-has-drawings;
-                shortcut: (root.modal-open || (root.menu-shortcuts.clear-drawings.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.clear-drawings.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("clear-drawings");
+            for submenu in menu.groups[3].submenus : Menu {
+                title: submenu.title;
+
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
 
             MenuSeparator {}
 
-            MenuItem {
-                title: "Engine Arrows";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-engine-arrows;
-                shortcut: (root.modal-open || (root.menu-shortcuts.show-engine-arrows.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-engine-arrows.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-engine-arrows");
-                }
+            for row in menu.groups[4].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            MenuItem {
-                title: "Played-Move Arrow";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-next-move-arrow;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-next-move-arrow");
-                }
-            }
+            for submenu in menu.groups[4].submenus : Menu {
+                title: submenu.title;
 
-            Menu {
-                title: "Arrow Style";
-
-                for choice in root.arrow-style-choices : MenuItem {
-                    title: choice.title;
-                    enabled: !root.modal-open;
-                    checkable: true;
-                    checked: choice.active;
-                    activated => {
-                        key-handler.focus();
-                        root.menu-action(choice.id);
-                    }
-                }
-            }
-
-            Menu {
-                title: "Arrow Labels";
-
-                for choice in root.arrow-label-choices : MenuItem {
-                    title: choice.title;
-                    enabled: !root.modal-open;
-                    checkable: true;
-                    checked: choice.active;
-                    activated => {
-                        key-handler.focus();
-                        root.menu-action(choice.id);
-                    }
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
 
             MenuSeparator {}
 
-            MenuItem {
-                title: "Evaluation Bar";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-eval-bar;
-                shortcut: (root.modal-open || (root.menu-shortcuts.show-eval-bar.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-eval-bar.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-eval-bar");
-                }
+            for row in menu.groups[5].rows : MenuItem {
+                title: row.title;
+                enabled: root.menu-row-enabled(row);
+                checkable: row.checkable;
+                checked <=> row.checked;
+                shortcut: root.menu-row-shortcut(row);
+                activated => { root.choose-menu-row(row); }
             }
 
-            Menu {
-                title: "Evaluation Bar Side";
+            for submenu in menu.groups[5].submenus : Menu {
+                title: submenu.title;
 
-                for choice in root.eval-bar-side-choices : MenuItem {
-                    title: choice.title;
-                    enabled: !root.modal-open;
-                    checkable: true;
-                    checked: choice.active;
-                    activated => {
-                        key-handler.focus();
-                        root.menu-action(choice.id);
-                    }
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Show Players & Clocks";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-players;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-players");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Opening Name";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-opening-name;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-opening-name");
-                }
-            }
-
-            Menu {
-                title: "Opening Name Position";
-
-                for choice in root.opening-name-position-choices : MenuItem {
-                    title: choice.title;
-                    enabled: !root.modal-open;
-                    checkable: true;
-                    checked: choice.active;
-                    activated => {
-                        key-handler.focus();
-                        root.menu-action(choice.id);
-                    }
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Lc0 Statistics";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-show-engine-stats;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-engine-stats");
-                }
-            }
-        }
-
-        Menu {
-            title: "Engine";
-
-            MenuItem {
-                title: "Analyse";
-                enabled: !root.modal-open && !root.menu-retrying;
-                checkable: true;
-                checked <=> root.menu-analysis-enabled;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.toggle-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.toggle-analysis.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("toggle-analysis");
-                }
-            }
-
-            MenuItem {
-                title: "Whole-Game Analysis...";
-                enabled: !root.modal-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.whole-game-analysis.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.whole-game-analysis.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("whole-game-analysis");
-                }
-            }
-
-            MenuItem {
-                title: "Remove Auto-Annotations";
-                enabled: !root.modal-open && root.menu-has-auto-annotations;
-                shortcut: (root.modal-open || (root.menu-shortcuts.remove-auto-annotations.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.remove-auto-annotations.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("remove-auto-annotations");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Play Best Move";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-1.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-1.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("play-engine-line-1");
-                }
-            }
-
-            MenuItem {
-                title: "Play 2nd Line";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-2.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-2.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("play-engine-line-2");
-                }
-            }
-
-            MenuItem {
-                title: "Play 3rd Line";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-3.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-3.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("play-engine-line-3");
-                }
-            }
-
-            MenuItem {
-                title: "Play 4th Line";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.play-engine-line-4.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.play-engine-line-4.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("play-engine-line-4");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Exclude Top Move";
-                enabled: !root.modal-open && root.menu-can-exclude-top-move;
-                shortcut: (root.modal-open || (root.menu-shortcuts.exclude-top-search-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.exclude-top-search-move.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("exclude-top-search-move");
-                }
-            }
-
-            MenuItem {
-                title: "Clear Move Filter";
-                enabled: !root.modal-open && root.menu-has-search-focus;
-                shortcut: (root.modal-open || (root.menu-shortcuts.clear-search-focus.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.clear-search-focus.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("clear-search-focus");
-                }
-            }
-
-            MenuItem {
-                title: "Show Threat";
-                enabled: !root.modal-open && !root.menu-retrying;
-                checkable: true;
-                checked <=> root.menu-show-threat;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.show-threat.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.show-threat.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("show-threat");
-                }
-            }
-
-            MenuSeparator {}
-
-            if root.engine-profiles.length == 0 : MenuItem {
-                title: "No engines configured";
-                enabled: false;
-            }
-
-            for profile in root.engine-profiles : MenuItem {
-                title: profile.title;
-                enabled: !root.modal-open;
-                checkable: true;
-                checked: profile.active;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("engine:" + profile.id);
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Log Engine I/O";
-                enabled: !root.modal-open;
-                checkable: true;
-                checked <=> root.menu-engine-io-logging;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("toggle-engine-io-log");
-                }
-            }
-
-            MenuItem {
-                title: "Engine I/O Log...";
-                enabled: !root.modal-open;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("open-engine-io-log");
-                }
-            }
-        }
-
-        Menu {
-            title: "Navigate";
-
-            MenuItem {
-                title: "First Move";
-                enabled: !root.modal-open && root.menu-can-go-back;
-                shortcut: (root.modal-open || (root.menu-shortcuts.first-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.first-move.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("first-move");
-                }
-            }
-
-            MenuItem {
-                title: "Previous Move";
-                enabled: !root.modal-open && root.menu-can-go-back;
-                shortcut: (root.modal-open || (root.menu-shortcuts.prev-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-move.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("prev-move");
-                }
-            }
-
-            MenuItem {
-                title: "Next Move";
-                enabled: !root.modal-open && root.menu-can-go-forward;
-                shortcut: (root.modal-open || (root.menu-shortcuts.next-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-move.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("next-move");
-                }
-            }
-
-            MenuItem {
-                title: "Last Move";
-                enabled: !root.modal-open && root.menu-can-go-forward;
-                shortcut: (root.modal-open || (root.menu-shortcuts.last-move.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.last-move.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("last-move");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Previous Variation";
-                enabled: !root.modal-open && root.menu-can-prev-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.prev-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-variation.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("prev-variation");
-                }
-            }
-
-            MenuItem {
-                title: "Next Variation";
-                enabled: !root.modal-open && root.menu-can-next-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.next-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-variation.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("next-variation");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Variation Branch Point";
-                enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.variation-branch-point.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.variation-branch-point.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("variation-branch-point");
-                }
-            }
-
-            MenuItem {
-                title: "Return to Main Line";
-                enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.return-to-main-line.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.return-to-main-line.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("return-to-main-line");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Previous Mistake";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.prev-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-mistake.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("prev-mistake");
-                }
-            }
-
-            MenuItem {
-                title: "Next Mistake";
-                enabled: !root.modal-open && !root.menu-retrying;
-                shortcut: (root.modal-open || root.menu-retrying || (root.menu-shortcuts.next-mistake.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-mistake.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("next-mistake");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Previous Game";
-                enabled: !root.modal-open && root.menu-has-multiple-games;
-                shortcut: (root.modal-open || (root.menu-shortcuts.prev-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.prev-game.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("prev-game");
-                }
-            }
-
-            MenuItem {
-                title: "Next Game";
-                enabled: !root.modal-open && root.menu-has-multiple-games;
-                shortcut: (root.modal-open || (root.menu-shortcuts.next-game.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.next-game.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("next-game");
-                }
-            }
-        }
-
-        Menu {
-            title: "Variations";
-
-            MenuItem {
-                title: "Promote Variation";
-                enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.promote-variation.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.promote-variation.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("promote-variation");
-                }
-            }
-
-            MenuItem {
-                title: "Promote to Main Line";
-                enabled: !root.modal-open && root.menu-is-in-variation;
-                shortcut: (root.modal-open || (root.menu-shortcuts.promote-to-main-line.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.promote-to-main-line.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("promote-to-main-line");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "Delete From Here";
-                enabled: !root.modal-open && root.menu-can-delete-from-here;
-                shortcut: (root.modal-open || (root.menu-shortcuts.delete-from-here.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.delete-from-here.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("delete-from-here");
-                }
-            }
-        }
-
-        Menu {
-            title: "Help";
-
-            MenuItem {
-                title: "Keyboard Shortcuts";
-                enabled: !root.modal-open || root.shortcut-help-open;
-                shortcut: (root.modal-open || (root.menu-shortcuts.shortcut-help.no-text-input && root.comment-focused)) ? @keys() : root.menu-shortcuts.shortcut-help.keys;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("shortcut-help");
-                }
-            }
-
-            MenuSeparator {}
-
-            MenuItem {
-                title: "About Luft";
-                enabled: !root.modal-open;
-                activated => {
-                    key-handler.focus();
-                    root.menu-action("about");
+                for row in submenu.rows : MenuItem {
+                    title: row.title;
+                    enabled: root.menu-row-enabled(row);
+                    checkable: row.checkable;
+                    checked <=> row.checked;
+                    shortcut: root.menu-row-shortcut(row);
+                    activated => { root.choose-menu-row(row); }
                 }
             }
         }

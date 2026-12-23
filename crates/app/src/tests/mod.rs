@@ -22,16 +22,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use luft::{
-    Action, AnimationTick, ArrowLabel, ArrowStyle, DEFAULT_PIECE_SET, EngineKindOverride,
-    EvalBarSide, Key, KeyChord, MAX_VISIBLE_LOG_ROWS, MenuCommand, MoveAnimation, MoveRowKind,
-    OpeningNamePosition, PathPickTarget, PreferenceUpdate, ScorePov, SearchFocusBannerKind,
-    UciOptionValue, VisionImageSource, project_move_list, square_to_grid,
+    Action, AnimationTick, ArrowStyle, DEFAULT_PIECE_SET, EngineKindOverride, Key, KeyChord,
+    MAX_VISIBLE_LOG_ROWS, MoveAnimation, MoveRowKind, OpeningNamePosition, PathPickTarget,
+    PreferenceUpdate, ScorePov, SearchFocusBannerKind, UciOptionValue, VisionImageSource,
+    project_move_list, square_to_grid,
 };
 use luft_core::{CastlingMode, Color, EngineKind};
 use luft_engine::{UciOptionKind, WakePriority};
 use luft_vision::{BoardRect, PostprocessOptions, RecognitionResult};
 use slint::platform::Key as SlintKey;
 use slint::{Keys, Model};
+
+use crate::ui::MenuBarRow;
 
 use crate::controller::{
     BOARD_SWATCH_MAX_PX, build_board_squares, downsample_texture_swatch, key_chord_to_slint_keys,
@@ -42,6 +44,35 @@ use crate::wiring::{
 };
 use luft::ArrowClass;
 use std::path::PathBuf;
+
+/// Every row of the menu bar as `window` shows it, with the title of its menu or submenu.
+fn menu_rows(window: &MainWindow) -> Vec<(String, MenuBarRow)> {
+    let mut rows = Vec::new();
+    for menu in window.get_menu_bar().iter() {
+        for group in menu.groups.iter() {
+            rows.extend(group.rows.iter().map(|row| (menu.title.to_string(), row)));
+            for submenu in group.submenus.iter() {
+                let title = submenu.title.to_string();
+                rows.extend(submenu.rows.iter().map(|row| (title.clone(), row)));
+            }
+        }
+    }
+    rows
+}
+
+fn menu_row(window: &MainWindow, id: &str) -> MenuBarRow {
+    let mut rows = menu_rows(window).into_iter().map(|(_, row)| row);
+    let row = rows.find(|row| row.id == id);
+    row.unwrap_or_else(|| panic!("no menu entry {id}"))
+}
+
+/// Titles with a check mark in the menu or submenu `title`.
+fn checked_titles(window: &MainWindow, title: &str) -> Vec<String> {
+    let rows = menu_rows(window).into_iter();
+    rows.filter(|(menu, row)| menu == title && row.checked)
+        .map(|(_, row)| row.title.to_string())
+        .collect()
+}
 
 fn locate_piece_set_dir(id: &str) -> Option<PathBuf> {
     let dir = luft::locate_bundled_assets()?.join("pieces").join(id);

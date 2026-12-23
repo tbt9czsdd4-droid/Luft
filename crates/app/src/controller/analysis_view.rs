@@ -128,12 +128,12 @@ impl UiController {
             window.set_search_focus_kind(SearchFocusBannerKind::None.code());
             window.set_search_focus_label(SharedString::new());
             window.set_analysis_empty_text(SharedString::from("No analysis for this position"));
-            window.set_menu_can_exclude_top_move(false);
             window.set_engine_multipv_visible(false);
             window.set_engine_multipv_can_decrease(false);
             window.set_engine_multipv_can_increase(false);
             self.analysis_rows.clear();
             update_model_in_place(&self.analysis_rows_model, []);
+            self.sync_menu(window);
             self.sync_line_preview(window);
             return;
         };
@@ -219,10 +219,8 @@ impl UiController {
                 }
             })
             .collect();
-        window.set_menu_can_exclude_top_move(
-            self.active_batch.is_none() && !self.analysis_rows.is_empty(),
-        );
         update_model_in_place(&self.analysis_rows_model, rows);
+        self.sync_menu(window);
         window.set_engine_status(SharedString::from(status));
         self.sync_line_preview(window);
     }

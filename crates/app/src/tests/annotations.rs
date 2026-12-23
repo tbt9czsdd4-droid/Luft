@@ -62,7 +62,7 @@ fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
     };
 
     assert!(drawing_argbs().is_empty());
-    assert!(!window.get_menu_has_drawings());
+    assert!(!menu_row(&window, "clear-drawings").enabled);
 
     // Plain right-drag e2 -> e4 shows a translucent green preview, then commits an arrow.
     let (e2x, e2y) = sq_center(Square::E2, false);
@@ -73,7 +73,7 @@ fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
     assert_eq!(drawing_argbs(), vec![0x8c_15_78_1b]);
     window.invoke_board_right_up(e4x, e4y);
     assert_eq!(drawing_argbs(), vec![0xc8_15_78_1b]);
-    assert!(window.get_menu_has_drawings());
+    assert!(menu_row(&window, "clear-drawings").enabled);
 
     // Shift+Alt right-click on d4 commits a yellow circle (rendered beneath arrows).
     let (d4x, d4y) = sq_center(Square::D4, false);
@@ -102,19 +102,19 @@ fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
     window.invoke_board_left_down(e4x, e4y, true);
     window.invoke_board_left_up(e4x, e4y);
     assert!(drawing_argbs().is_empty());
-    assert!(!window.get_menu_has_drawings());
+    assert!(!menu_row(&window, "clear-drawings").enabled);
 
     // Navigating back to root restores the 2 committed drawings.
     window.invoke_nav_prev();
     assert_eq!(drawing_argbs(), vec![0xc8_e6_8f_00, 0xc8_15_78_1b]);
-    assert!(window.get_menu_has_drawings());
+    assert!(menu_row(&window, "clear-drawings").enabled);
 
     // Plain left-click on an empty non-move square (a4) clears drawings.
     let (a4x, a4y) = sq_center(Square::A4, false);
     window.invoke_board_left_down(a4x, a4y, true);
     window.invoke_board_left_up(a4x, a4y);
     assert!(drawing_argbs().is_empty());
-    assert!(!window.get_menu_has_drawings());
+    assert!(!menu_row(&window, "clear-drawings").enabled);
 
     // Alt right-click draws a blue circle, and `C` (or menu clear-drawings) clears it.
     window.invoke_board_right_down(d4x, d4y, false, false, true, false);
@@ -129,7 +129,7 @@ fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
         false
     ));
     assert!(drawing_argbs().is_empty());
-    assert!(!window.get_menu_has_drawings());
+    assert!(!menu_row(&window, "clear-drawings").enabled);
 
     let _ = std::fs::remove_file(&config_path);
 }
@@ -303,7 +303,7 @@ fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() 
         false,
         true,
     ));
-    assert!(!window.get_menu_board_flipped());
+    assert!(!menu_row(&window, "flip-board").checked);
     assert!(!window.invoke_key_pressed_event(
         SharedString::from("c"),
         false,
@@ -312,7 +312,7 @@ fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() 
         false,
         true,
     ));
-    assert!(window.get_menu_has_drawings());
+    assert!(menu_row(&window, "clear-drawings").enabled);
     assert!(!window.invoke_key_pressed_event(
         SharedString::from(SlintKey::LeftArrow),
         false,
@@ -352,10 +352,10 @@ fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() 
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text: key_text });
     }
-    assert!(!window.get_menu_board_flipped());
-    assert!(window.get_menu_has_drawings());
-    assert!(window.get_menu_show_engine_arrows());
-    assert!(window.get_menu_show_eval_bar());
+    assert!(!menu_row(&window, "flip-board").checked);
+    assert!(menu_row(&window, "clear-drawings").enabled);
+    assert!(menu_row(&window, "show-engine-arrows").checked);
+    assert!(menu_row(&window, "show-eval-bar").checked);
     assert!(!window.get_menu_analysis_enabled());
     assert_eq!(window.get_move_status_title().as_str(), "1. e4!?");
     assert!(

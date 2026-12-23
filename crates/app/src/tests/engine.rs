@@ -154,10 +154,10 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
         ["+0.25|12/18|1. e4 e5 2. Nf3", "+0.18|12/16|1. d4 d5"]
     );
     // Alpha-beta lines have no Lc0 stats even when the stats row is on.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+    window.invoke_menu_action("show-engine-stats".into());
     assert!(window.get_menu_show_engine_stats());
     assert_eq!(rows()[0], "+0.25|12/18|1. e4 e5 2. Nf3");
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+    window.invoke_menu_action("show-engine-stats".into());
     assert!(!window.get_menu_show_engine_stats());
     assert!(
         link.take().is_empty(),
@@ -207,9 +207,7 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
         );
     }
     // Switching to Classic via View -> Arrow Style restores original Nibbler fills & solid pills.
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::ArrowStyle(ArrowStyle::Classic).as_id(),
-    ));
+    window.invoke_menu_action("arrow-style-classic".into());
     assert_eq!(
         arrow_fills(),
         [0xb366_aaaa, 0xb366_aa66],
@@ -223,44 +221,23 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
             .map(|l| l.fill.as_argb_encoded())
             .collect();
         assert_eq!(pills, [0xff66_aaaa, 0xff66_aa66]);
-        let active_styles: Vec<_> = window
-            .get_arrow_style_choices()
-            .iter()
-            .filter(|c| c.active)
-            .map(|c| c.title.to_string())
-            .collect();
-        assert_eq!(active_styles, ["Classic"]);
+        assert_eq!(checked_titles(&window, "Arrow Style"), ["Classic"]);
     }
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::ArrowStyle(ArrowStyle::Minimal).as_id(),
-    ));
+    window.invoke_menu_action("arrow-style-minimal".into());
     // `A` hides arrows and labels; the View menu shows them again.
     sw_window.dispatch_event(WindowEvent::KeyPressed {
         text: SharedString::from("a"),
     });
-    assert!(!window.get_menu_show_engine_arrows());
+    assert!(!menu_row(&window, "show-engine-arrows").checked);
     assert!(arrow_fills().is_empty() && labels().is_empty());
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineArrows.as_id()));
-    assert!(window.get_menu_show_engine_arrows());
+    window.invoke_menu_action("show-engine-arrows".into());
+    assert!(menu_row(&window, "show-engine-arrows").checked);
     assert_eq!(arrow_fills().len(), 2);
     // Label choice from the View menu; the radio items follow it.
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::ArrowLabel(ArrowLabel::Rank).as_id(),
-    ));
+    window.invoke_menu_action("arrow-label-rank".into());
     assert_eq!(labels(), ["1", "2"]);
-    {
-        use slint::Model;
-        let active: Vec<_> = window
-            .get_arrow_label_choices()
-            .iter()
-            .filter(|c| c.active)
-            .map(|c| c.title.to_string())
-            .collect();
-        assert_eq!(active, ["Rank"]);
-    }
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::ArrowLabel(ArrowLabel::Score).as_id(),
-    ));
+    assert_eq!(checked_titles(&window, "Arrow Labels"), ["Rank"]);
+    window.invoke_menu_action("arrow-label-score".into());
 
     // Eval bar: best line's White `E`, score at White's (bottom) end; flip, side, and `B`.
     let bar = || window.get_eval_bar();
@@ -274,30 +251,17 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
     });
     assert!(!bar().bottom_is_white && !bar().text_at_bottom);
     assert!((f64::from(bar().bottom_share) - (1.0 - e25)).abs() < 1e-4);
-    window.invoke_menu_action(SharedString::from(MenuCommand::FlipBoard.as_id()));
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::EvalBarSide(EvalBarSide::Right).as_id(),
-    ));
+    window.invoke_menu_action("flip-board".into());
+    window.invoke_menu_action("eval-bar-right".into());
     assert!(bar().visible && !bar().left);
-    {
-        use slint::Model;
-        let active: Vec<_> = window
-            .get_eval_bar_side_choices()
-            .iter()
-            .filter(|c| c.active)
-            .map(|c| c.title.to_string())
-            .collect();
-        assert_eq!(active, ["Right"]);
-    }
+    assert_eq!(checked_titles(&window, "Evaluation Bar Side"), ["Right"]);
     sw_window.dispatch_event(WindowEvent::KeyPressed {
         text: SharedString::from("b"),
     });
-    assert!(!bar().visible && !window.get_menu_show_eval_bar());
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowEvalBar.as_id()));
-    assert!(bar().visible && window.get_menu_show_eval_bar());
-    window.invoke_menu_action(SharedString::from(
-        MenuCommand::EvalBarSide(EvalBarSide::Left).as_id(),
-    ));
+    assert!(!bar().visible && !menu_row(&window, "show-eval-bar").checked);
+    window.invoke_menu_action("show-eval-bar".into());
+    assert!(bar().visible && menu_row(&window, "show-eval-bar").checked);
+    window.invoke_menu_action("eval-bar-left".into());
     assert!(link.take().is_empty(), "bar options never touch the engine");
 
     // Hovering a line move previews the position after it on the board, arrows hidden;
@@ -483,7 +447,7 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
         window.get_engine_status().as_str(),
         "Lc0 v0.33.0 · analysing · N 1.0k"
     );
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShowEngineStats.as_id()));
+    window.invoke_menu_action("show-engine-stats".into());
     assert_eq!(
         rows()[0],
         "-0.02|60.0%|1. d4 d5|N 600  P 30.0%  Q +0.050  D 0.552  M 185  U 0.200  S +0.010  V +0.040"
@@ -609,9 +573,9 @@ fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
 
     // 2. Engine I/O Log viewer: opening when empty enables capture automatically, streams raw
     //    UCI lines, supports Hide info + direction filter + Copy Log + Clear.
-    assert!(!window.get_menu_engine_io_logging());
+    assert!(!menu_row(&window, "toggle-engine-io-log").checked);
     window.invoke_menu_action(SharedString::from("open-engine-io-log"));
-    assert!(window.get_menu_engine_io_logging());
+    assert!(menu_row(&window, "toggle-engine-io-log").checked);
     assert!(log_win.get_capture_enabled());
 
     // Launch fake engine and emit raw IoLog entries + stderr + fatal crash.

@@ -1,21 +1,19 @@
 //! Menu bar state, shortcut display, and key translation.
 
 use luft::{
-    Action, ArrowLabel, ArrowStyle, EngineProfile, EvalBarSide, Key, KeyChord, Keymap, MenuCommand,
-    OpeningNamePosition, ShortcutCategory, ShortcutScope, project_menu_state,
-    project_shortcut_cheat_sheet, project_shortcuts_overview,
+    Action, EngineProfile, Key, KeyChord, Menu, MenuEntry, ShortcutCategory, ShortcutScope,
+    menu_bar, project_shortcut_cheat_sheet, project_shortcuts_overview,
 };
 use slint::platform::Key as SlintKey;
-use slint::{Keys, ModelRc, SharedString, VecModel};
+use slint::{Keys, Model, ModelRc, SharedString, VecModel};
 
 use crate::UiController;
 use crate::ui::{
-    EngineMenuItem, MainWindow, MenuChoice, MenuShortcut, MenuShortcuts, PreferencesWindow,
-    ShortcutHelpRow, ShortcutItem,
+    EngineMenuItem, MainWindow, MenuBarGroup, MenuBarMenu, MenuBarRow, MenuBarSubmenu,
+    PreferencesWindow, ShortcutHelpRow, ShortcutItem,
 };
 
-/// Prefix of `menu-action` ids that select an engine profile (`engine:<id>`).
-pub(crate) const ENGINE_MENU_PREFIX: &str = "engine:";
+use super::update_model_in_place;
 
 /// Translate Slint's `KeyEvent.text` into our platform-neutral [`Key`].
 ///
@@ -130,67 +128,67 @@ pub(crate) fn key_chord_to_slint_keys(chord: Option<KeyChord>) -> Keys {
     Keys::from_parts(parts.iter().map(String::as_str)).unwrap_or_default()
 }
 
-fn menu_shortcut_for(keymap: &Keymap, action: &Action) -> MenuShortcut {
-    match keymap.binding_for(action) {
-        Some(binding) => MenuShortcut {
-            keys: key_chord_to_slint_keys(Some(binding.chord)),
-            no_text_input: binding.scope == ShortcutScope::NoTextInput,
-        },
-        None => MenuShortcut {
-            keys: Keys::default(),
-            no_text_input: false,
-        },
+fn menu_row(entry: &MenuEntry) -> MenuBarRow {
+    let shortcut = entry.shortcut.as_ref();
+    MenuBarRow {
+        id: SharedString::from(&entry.id),
+        title: SharedString::from(&entry.title),
+        enabled: entry.enabled,
+        checkable: entry.checked.is_some(),
+        checked: entry.checked == Some(true),
+        shortcut: key_chord_to_slint_keys(shortcut.map(|binding| binding.chord)),
+        pauses_while_typing: shortcut
+            .is_some_and(|binding| binding.scope == ShortcutScope::NoTextInput),
+    }
+}
+
+fn menu_rows(entries: &[MenuEntry]) -> ModelRc<MenuBarRow> {
+    ModelRc::new(entries.iter().map(menu_row).collect::<VecModel<_>>())
+}
+
+fn update_menu_rows(shown: &ModelRc<MenuBarRow>, entries: &[MenuEntry]) {
+    // INVARIANT: `menu_rows` made this model.
+    if let Some(rows) = shown.as_any().downcast_ref::<VecModel<MenuBarRow>>() {
+        update_model_in_place(rows, entries.iter().map(menu_row));
+    }
+}
+
+fn menu_model(menu: &Menu) -> MenuBarMenu {
+    let groups = menu.groups.iter().map(|group| {
+        let submenus = group.submenus.iter().map(|submenu| MenuBarSubmenu {
+            title: SharedString::from(submenu.title),
+            rows: menu_rows(&submenu.entries),
+        });
+        MenuBarGroup {
+            rows: menu_rows(&group.entries),
+            submenus: ModelRc::new(submenus.collect::<VecModel<_>>()),
+        }
+    });
+    MenuBarMenu {
+        title: SharedString::from(menu.title),
+        groups: ModelRc::new(groups.collect::<VecModel<_>>()),
     }
 }
 
 impl UiController {
+    fn menu_bar(&self) -> Vec<Menu> {
+        let can_exclude_top_move = self.active_batch.is_none() && !self.analysis_rows.is_empty();
+        menu_bar(
+            &self.state,
+            &self.keymap,
+            self.config.config(),
+            can_exclude_top_move,
+        )
+    }
+
+    /// Action of the menu entry `id`.
+    pub(crate) fn menu_action(&self, id: &str) -> Option<Action> {
+        let mut entries = self.menu_bar().into_iter().flat_map(Menu::into_entries);
+        entries.find(|entry| entry.id == id)?.action
+    }
+
     pub(super) fn sync_menu_shortcuts(&self, window: &MainWindow) {
-        let bind = |action: Action| menu_shortcut_for(&self.keymap, &action);
-        window.set_menu_shortcuts(MenuShortcuts {
-            new_game: bind(Action::NewGame),
-            setup_position: bind(Action::OpenBoardEditor),
-            open_pgn: bind(Action::OpenPgn),
-            import_link: bind(Action::OpenLinkImport),
-            import_image: bind(Action::ImportImage),
-            save_pgn: bind(Action::SavePgn),
-            save_pgn_as: bind(Action::SavePgnAs),
-            undo: bind(Action::Undo),
-            redo: bind(Action::Redo),
-            copy_fen: bind(Action::CopyFen),
-            copy_pgn: bind(Action::CopyPgn),
-            smart_paste: bind(Action::SmartPaste),
-            preferences: bind(Action::OpenPreferences),
-            flip_board: bind(Action::FlipBoard),
-            clear_drawings: bind(Action::ClearDrawings),
-            show_engine_arrows: bind(Action::ToggleArrows),
-            show_eval_bar: bind(Action::ToggleEvalBar),
-            toggle_analysis: bind(Action::ToggleAnalysis),
-            whole_game_analysis: bind(Action::OpenGameAnalysis),
-            remove_auto_annotations: bind(Action::RemoveAutoAnnotations),
-            play_engine_line_1: bind(Action::PlayEngineLine(0)),
-            play_engine_line_2: bind(Action::PlayEngineLine(1)),
-            play_engine_line_3: bind(Action::PlayEngineLine(2)),
-            play_engine_line_4: bind(Action::PlayEngineLine(3)),
-            exclude_top_search_move: bind(Action::ExcludeTopSearchMove),
-            clear_search_focus: bind(Action::ClearSearchFocus),
-            show_threat: bind(Action::ToggleThreat),
-            first_move: bind(Action::FirstMove),
-            prev_move: bind(Action::PrevMove),
-            next_move: bind(Action::NextMove),
-            last_move: bind(Action::LastMove),
-            prev_variation: bind(Action::PrevVariation),
-            next_variation: bind(Action::NextVariation),
-            variation_branch_point: bind(Action::VariationBranchPoint),
-            return_to_main_line: bind(Action::ReturnToMainLine),
-            prev_mistake: bind(Action::PrevMistake),
-            next_mistake: bind(Action::NextMistake),
-            prev_game: bind(Action::PrevGame),
-            next_game: bind(Action::NextGame),
-            promote_variation: bind(Action::PromoteVariation),
-            promote_to_main_line: bind(Action::PromoteToMainLine),
-            delete_from_here: bind(Action::DeleteFromHere),
-            shortcut_help: bind(Action::ToggleShortcutHelp),
-        });
+        self.sync_menu(window);
         // The card names the analysis key.
         self.sync_retry_card(window);
     }
@@ -236,68 +234,27 @@ impl UiController {
         window.set_shortcut_help_tip(SharedString::from(tip));
     }
 
+    /// Shows the current state in the menu bar. Menus and groups never change, and only rows that
+    /// differ are updated, so this is cheap to call.
     pub(crate) fn sync_menu(&self, window: &MainWindow) {
-        let menu = project_menu_state(&self.state);
-        window.set_menu_has_multiple_games(menu.has_multiple_games);
-        window.set_menu_board_flipped(menu.board_flipped);
-        window.set_menu_can_undo(menu.can_undo);
-        window.set_menu_can_redo(menu.can_redo);
-        window.set_menu_has_drawings(menu.has_drawings);
-        window.set_menu_has_auto_annotations(menu.has_auto_annotations);
-        window.set_menu_can_go_back(menu.can_go_back);
-        window.set_menu_can_go_forward(menu.can_go_forward);
-        window.set_menu_can_prev_variation(menu.can_prev_variation);
-        window.set_menu_can_next_variation(menu.can_next_variation);
-        window.set_menu_is_in_variation(menu.is_in_variation);
-        window.set_menu_can_delete_from_here(menu.can_delete_from_here);
-        window.set_menu_analysis_enabled(menu.analysis_enabled);
-        window.set_menu_retrying(menu.retrying);
-        window.set_menu_has_search_focus(menu.has_search_focus);
-        window.set_menu_show_threat(menu.show_threat);
-        window.set_menu_engine_io_logging(menu.engine_io_logging);
-        window.set_menu_show_engine_stats(menu.show_engine_stats);
-        window.set_menu_show_engine_arrows(menu.show_engine_arrows);
-        window.set_menu_show_next_move_arrow(menu.show_next_move_arrow);
-        // Rebuilt every time so a clicked radio item never keeps a stale check mark.
-        let style_choices: Vec<MenuChoice> = ArrowStyle::ALL
-            .into_iter()
-            .map(|style| MenuChoice {
-                id: SharedString::from(MenuCommand::ArrowStyle(style).as_id()),
-                title: SharedString::from(style.title()),
-                active: style == menu.arrow_style,
-            })
-            .collect();
-        window.set_arrow_style_choices(ModelRc::new(VecModel::from(style_choices)));
-        let choices: Vec<MenuChoice> = ArrowLabel::ALL
-            .into_iter()
-            .map(|label| MenuChoice {
-                id: SharedString::from(MenuCommand::ArrowLabel(label).as_id()),
-                title: SharedString::from(label.title()),
-                active: label == menu.arrow_label,
-            })
-            .collect();
-        window.set_arrow_label_choices(ModelRc::new(VecModel::from(choices)));
-        window.set_menu_show_eval_bar(menu.show_eval_bar);
-        let sides: Vec<MenuChoice> = EvalBarSide::ALL
-            .into_iter()
-            .map(|side| MenuChoice {
-                id: SharedString::from(MenuCommand::EvalBarSide(side).as_id()),
-                title: SharedString::from(side.title()),
-                active: side == menu.eval_bar_side,
-            })
-            .collect();
-        window.set_eval_bar_side_choices(ModelRc::new(VecModel::from(sides)));
-        window.set_menu_show_players(menu.show_players);
-        window.set_menu_show_opening_name(menu.show_opening_name);
-        let opening_positions: Vec<MenuChoice> = OpeningNamePosition::ALL
-            .into_iter()
-            .map(|pos| MenuChoice {
-                id: SharedString::from(MenuCommand::OpeningNamePosition(pos).as_id()),
-                title: SharedString::from(pos.title()),
-                active: pos == menu.opening_name_position,
-            })
-            .collect();
-        window.set_opening_name_position_choices(ModelRc::new(VecModel::from(opening_positions)));
+        window.set_menu_analysis_enabled(self.state.analysis_enabled());
+        window.set_menu_show_engine_stats(self.state.show_engine_stats());
+
+        let menus = self.menu_bar();
+        let shown = window.get_menu_bar();
+        if shown.row_count() == 0 {
+            let menus = menus.iter().map(menu_model);
+            window.set_menu_bar(ModelRc::new(menus.collect::<VecModel<_>>()));
+            return;
+        }
+        for (menu, shown) in menus.iter().zip(shown.iter()) {
+            for (group, shown) in menu.groups.iter().zip(shown.groups.iter()) {
+                update_menu_rows(&shown.rows, &group.entries);
+                for (submenu, shown) in group.submenus.iter().zip(shown.submenus.iter()) {
+                    update_menu_rows(&shown.rows, &submenu.entries);
+                }
+            }
+        }
     }
 
     pub(crate) fn sync_engine_menu(&self, window: &MainWindow) {
@@ -316,6 +273,7 @@ impl UiController {
             .collect();
         window.set_engine_profiles(ModelRc::new(VecModel::from(items)));
         window.set_active_engine_name(SharedString::from(active_name));
+        self.sync_menu(window);
     }
 
     pub(crate) fn sync_shortcuts_preferences(&self, pref: &PreferencesWindow) {

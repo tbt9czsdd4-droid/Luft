@@ -132,8 +132,8 @@ pub use link_fetch::{
 };
 pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
 pub use menu::{
-    AnalysisContextCommand, MenuCommand, MenuState, MoveContextCommand, MoveContextMenuState,
-    project_menu_state, project_move_context_menu,
+    AnalysisContextCommand, Menu, MenuEntry, MenuGroup, MoveContextCommand, MoveContextMenuState,
+    Submenu, menu_bar, project_move_context_menu,
 };
 pub use movelist::{
     MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,

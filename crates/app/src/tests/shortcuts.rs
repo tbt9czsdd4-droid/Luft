@@ -120,10 +120,10 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     );
 
     // Initial menu state at root.
-    assert!(!window.get_menu_board_flipped());
-    assert!(!window.get_menu_can_go_back());
-    assert!(!window.get_menu_can_go_forward());
-    assert!(!window.get_menu_is_in_variation());
+    assert!(!menu_row(&window, "flip-board").checked);
+    assert!(!menu_row(&window, "prev-move").enabled);
+    assert!(!menu_row(&window, "next-move").enabled);
+    assert!(!menu_row(&window, "promote-variation").enabled);
 
     // Pressing 'f' must flip the board EXACTLY ONCE (no double-fire between MenuBar shortcut and FocusScope).
     sw_window.dispatch_event(WindowEvent::KeyPressed {
@@ -133,12 +133,12 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         controller.borrow().state.board_flipped(),
         "pressing 'f' must flip the board once, not toggle twice"
     );
-    assert!(window.get_menu_board_flipped());
+    assert!(menu_row(&window, "flip-board").checked);
 
     // Invoking the menu callback flips it back via the exact same UiController::dispatch path.
-    window.invoke_menu_action(SharedString::from(MenuCommand::FlipBoard.as_id()));
+    window.invoke_menu_action("flip-board".into());
     assert!(!controller.borrow().state.board_flipped());
-    assert!(!window.get_menu_board_flipped());
+    assert!(!menu_row(&window, "flip-board").checked);
 
     // Play 1. e4 e5 (1... c5 2. Nf3) (1... e6) to exercise Navigate and Variations menu items.
     {
@@ -155,10 +155,10 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         ctrl.dispatch(&window, Action::PrevVariation);
         ctrl.dispatch(&window, Action::NextMove);
     }
-    assert!(window.get_menu_can_go_back());
-    assert!(!window.get_menu_can_go_forward());
-    assert!(window.get_menu_is_in_variation());
-    assert!(window.get_menu_can_delete_from_here());
+    assert!(menu_row(&window, "prev-move").enabled);
+    assert!(!menu_row(&window, "next-move").enabled);
+    assert!(menu_row(&window, "promote-variation").enabled);
+    assert!(menu_row(&window, "delete-from-here").enabled);
 
     // LeftArrow must step back ONCE (from 2. Nf3 to 1... c5), not twice!
     sw_window.dispatch_event(WindowEvent::KeyPressed {
@@ -174,9 +174,9 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         Some("c5"),
         "LeftArrow must move back exactly one ply, not double-fire"
     );
-    assert!(window.get_menu_can_go_forward());
-    assert!(window.get_menu_can_prev_variation());
-    assert!(window.get_menu_can_next_variation());
+    assert!(menu_row(&window, "next-move").enabled);
+    assert!(menu_row(&window, "prev-variation").enabled);
+    assert!(menu_row(&window, "next-variation").enabled);
 
     // DownArrow moves to 1... e6 (last variation); then Ctrl+Up promotes it ONE level (to middle, not main line!).
     sw_window.dispatch_event(WindowEvent::KeyPressed {
@@ -191,8 +191,8 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
             .map(|m| m.san.as_str()),
         Some("e6")
     );
-    assert!(window.get_menu_can_prev_variation());
-    assert!(!window.get_menu_can_next_variation());
+    assert!(menu_row(&window, "prev-variation").enabled);
+    assert!(!menu_row(&window, "next-variation").enabled);
 
     sw_window.dispatch_event(WindowEvent::KeyPressed {
         text: SharedString::from(primary_key),
@@ -205,21 +205,21 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     });
     // If Ctrl+Up double-fired, 1... e6 would have jumped two slots all the way to the main line!
     assert!(
-        window.get_menu_is_in_variation(),
+        menu_row(&window, "promote-variation").enabled,
         "Ctrl+Up must promote exactly one slot (not double-fire to main line)"
     );
-    assert!(window.get_menu_can_prev_variation());
-    assert!(window.get_menu_can_next_variation());
+    assert!(menu_row(&window, "prev-variation").enabled);
+    assert!(menu_row(&window, "next-variation").enabled);
 
     // Promote to Main Line via MenuBar callback.
-    window.invoke_menu_action(SharedString::from(MenuCommand::PromoteToMainLine.as_id()));
-    assert!(!window.get_menu_is_in_variation());
-    assert!(!window.get_menu_can_prev_variation());
-    assert!(window.get_menu_can_next_variation());
+    window.invoke_menu_action("promote-to-main-line".into());
+    assert!(!menu_row(&window, "promote-variation").enabled);
+    assert!(!menu_row(&window, "prev-variation").enabled);
+    assert!(menu_row(&window, "next-variation").enabled);
 
     // Copy FEN via Edit -> Copy FEN menu callback after 1. e4 e6.
     let expected_e6_fen = controller.borrow().state.current_position().to_fen();
-    window.invoke_menu_action(SharedString::from(MenuCommand::CopyFen.as_id()));
+    window.invoke_menu_action("copy-fen".into());
     assert_eq!(copied.borrow().len(), 2);
     assert_eq!(
         copied.borrow().last().map(String::as_str),
@@ -260,7 +260,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     );
 
     // Edit -> Copy PGN menu callback copies the identical PGN.
-    window.invoke_menu_action(SharedString::from(MenuCommand::CopyPgn.as_id()));
+    window.invoke_menu_action("copy-pgn".into());
     assert_eq!(copied.borrow().len(), 4);
     assert_eq!(
         copied.borrow().last().map(String::as_str),
@@ -268,12 +268,12 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     );
 
     // New Game via MenuBar callback resets tree and menu enabled states.
-    window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));
+    window.invoke_menu_action("new-game".into());
     assert_eq!(controller.borrow().state.tree().len(), 1);
-    assert!(!window.get_menu_can_go_back());
-    assert!(!window.get_menu_can_go_forward());
-    assert!(!window.get_menu_can_delete_from_here());
-    assert!(!window.get_menu_has_multiple_games());
+    assert!(!menu_row(&window, "prev-move").enabled);
+    assert!(!menu_row(&window, "next-move").enabled);
+    assert!(!menu_row(&window, "delete-from-here").enabled);
+    assert!(!menu_row(&window, "choose-game").enabled);
     assert_eq!(window.get_window_title().as_str(), "Luft");
 
     // Pressing Ctrl+O (Cmd+O on macOS) must request OpenPgnDialog EXACTLY ONCE
@@ -307,7 +307,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     controller.borrow_mut().poll_file_io(&window);
 
     assert!(window.get_game_picker_open());
-    assert!(window.get_menu_has_multiple_games());
+    assert!(menu_row(&window, "choose-game").enabled);
     assert_eq!(window.get_game_badge_label().as_str(), "Game 1/2");
     assert_eq!(window.get_game_picker_items().row_count(), 2);
     assert_eq!(
@@ -426,8 +426,8 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     assert!(window.get_status_banner_is_error());
 
     // New Game clears multi-game store, badge, error banner, and title.
-    window.invoke_menu_action(SharedString::from(MenuCommand::NewGame.as_id()));
-    assert!(!window.get_menu_has_multiple_games());
+    window.invoke_menu_action("new-game".into());
+    assert!(!menu_row(&window, "choose-game").enabled);
     assert_eq!(window.get_game_badge_label().as_str(), "");
     assert_eq!(window.get_status_banner_text().as_str(), "");
     assert_eq!(window.get_window_title().as_str(), "Luft");
@@ -459,7 +459,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
 
     // Smart Paste of a Lichess URL starts a non-blocking import without replacing the position yet.
     *clipboard_content.borrow_mut() = Some("https://lichess.org/AbCdEfGh1234".to_string());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(
         controller.borrow().state.current_position().to_fen(),
         fen_to_paste
@@ -490,13 +490,13 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         std::fs::read_to_string(&lichess_game_path).expect("lichess_game.pgn must read");
     let expected_tree = luft_core::parse_pgn(&lichess_pgn).expect("lichess_game.pgn must parse");
     *clipboard_content.borrow_mut() = Some(lichess_pgn);
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(window.get_status_banner_text().as_str(), "Pasted PGN");
     assert!(!window.get_status_banner_is_error());
     assert_eq!(controller.borrow().state.tree(), &expected_tree);
 
     // Copy PGN back out -> re-parse matches original fixture tree identically.
-    window.invoke_menu_action(SharedString::from(MenuCommand::CopyPgn.as_id()));
+    window.invoke_menu_action("copy-pgn".into());
     let reparsed_after_copy = luft_core::parse_pgn(
         clipboard_content
             .borrow()
@@ -512,7 +512,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     let chesscom_pgn =
         std::fs::read_to_string(&chesscom_path).expect("chesscom_game.pgn must read");
     *clipboard_content.borrow_mut() = Some(chesscom_pgn);
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert!(window.get_game_picker_open());
     assert_eq!(window.get_game_badge_label().as_str(), "Game 1/2");
     assert_eq!(
@@ -523,7 +523,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
 
     // Empty clipboard surfaces a clear error banner without crashing or mutating state.
     *clipboard_content.borrow_mut() = None;
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert!(window.get_status_banner_is_error());
     assert!(
         window
@@ -730,7 +730,7 @@ fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
     assert!(!window.get_shortcut_help_open());
 
     // Help -> Keyboard Shortcuts opens it, and "Customize…" closes it & switches Preferences to tab 4.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ShortcutHelp.as_id()));
+    window.invoke_menu_action("shortcut-help".into());
     assert!(window.get_shortcut_help_open());
     window.invoke_shortcut_help_open_preferences();
     assert!(!window.get_shortcut_help_open());
@@ -761,7 +761,7 @@ fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
     assert_eq!(pref.get_shortcut_recording_id().as_str(), "");
     assert!(pref.get_shortcuts_has_overrides());
     assert_eq!(
-        window.get_menu_shortcuts().first_move.keys,
+        menu_row(&window, "first-move").shortcut,
         key_chord_to_slint_keys(Some(KeyChord::unmodified(Key::Home)))
     );
 
@@ -808,7 +808,7 @@ fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
         None
     );
     assert_eq!(
-        window.get_menu_shortcuts().show_engine_arrows.keys,
+        menu_row(&window, "show-engine-arrows").shortcut,
         Keys::default()
     );
 
@@ -924,9 +924,9 @@ fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
     assert_eq!(current_san().as_deref(), Some("e5"));
     assert_eq!(banner(), "");
     UiController::set_status_banner(&window, "Saved game.pgn", false);
-    window.invoke_menu_action(SharedString::from(MenuCommand::NextMistake.as_id()));
+    window.invoke_menu_action("next-mistake".into());
     assert_eq!(current_san().as_deref(), Some("Nd4"));
     assert_eq!(banner(), "Saved game.pgn");
-    window.invoke_menu_action(SharedString::from(MenuCommand::PrevMistake.as_id()));
+    window.invoke_menu_action("prev-mistake".into());
     assert_eq!(current_san().as_deref(), Some("e5"));
 }

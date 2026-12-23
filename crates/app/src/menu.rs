@@ -1,491 +1,441 @@
-//! Top-level menu command identifiers and enabled-state projection.
+//! The menu bar as one table, and the commands of the right-click menus.
 //!
-//! Keeps Slint's `MenuBar` purely presentational: every menu item emits a stable
-//! command identifier resolved here into the same [`Action`] enum used by keyboard
-//! shortcuts and board/move-list interactions.
+//! [`menu_bar`] lists every entry of the menu bar with its title, [`Action`], state, and shortcut.
+//! Slint only shows these rows and passes the `id` of a chosen entry back.
 
 use luft_core::{GameTree, Nag, NodeId};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle};
-use crate::config::OpeningNamePosition;
+use crate::config::{AppConfig, OpeningNamePosition};
 use crate::eval_bar::EvalBarSide;
-use crate::keymap::Keymap;
+use crate::keymap::{KeyBinding, Keymap};
 use crate::state::AppState;
 
-/// Commands exposed in Luft's top-level `MenuBar`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MenuCommand {
-    // File
-    NewGame,
-    SetupPosition,
-    OpenPgn,
-    ImportLink,
-    ImportImage,
-    SavePgn,
-    SavePgnAs,
-    ChooseGame,
-    // Edit
-    Undo,
-    Redo,
-    CopyFen,
-    CopyPgn,
-    SmartPaste,
-    Preferences,
-    // View
-    FlipBoard,
-    ClearDrawings,
-    ShowEngineArrows,
-    ShowNextMoveArrow,
-    ArrowStyle(ArrowStyle),
-    ArrowLabel(ArrowLabel),
-    ShowEvalBar,
-    EvalBarSide(EvalBarSide),
-    ShowPlayers,
-    ShowOpeningName,
-    OpeningNamePosition(OpeningNamePosition),
-    ShowEngineStats,
-    // Engine
-    ToggleAnalysis,
-    WholeGameAnalysis,
-    RemoveAutoAnnotations,
-    ToggleEngineIoLog,
-    OpenEngineIoLog,
-    /// Play the first move of the analysis line with this 0-based rank (`0..=3`).
-    PlayEngineLine(u8),
-    /// Quick-exclude the engine's current top move from analysis (`searchmoves`).
-    ExcludeTopSearchMove,
-    /// Clear any active per-position `searchmoves` Focus/Exclude filter.
-    ClearSearchFocus,
-    /// Toggle the transient null-move opponent threat search ("Show Threat").
-    ShowThreat,
-    // Navigate
-    FirstMove,
-    PrevMove,
-    NextMove,
-    LastMove,
-    PrevVariation,
-    NextVariation,
-    VariationBranchPoint,
-    ReturnToMainLine,
-    PrevMistake,
-    NextMistake,
-    PrevGame,
-    NextGame,
-    // Variations
-    PromoteVariation,
-    PromoteToMainLine,
-    DeleteFromHere,
-    // Help
-    ShortcutHelp,
-    About,
+/// Groups per menu that `MenuBar` in `main.slint` can show.
+const MAX_MENU_GROUPS: usize = 6;
+
+/// One entry of the menu bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuEntry {
+    /// Name that Slint passes back when the entry is chosen.
+    pub id: String,
+    pub title: String,
+    /// `None` for a note that cannot be chosen.
+    pub action: Option<Action>,
+    pub enabled: bool,
+    /// `None` for an entry without a check mark.
+    pub checked: Option<bool>,
+    pub shortcut: Option<KeyBinding>,
 }
 
-impl MenuCommand {
-    /// Every top-level menu command in menu order.
-    pub const ALL: [Self; 64] = [
-        Self::NewGame,
-        Self::SetupPosition,
-        Self::OpenPgn,
-        Self::ImportLink,
-        Self::ImportImage,
-        Self::SavePgn,
-        Self::SavePgnAs,
-        Self::ChooseGame,
-        Self::Undo,
-        Self::Redo,
-        Self::CopyFen,
-        Self::CopyPgn,
-        Self::SmartPaste,
-        Self::Preferences,
-        Self::FlipBoard,
-        Self::ClearDrawings,
-        Self::ShowEngineArrows,
-        Self::ShowNextMoveArrow,
-        Self::ArrowStyle(ArrowStyle::Minimal),
-        Self::ArrowStyle(ArrowStyle::Nibbler),
-        Self::ArrowStyle(ArrowStyle::Classic),
-        Self::ArrowLabel(ArrowLabel::Score),
-        Self::ArrowLabel(ArrowLabel::Winrate),
-        Self::ArrowLabel(ArrowLabel::Visits),
-        Self::ArrowLabel(ArrowLabel::Policy),
-        Self::ArrowLabel(ArrowLabel::Rank),
-        Self::ArrowLabel(ArrowLabel::None),
-        Self::ShowEvalBar,
-        Self::EvalBarSide(EvalBarSide::Left),
-        Self::EvalBarSide(EvalBarSide::Right),
-        Self::ShowPlayers,
-        Self::ShowOpeningName,
-        Self::OpeningNamePosition(OpeningNamePosition::AboveMoves),
-        Self::OpeningNamePosition(OpeningNamePosition::BelowMoves),
-        Self::ShowEngineStats,
-        Self::ToggleAnalysis,
-        Self::WholeGameAnalysis,
-        Self::RemoveAutoAnnotations,
-        Self::ToggleEngineIoLog,
-        Self::OpenEngineIoLog,
-        Self::PlayEngineLine(0),
-        Self::PlayEngineLine(1),
-        Self::PlayEngineLine(2),
-        Self::PlayEngineLine(3),
-        Self::ExcludeTopSearchMove,
-        Self::ClearSearchFocus,
-        Self::ShowThreat,
-        Self::FirstMove,
-        Self::PrevMove,
-        Self::NextMove,
-        Self::LastMove,
-        Self::PrevVariation,
-        Self::NextVariation,
-        Self::VariationBranchPoint,
-        Self::ReturnToMainLine,
-        Self::PrevMistake,
-        Self::NextMistake,
-        Self::PrevGame,
-        Self::NextGame,
-        Self::PromoteVariation,
-        Self::PromoteToMainLine,
-        Self::DeleteFromHere,
-        Self::ShortcutHelp,
-        Self::About,
-    ];
-
-    /// Stable string identifier passed from Slint `MenuItem.activated` callbacks.
-    pub const fn as_id(self) -> &'static str {
-        match self {
-            Self::NewGame => "new-game",
-            Self::SetupPosition => "setup-position",
-            Self::OpenPgn => "open-pgn",
-            Self::ImportLink => "import-link",
-            Self::ImportImage => "import-image",
-            Self::SavePgn => "save-pgn",
-            Self::SavePgnAs => "save-pgn-as",
-            Self::ChooseGame => "choose-game",
-            Self::Undo => "undo",
-            Self::Redo => "redo",
-            Self::CopyFen => "copy-fen",
-            Self::CopyPgn => "copy-pgn",
-            Self::SmartPaste => "smart-paste",
-            Self::Preferences => "preferences",
-            Self::FlipBoard => "flip-board",
-            Self::ClearDrawings => "clear-drawings",
-            Self::ShowEngineArrows => "show-engine-arrows",
-            Self::ShowNextMoveArrow => "show-next-move-arrow",
-            Self::ArrowStyle(style) => match style {
-                ArrowStyle::Minimal => "arrow-style-minimal",
-                ArrowStyle::Nibbler => "arrow-style-nibbler",
-                ArrowStyle::Classic => "arrow-style-classic",
-            },
-            Self::ArrowLabel(label) => match label {
-                ArrowLabel::Score => "arrow-label-score",
-                ArrowLabel::Winrate => "arrow-label-winrate",
-                ArrowLabel::Visits => "arrow-label-visits",
-                ArrowLabel::Policy => "arrow-label-policy",
-                ArrowLabel::Rank => "arrow-label-rank",
-                ArrowLabel::None => "arrow-label-none",
-            },
-            Self::ShowEvalBar => "show-eval-bar",
-            Self::EvalBarSide(side) => match side {
-                EvalBarSide::Left => "eval-bar-left",
-                EvalBarSide::Right => "eval-bar-right",
-            },
-            Self::ShowPlayers => "show-players",
-            Self::ShowOpeningName => "show-opening-name",
-            Self::OpeningNamePosition(pos) => match pos {
-                OpeningNamePosition::AboveMoves => "opening-name-above",
-                OpeningNamePosition::BelowMoves => "opening-name-below",
-            },
-            Self::ShowEngineStats => "show-engine-stats",
-            Self::ToggleAnalysis => "toggle-analysis",
-            Self::WholeGameAnalysis => "whole-game-analysis",
-            Self::RemoveAutoAnnotations => "remove-auto-annotations",
-            Self::ToggleEngineIoLog => "toggle-engine-io-log",
-            Self::OpenEngineIoLog => "open-engine-io-log",
-            Self::PlayEngineLine(rank) => match rank {
-                0 => "play-engine-line-1",
-                1 => "play-engine-line-2",
-                2 => "play-engine-line-3",
-                _ => "play-engine-line-4",
-            },
-            Self::ExcludeTopSearchMove => "exclude-top-search-move",
-            Self::ClearSearchFocus => "clear-search-focus",
-            Self::ShowThreat => "show-threat",
-            Self::FirstMove => "first-move",
-            Self::PrevMove => "prev-move",
-            Self::NextMove => "next-move",
-            Self::LastMove => "last-move",
-            Self::PrevVariation => "prev-variation",
-            Self::NextVariation => "next-variation",
-            Self::VariationBranchPoint => "variation-branch-point",
-            Self::ReturnToMainLine => "return-to-main-line",
-            Self::PrevMistake => "prev-mistake",
-            Self::NextMistake => "next-mistake",
-            Self::PrevGame => "prev-game",
-            Self::NextGame => "next-game",
-            Self::PromoteVariation => "promote-variation",
-            Self::PromoteToMainLine => "promote-to-main-line",
-            Self::DeleteFromHere => "delete-from-here",
-            Self::ShortcutHelp => "shortcut-help",
-            Self::About => "about",
-        }
+impl MenuEntry {
+    fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
-    /// Resolve a Slint menu command identifier back into a [`MenuCommand`].
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "new-game" => Some(Self::NewGame),
-            "setup-position" => Some(Self::SetupPosition),
-            "open-pgn" => Some(Self::OpenPgn),
-            "import-link" => Some(Self::ImportLink),
-            "import-image" => Some(Self::ImportImage),
-            "save-pgn" => Some(Self::SavePgn),
-            "save-pgn-as" => Some(Self::SavePgnAs),
-            "choose-game" => Some(Self::ChooseGame),
-            "undo" => Some(Self::Undo),
-            "redo" => Some(Self::Redo),
-            "copy-fen" => Some(Self::CopyFen),
-            "copy-pgn" => Some(Self::CopyPgn),
-            "smart-paste" => Some(Self::SmartPaste),
-            "preferences" => Some(Self::Preferences),
-            "flip-board" => Some(Self::FlipBoard),
-            "clear-drawings" => Some(Self::ClearDrawings),
-            "show-engine-arrows" => Some(Self::ShowEngineArrows),
-            "show-next-move-arrow" => Some(Self::ShowNextMoveArrow),
-            "arrow-style-minimal" => Some(Self::ArrowStyle(ArrowStyle::Minimal)),
-            "arrow-style-nibbler" => Some(Self::ArrowStyle(ArrowStyle::Nibbler)),
-            "arrow-style-classic" => Some(Self::ArrowStyle(ArrowStyle::Classic)),
-            "arrow-label-score" => Some(Self::ArrowLabel(ArrowLabel::Score)),
-            "arrow-label-winrate" => Some(Self::ArrowLabel(ArrowLabel::Winrate)),
-            "arrow-label-visits" => Some(Self::ArrowLabel(ArrowLabel::Visits)),
-            "arrow-label-policy" => Some(Self::ArrowLabel(ArrowLabel::Policy)),
-            "arrow-label-rank" => Some(Self::ArrowLabel(ArrowLabel::Rank)),
-            "arrow-label-none" => Some(Self::ArrowLabel(ArrowLabel::None)),
-            "show-eval-bar" => Some(Self::ShowEvalBar),
-            "eval-bar-left" => Some(Self::EvalBarSide(EvalBarSide::Left)),
-            "eval-bar-right" => Some(Self::EvalBarSide(EvalBarSide::Right)),
-            "show-players" => Some(Self::ShowPlayers),
-            "show-opening-name" => Some(Self::ShowOpeningName),
-            "opening-name-above" => {
-                Some(Self::OpeningNamePosition(OpeningNamePosition::AboveMoves))
-            }
-            "opening-name-below" => {
-                Some(Self::OpeningNamePosition(OpeningNamePosition::BelowMoves))
-            }
-            "show-engine-stats" => Some(Self::ShowEngineStats),
-            "toggle-analysis" => Some(Self::ToggleAnalysis),
-            "whole-game-analysis" => Some(Self::WholeGameAnalysis),
-            "remove-auto-annotations" => Some(Self::RemoveAutoAnnotations),
-            "toggle-engine-io-log" => Some(Self::ToggleEngineIoLog),
-            "open-engine-io-log" => Some(Self::OpenEngineIoLog),
-            "play-engine-line-1" => Some(Self::PlayEngineLine(0)),
-            "play-engine-line-2" => Some(Self::PlayEngineLine(1)),
-            "play-engine-line-3" => Some(Self::PlayEngineLine(2)),
-            "play-engine-line-4" => Some(Self::PlayEngineLine(3)),
-            "exclude-top-search-move" => Some(Self::ExcludeTopSearchMove),
-            "clear-search-focus" => Some(Self::ClearSearchFocus),
-            "show-threat" => Some(Self::ShowThreat),
-            "first-move" => Some(Self::FirstMove),
-            "prev-move" => Some(Self::PrevMove),
-            "next-move" => Some(Self::NextMove),
-            "last-move" => Some(Self::LastMove),
-            "prev-variation" => Some(Self::PrevVariation),
-            "next-variation" => Some(Self::NextVariation),
-            "variation-branch-point" => Some(Self::VariationBranchPoint),
-            "return-to-main-line" => Some(Self::ReturnToMainLine),
-            "prev-mistake" => Some(Self::PrevMistake),
-            "next-mistake" => Some(Self::NextMistake),
-            "prev-game" => Some(Self::PrevGame),
-            "next-game" => Some(Self::NextGame),
-            "promote-variation" => Some(Self::PromoteVariation),
-            "promote-to-main-line" => Some(Self::PromoteToMainLine),
-            "delete-from-here" => Some(Self::DeleteFromHere),
-            "shortcut-help" => Some(Self::ShortcutHelp),
-            "about" => Some(Self::About),
-            _ => None,
-        }
+    fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
     }
 
-    /// Convert this menu command into the unified [`Action`] handled by [`AppState::apply`].
-    pub const fn to_action(self) -> Action {
-        match self {
-            Self::NewGame => Action::NewGame,
-            Self::SetupPosition => Action::OpenBoardEditor,
-            Self::OpenPgn => Action::OpenPgn,
-            Self::ImportLink => Action::OpenLinkImport,
-            Self::ImportImage => Action::ImportImage,
-            Self::SavePgn => Action::SavePgn,
-            Self::SavePgnAs => Action::SavePgnAs,
-            Self::ChooseGame => Action::OpenGamePicker,
-            Self::Undo => Action::Undo,
-            Self::Redo => Action::Redo,
-            Self::CopyFen => Action::CopyFen,
-            Self::CopyPgn => Action::CopyPgn,
-            Self::SmartPaste => Action::SmartPaste,
-            Self::Preferences => Action::OpenPreferences,
-            Self::FlipBoard => Action::FlipBoard,
-            Self::ClearDrawings => Action::ClearDrawings,
-            Self::ShowEngineArrows => Action::ToggleArrows,
-            Self::ShowNextMoveArrow => Action::ToggleNextMoveArrow,
-            Self::ArrowStyle(style) => Action::SetArrowStyle(style),
-            Self::ArrowLabel(label) => Action::SetArrowLabel(label),
-            Self::ShowEvalBar => Action::ToggleEvalBar,
-            Self::EvalBarSide(side) => Action::SetEvalBarSide(side),
-            Self::ShowPlayers => Action::TogglePlayers,
-            Self::ShowOpeningName => Action::ToggleOpeningName,
-            Self::OpeningNamePosition(pos) => Action::SetOpeningNamePosition(pos),
-            Self::ShowEngineStats => Action::ToggleEngineStats,
-            Self::ToggleAnalysis => Action::ToggleAnalysis,
-            Self::WholeGameAnalysis => Action::OpenGameAnalysis,
-            Self::RemoveAutoAnnotations => Action::RemoveAutoAnnotations,
-            Self::ToggleEngineIoLog => Action::ToggleEngineIoLog,
-            Self::OpenEngineIoLog => Action::OpenEngineIoLog,
-            Self::PlayEngineLine(rank) => Action::PlayEngineLine(rank as usize),
-            Self::ExcludeTopSearchMove => Action::ExcludeTopSearchMove,
-            Self::ClearSearchFocus => Action::ClearSearchFocus,
-            Self::ShowThreat => Action::ToggleThreat,
-            Self::FirstMove => Action::FirstMove,
-            Self::PrevMove => Action::PrevMove,
-            Self::NextMove => Action::NextMove,
-            Self::LastMove => Action::LastMove,
-            Self::PrevVariation => Action::PrevVariation,
-            Self::NextVariation => Action::NextVariation,
-            Self::VariationBranchPoint => Action::VariationBranchPoint,
-            Self::ReturnToMainLine => Action::ReturnToMainLine,
-            Self::PrevMistake => Action::PrevMistake,
-            Self::NextMistake => Action::NextMistake,
-            Self::PrevGame => Action::PrevGame,
-            Self::NextGame => Action::NextGame,
-            Self::PromoteVariation => Action::PromoteVariation,
-            Self::PromoteToMainLine => Action::PromoteToMainLine,
-            Self::DeleteFromHere => Action::DeleteFromHere,
-            Self::ShortcutHelp => Action::ToggleShortcutHelp,
-            Self::About => Action::OpenAbout,
+    /// Off while `paused`, and then without its shortcut.
+    fn paused(mut self, paused: bool) -> Self {
+        if paused {
+            self.enabled = false;
+            self.shortcut = None;
         }
+        self
+    }
+}
+
+/// Entries between two separators, followed by submenus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuGroup {
+    pub entries: Vec<MenuEntry>,
+    pub submenus: Vec<Submenu>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Submenu {
+    pub title: &'static str,
+    pub entries: Vec<MenuEntry>,
+}
+
+/// One menu of the menu bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Menu {
+    pub title: &'static str,
+    pub groups: Vec<MenuGroup>,
+}
+
+impl Menu {
+    /// Every entry, including those in submenus.
+    pub fn into_entries(self) -> impl Iterator<Item = MenuEntry> {
+        self.groups.into_iter().flat_map(|group| {
+            let submenus = group.submenus.into_iter().flat_map(|menu| menu.entries);
+            group.entries.into_iter().chain(submenus)
+        })
+    }
+}
+
+/// The menu bar for the current state. `can_exclude_top_move`: the engine panel shows a line to
+/// exclude.
+#[must_use]
+pub fn menu_bar(
+    state: &AppState,
+    keymap: &Keymap,
+    config: &AppConfig,
+    can_exclude_top_move: bool,
+) -> Vec<Menu> {
+    let tree = state.tree();
+    let current = state.current_node_id();
+    let at_root = current == tree.root();
+    let in_variation = matches!(tree.variation_entry(current), Ok(Some(_)));
+    let many_games = state.game_count() > 1;
+    // A retry session turns off engine lines, threats, and navigation.
+    let retrying = state.retry().is_some();
+    let can_go_back = !retrying && !at_root;
+    let can_go_forward = !retrying && matches!(tree.main_child(current), Ok(Some(_)));
+    let has_prev_variation = !retrying && matches!(tree.prev_variation(current), Ok(Some(_)));
+    let has_next_variation = !retrying && matches!(tree.next_variation(current), Ok(Some(_)));
+    let has_drawings = !retrying && !state.current_annotations().drawings.is_empty();
+
+    let item = |id: &str, title: &str, action: Action| MenuEntry {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        enabled: true,
+        checked: None,
+        shortcut: keymap.binding_for(&action).cloned(),
+        action: Some(action),
+    };
+
+    let styles = ArrowStyle::ALL.map(|style| {
+        let id = format!("arrow-style-{}", style.as_toml_str());
+        item(&id, style.title(), Action::SetArrowStyle(style)).checked(style == state.arrow_style())
+    });
+    let labels = ArrowLabel::ALL.map(|label| {
+        let id = format!("arrow-label-{}", label.as_toml_str());
+        item(&id, label.title(), Action::SetArrowLabel(label)).checked(label == state.arrow_label())
+    });
+    let bar_sides = [
+        ("eval-bar-left", EvalBarSide::Left),
+        ("eval-bar-right", EvalBarSide::Right),
+    ]
+    .map(|(id, side)| {
+        item(id, side.title(), Action::SetEvalBarSide(side)).checked(side == state.eval_bar_side())
+    });
+    let opening_positions = [
+        ("opening-name-above", OpeningNamePosition::AboveMoves),
+        ("opening-name-below", OpeningNamePosition::BelowMoves),
+    ]
+    .map(|(id, position)| {
+        item(
+            id,
+            position.title(),
+            Action::SetOpeningNamePosition(position),
+        )
+        .checked(position == state.opening_name_position())
+    });
+
+    let active_engine = config.active_engine_profile().map(|engine| &engine.id);
+    let mut engines: Vec<MenuEntry> = config
+        .engines
+        .iter()
+        .map(|engine| {
+            let id = format!("engine:{}", engine.id);
+            let action = Action::SelectEngine(engine.id.clone());
+            item(&id, engine.display_name(), action).checked(Some(&engine.id) == active_engine)
+        })
+        .collect();
+    if engines.is_empty() {
+        engines.push(MenuEntry {
+            id: String::new(),
+            title: "No engines configured".to_owned(),
+            action: None,
+            enabled: false,
+            checked: None,
+            shortcut: None,
+        });
     }
 
-    /// Human-readable menu item title (without shortcut suffix).
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::NewGame => "New Game",
-            Self::SetupPosition => "Setup Position...",
-            Self::OpenPgn => "Open PGN...",
-            Self::ImportLink => "Import from Link...",
-            Self::ImportImage => "Import Position from Image...",
-            Self::SavePgn => "Save PGN",
-            Self::SavePgnAs => "Save PGN As...",
-            Self::ChooseGame => "Choose Game...",
-            Self::Undo => "Undo",
-            Self::Redo => "Redo",
-            Self::CopyFen => "Copy FEN",
-            Self::CopyPgn => "Copy PGN",
-            Self::SmartPaste => "Smart Paste",
-            Self::Preferences => "Preferences...",
-            Self::FlipBoard => "Flip Board",
-            Self::ClearDrawings => "Clear Drawings",
-            Self::ShowEngineArrows => "Engine Arrows",
-            Self::ShowNextMoveArrow => "Played-Move Arrow",
-            Self::ArrowStyle(style) => style.title(),
-            Self::ArrowLabel(label) => label.title(),
-            Self::ShowEvalBar => "Evaluation Bar",
-            Self::EvalBarSide(side) => side.title(),
-            Self::ShowPlayers => "Show Players & Clocks",
-            Self::ShowOpeningName => "Opening Name",
-            Self::OpeningNamePosition(pos) => pos.title(),
-            Self::ShowEngineStats => "Lc0 Statistics",
-            Self::ToggleAnalysis => "Analyse",
-            Self::WholeGameAnalysis => "Whole-Game Analysis...",
-            Self::RemoveAutoAnnotations => "Remove Auto-Annotations",
-            Self::ToggleEngineIoLog => "Log Engine I/O",
-            Self::OpenEngineIoLog => "Engine I/O Log...",
-            Self::PlayEngineLine(rank) => match rank {
-                0 => "Play Best Move",
-                1 => "Play 2nd Line",
-                2 => "Play 3rd Line",
-                _ => "Play 4th Line",
-            },
-            Self::ExcludeTopSearchMove => "Exclude Top Move",
-            Self::ClearSearchFocus => "Clear Move Filter",
-            Self::ShowThreat => "Show Threat",
-            Self::FirstMove => "First Move",
-            Self::PrevMove => "Previous Move",
-            Self::NextMove => "Next Move",
-            Self::LastMove => "Last Move",
-            Self::PrevVariation => "Previous Variation",
-            Self::NextVariation => "Next Variation",
-            Self::VariationBranchPoint => "Variation Branch Point",
-            Self::ReturnToMainLine => "Return to Main Line",
-            Self::PrevMistake => "Previous Mistake",
-            Self::NextMistake => "Next Mistake",
-            Self::PrevGame => "Previous Game",
-            Self::NextGame => "Next Game",
-            Self::PromoteVariation => "Promote Variation",
-            Self::PromoteToMainLine => "Promote to Main Line",
-            Self::DeleteFromHere => "Delete From Here",
-            Self::ShortcutHelp => "Keyboard Shortcuts",
-            Self::About => "About Luft",
-        }
-    }
+    vec![
+        menu(
+            "File",
+            [
+                group([
+                    item("new-game", "New Game", Action::NewGame),
+                    item(
+                        "setup-position",
+                        "Setup Position...",
+                        Action::OpenBoardEditor,
+                    ),
+                    item("open-pgn", "Open PGN...", Action::OpenPgn),
+                    item("import-link", "Import from Link...", Action::OpenLinkImport),
+                    item(
+                        "import-image",
+                        "Import Position from Image...",
+                        Action::ImportImage,
+                    ),
+                    item("save-pgn", "Save PGN", Action::SavePgn),
+                    item("save-pgn-as", "Save PGN As...", Action::SavePgnAs),
+                ]),
+                group([
+                    item("choose-game", "Choose Game...", Action::OpenGamePicker)
+                        .enabled(many_games),
+                ]),
+            ],
+        ),
+        menu(
+            "Edit",
+            [
+                group([
+                    item("undo", "Undo", Action::Undo).enabled(state.can_undo()),
+                    item("redo", "Redo", Action::Redo).enabled(state.can_redo()),
+                ]),
+                group([
+                    item("copy-fen", "Copy FEN", Action::CopyFen),
+                    item("copy-pgn", "Copy PGN", Action::CopyPgn),
+                ]),
+                group([item("smart-paste", "Smart Paste", Action::SmartPaste)]),
+                group([item(
+                    "preferences",
+                    "Preferences...",
+                    Action::OpenPreferences,
+                )]),
+            ],
+        ),
+        menu(
+            "View",
+            [
+                group([
+                    item("flip-board", "Flip Board", Action::FlipBoard)
+                        .checked(state.board_flipped()),
+                    item("clear-drawings", "Clear Drawings", Action::ClearDrawings)
+                        .enabled(has_drawings),
+                ]),
+                group([
+                    item("show-engine-arrows", "Engine Arrows", Action::ToggleArrows)
+                        .checked(state.show_engine_arrows()),
+                    item(
+                        "show-next-move-arrow",
+                        "Played-Move Arrow",
+                        Action::ToggleNextMoveArrow,
+                    )
+                    .checked(state.show_next_move_arrow()),
+                ])
+                .submenu("Arrow Style", styles)
+                .submenu("Arrow Labels", labels),
+                group([
+                    item("show-eval-bar", "Evaluation Bar", Action::ToggleEvalBar)
+                        .checked(state.show_eval_bar()),
+                ])
+                .submenu("Evaluation Bar Side", bar_sides),
+                group([item(
+                    "show-players",
+                    "Show Players & Clocks",
+                    Action::TogglePlayers,
+                )
+                .checked(state.show_players())]),
+                group([item(
+                    "show-opening-name",
+                    "Opening Name",
+                    Action::ToggleOpeningName,
+                )
+                .checked(state.show_opening_name())])
+                .submenu("Opening Name Position", opening_positions),
+                group([item(
+                    "show-engine-stats",
+                    "Lc0 Statistics",
+                    Action::ToggleEngineStats,
+                )
+                .checked(state.show_engine_stats())]),
+            ],
+        ),
+        menu(
+            "Engine",
+            [
+                group([
+                    item("toggle-analysis", "Analyse", Action::ToggleAnalysis)
+                        .checked(state.analysis_enabled())
+                        .paused(retrying),
+                    item(
+                        "whole-game-analysis",
+                        "Whole-Game Analysis...",
+                        Action::OpenGameAnalysis,
+                    ),
+                    item(
+                        "remove-auto-annotations",
+                        "Remove Auto-Annotations",
+                        Action::RemoveAutoAnnotations,
+                    )
+                    .enabled(state.has_auto_annotations()),
+                ]),
+                group([
+                    item(
+                        "play-engine-line-1",
+                        "Play Best Move",
+                        Action::PlayEngineLine(0),
+                    )
+                    .paused(retrying),
+                    item(
+                        "play-engine-line-2",
+                        "Play 2nd Line",
+                        Action::PlayEngineLine(1),
+                    )
+                    .paused(retrying),
+                    item(
+                        "play-engine-line-3",
+                        "Play 3rd Line",
+                        Action::PlayEngineLine(2),
+                    )
+                    .paused(retrying),
+                    item(
+                        "play-engine-line-4",
+                        "Play 4th Line",
+                        Action::PlayEngineLine(3),
+                    )
+                    .paused(retrying),
+                ]),
+                group([
+                    item(
+                        "exclude-top-search-move",
+                        "Exclude Top Move",
+                        Action::ExcludeTopSearchMove,
+                    )
+                    .enabled(can_exclude_top_move),
+                    item(
+                        "clear-search-focus",
+                        "Clear Move Filter",
+                        Action::ClearSearchFocus,
+                    )
+                    .enabled(state.search_focus().is_active()),
+                    item("show-threat", "Show Threat", Action::ToggleThreat)
+                        .checked(state.show_threat())
+                        .paused(retrying),
+                ]),
+                group(engines),
+                group([
+                    item(
+                        "toggle-engine-io-log",
+                        "Log Engine I/O",
+                        Action::ToggleEngineIoLog,
+                    )
+                    .checked(state.engine_io_logging()),
+                    item(
+                        "open-engine-io-log",
+                        "Engine I/O Log...",
+                        Action::OpenEngineIoLog,
+                    ),
+                ]),
+            ],
+        ),
+        menu(
+            "Navigate",
+            [
+                group([
+                    item("first-move", "First Move", Action::FirstMove).enabled(can_go_back),
+                    item("prev-move", "Previous Move", Action::PrevMove).enabled(can_go_back),
+                    item("next-move", "Next Move", Action::NextMove).enabled(can_go_forward),
+                    item("last-move", "Last Move", Action::LastMove).enabled(can_go_forward),
+                ]),
+                group([
+                    item(
+                        "prev-variation",
+                        "Previous Variation",
+                        Action::PrevVariation,
+                    )
+                    .enabled(has_prev_variation),
+                    item("next-variation", "Next Variation", Action::NextVariation)
+                        .enabled(has_next_variation),
+                ]),
+                group([
+                    item(
+                        "variation-branch-point",
+                        "Variation Branch Point",
+                        Action::VariationBranchPoint,
+                    )
+                    .enabled(in_variation),
+                    item(
+                        "return-to-main-line",
+                        "Return to Main Line",
+                        Action::ReturnToMainLine,
+                    )
+                    .enabled(in_variation),
+                ]),
+                group([
+                    item("prev-mistake", "Previous Mistake", Action::PrevMistake).paused(retrying),
+                    item("next-mistake", "Next Mistake", Action::NextMistake).paused(retrying),
+                ]),
+                group([
+                    item("prev-game", "Previous Game", Action::PrevGame).enabled(many_games),
+                    item("next-game", "Next Game", Action::NextGame).enabled(many_games),
+                ]),
+            ],
+        ),
+        menu(
+            "Variations",
+            [
+                group([
+                    item(
+                        "promote-variation",
+                        "Promote Variation",
+                        Action::PromoteVariation,
+                    )
+                    .enabled(in_variation),
+                    item(
+                        "promote-to-main-line",
+                        "Promote to Main Line",
+                        Action::PromoteToMainLine,
+                    )
+                    .enabled(in_variation),
+                ]),
+                group([item(
+                    "delete-from-here",
+                    "Delete From Here",
+                    Action::DeleteFromHere,
+                )
+                .enabled(!at_root)]),
+            ],
+        ),
+        menu(
+            "Help",
+            [
+                group([item(
+                    "shortcut-help",
+                    "Keyboard Shortcuts",
+                    Action::ToggleShortcutHelp,
+                )]),
+                group([item("about", "About Luft", Action::OpenAbout)]),
+            ],
+        ),
+    ]
+}
 
-    /// Format the menu title with its active shortcut label from `keymap` (e.g. `"New Game\tCtrl+N"`
-    /// or `"Flip Board (F)"`), falling back to [`Self::title`] if unbound.
-    pub fn shortcut_label(self, keymap: &Keymap, is_macos: bool) -> Option<String> {
-        keymap
-            .chord_for(&self.to_action())
-            .map(|chord| chord.display_label(is_macos))
-    }
+fn menu(title: &'static str, groups: impl Into<Vec<MenuGroup>>) -> Menu {
+    let groups = groups.into();
+    debug_assert!(
+        groups.len() <= MAX_MENU_GROUPS,
+        "too many groups in {title}"
+    );
+    Menu { title, groups }
+}
 
-    /// Whether this command is currently actionable given `menu_state`.
-    pub const fn is_enabled(self, menu_state: &MenuState) -> bool {
-        match self {
-            Self::NewGame
-            | Self::SetupPosition
-            | Self::OpenPgn
-            | Self::ImportLink
-            | Self::ImportImage
-            | Self::SavePgn
-            | Self::SavePgnAs
-            | Self::CopyFen
-            | Self::CopyPgn
-            | Self::SmartPaste
-            | Self::Preferences
-            | Self::FlipBoard
-            | Self::ShowEngineArrows
-            | Self::ShowNextMoveArrow
-            | Self::ArrowStyle(_)
-            | Self::ArrowLabel(_)
-            | Self::ShowEvalBar
-            | Self::EvalBarSide(_)
-            | Self::ShowPlayers
-            | Self::ShowOpeningName
-            | Self::OpeningNamePosition(_)
-            | Self::ShowEngineStats
-            | Self::WholeGameAnalysis
-            | Self::ToggleEngineIoLog
-            | Self::OpenEngineIoLog
-            | Self::ShortcutHelp
-            | Self::About => true,
-            Self::ToggleAnalysis
-            | Self::PlayEngineLine(_)
-            | Self::ExcludeTopSearchMove
-            | Self::ShowThreat
-            | Self::PrevMistake
-            | Self::NextMistake => !menu_state.retrying,
-            Self::Undo => menu_state.can_undo,
-            Self::Redo => menu_state.can_redo,
-            Self::ClearSearchFocus => menu_state.has_search_focus,
-            Self::RemoveAutoAnnotations => menu_state.has_auto_annotations,
-            Self::ChooseGame | Self::PrevGame | Self::NextGame => menu_state.has_multiple_games,
-            Self::ClearDrawings => menu_state.has_drawings,
-            Self::FirstMove | Self::PrevMove => menu_state.can_go_back,
-            Self::NextMove | Self::LastMove => menu_state.can_go_forward,
-            Self::PrevVariation => menu_state.can_prev_variation,
-            Self::NextVariation => menu_state.can_next_variation,
-            Self::VariationBranchPoint
-            | Self::ReturnToMainLine
-            | Self::PromoteVariation
-            | Self::PromoteToMainLine => menu_state.is_in_variation,
-            Self::DeleteFromHere => menu_state.can_delete_from_here,
-        }
+fn group(entries: impl Into<Vec<MenuEntry>>) -> MenuGroup {
+    MenuGroup {
+        entries: entries.into(),
+        submenus: Vec::new(),
+    }
+}
+
+impl MenuGroup {
+    fn submenu(mut self, title: &'static str, entries: impl Into<Vec<MenuEntry>>) -> Self {
+        self.submenus.push(Submenu {
+            title,
+            entries: entries.into(),
+        });
+        self
     }
 }
 
@@ -652,322 +602,228 @@ impl AnalysisContextCommand {
     }
 }
 
-/// Presentational menu state projected from [`AppState`] for Slint's `MenuBar`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MenuState {
-    pub has_multiple_games: bool,
-    pub board_flipped: bool,
-    pub can_undo: bool,
-    pub can_redo: bool,
-    pub has_drawings: bool,
-    pub has_auto_annotations: bool,
-    pub analysis_enabled: bool,
-    pub has_search_focus: bool,
-    pub show_threat: bool,
-    pub engine_io_logging: bool,
-    pub show_engine_arrows: bool,
-    pub show_next_move_arrow: bool,
-    pub arrow_style: ArrowStyle,
-    pub arrow_label: ArrowLabel,
-    pub show_eval_bar: bool,
-    pub eval_bar_side: EvalBarSide,
-    pub show_players: bool,
-    pub show_opening_name: bool,
-    pub opening_name_position: OpeningNamePosition,
-    pub show_engine_stats: bool,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-    pub can_prev_variation: bool,
-    pub can_next_variation: bool,
-    pub is_in_variation: bool,
-    pub can_delete_from_here: bool,
-    /// A retry session is running: engine lines, threats, and navigation are off.
-    pub retrying: bool,
-}
-
-/// Project enabled and checked states for the top-level `MenuBar` from `state`.
-pub fn project_menu_state(state: &AppState) -> MenuState {
-    let tree = state.tree();
-    let current = state.current_node_id();
-    let is_at_root = current == tree.root();
-    let retrying = state.retry().is_some();
-
-    MenuState {
-        has_multiple_games: state.game_count() > 1,
-        board_flipped: state.board_flipped(),
-        can_undo: state.can_undo(),
-        can_redo: state.can_redo(),
-        has_drawings: !retrying && !state.current_annotations().drawings.is_empty(),
-        has_auto_annotations: state.has_auto_annotations(),
-        analysis_enabled: state.analysis_enabled(),
-        has_search_focus: state.search_focus().is_active(),
-        show_threat: state.show_threat(),
-        engine_io_logging: state.engine_io_logging(),
-        show_engine_arrows: state.show_engine_arrows(),
-        show_next_move_arrow: state.show_next_move_arrow(),
-        arrow_style: state.arrow_style(),
-        arrow_label: state.arrow_label(),
-        show_eval_bar: state.show_eval_bar(),
-        eval_bar_side: state.eval_bar_side(),
-        show_players: state.show_players(),
-        show_opening_name: state.show_opening_name(),
-        opening_name_position: state.opening_name_position(),
-        show_engine_stats: state.show_engine_stats(),
-        can_go_back: !retrying && !is_at_root,
-        can_go_forward: !retrying && tree.main_child(current).ok().flatten().is_some(),
-        can_prev_variation: !retrying && tree.prev_variation(current).ok().flatten().is_some(),
-        can_next_variation: !retrying && tree.next_variation(current).ok().flatten().is_some(),
-        is_in_variation: tree.variation_entry(current).ok().flatten().is_some(),
-        can_delete_from_here: !is_at_root,
-        retrying,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
 
+    fn entries(state: &AppState) -> Vec<MenuEntry> {
+        menu_bar(state, &Keymap::default(), &AppConfig::default(), false)
+            .into_iter()
+            .flat_map(Menu::into_entries)
+            .collect()
+    }
+
+    fn entry(state: &AppState, id: &str) -> MenuEntry {
+        let entry = entries(state).into_iter().find(|entry| entry.id == id);
+        entry.unwrap_or_else(|| panic!("no menu entry {id}"))
+    }
+
+    /// Those of `ids` that can be chosen.
+    fn enabled<'a>(state: &AppState, ids: &[&'a str]) -> Vec<&'a str> {
+        let all = ids.iter().copied();
+        all.filter(|id| entry(state, id).enabled).collect()
+    }
+
+    const TREE_ENTRIES: [&str; 11] = [
+        "first-move",
+        "prev-move",
+        "next-move",
+        "last-move",
+        "prev-variation",
+        "next-variation",
+        "variation-branch-point",
+        "return-to-main-line",
+        "promote-variation",
+        "promote-to-main-line",
+        "delete-from-here",
+    ];
+
     #[test]
-    fn menu_command_ids_round_trip_and_match_keymap_actions() {
-        let keymap = Keymap::default();
-        let mut seen_ids = HashSet::new();
-        let mut seen_actions = HashSet::new();
-
-        for cmd in MenuCommand::ALL {
-            let id = cmd.as_id();
-            assert!(seen_ids.insert(id), "duplicate menu command id: {id}");
-            assert_eq!(MenuCommand::from_id(id), Some(cmd));
-
-            let action = cmd.to_action();
+    fn no_id_or_action_appears_twice() {
+        let state = AppState::new();
+        let (mut ids, mut actions) = (HashSet::new(), HashSet::new());
+        for entry in entries(&state) {
+            assert!(ids.insert(entry.id.clone()), "two entries {}", entry.id);
             assert!(
-                seen_actions.insert(format!("{action:?}")),
-                "duplicate action mapped by menu: {action:?}"
+                actions.insert(format!("{:?}", entry.action)),
+                "two entries for {:?}",
+                entry.action
             );
-
-            // Menu-only commands have no default shortcut; all others do.
-            if matches!(
-                cmd,
-                MenuCommand::ImportLink
-                    | MenuCommand::ImportImage
-                    | MenuCommand::ChooseGame
-                    | MenuCommand::ShowEngineStats
-                    | MenuCommand::ShowNextMoveArrow
-                    | MenuCommand::ArrowStyle(_)
-                    | MenuCommand::ArrowLabel(_)
-                    | MenuCommand::EvalBarSide(_)
-                    | MenuCommand::ShowPlayers
-                    | MenuCommand::ShowOpeningName
-                    | MenuCommand::OpeningNamePosition(_)
-                    | MenuCommand::RemoveAutoAnnotations
-                    | MenuCommand::ToggleEngineIoLog
-                    | MenuCommand::OpenEngineIoLog
-                    | MenuCommand::About
-            ) {
-                assert_eq!(cmd.shortcut_label(&keymap, false), None);
-            } else {
-                let chord = keymap.chord_for(&action).unwrap_or_else(|| {
-                    panic!("expected default shortcut for menu command {cmd:?}")
-                });
-                assert_eq!(keymap.lookup(chord, false), Some(&action));
-                assert_eq!(
-                    cmd.shortcut_label(&keymap, false),
-                    Some(chord.display_label(false))
-                );
-            }
         }
-
-        assert_eq!(MenuCommand::from_id("nonexistent-command"), None);
     }
 
     #[test]
-    fn menu_state_tracks_navigation_variations_and_flip_across_tree() {
-        let mut state = AppState::new();
+    fn engines_follow_the_config() {
+        let engine = |id: &str| crate::config::EngineProfile {
+            id: id.to_owned(),
+            name: format!("Engine {id}"),
+            ..Default::default()
+        };
+        let mut config = AppConfig::default();
+        let engines = |config: &AppConfig| -> Vec<(String, bool, Option<bool>)> {
+            let menus = menu_bar(&AppState::new(), &Keymap::default(), config, false);
+            let entries = menus[3].groups[3].entries.iter();
+            entries
+                .map(|e| (e.title.clone(), e.enabled, e.checked))
+                .collect()
+        };
+        assert_eq!(
+            engines(&config),
+            [("No engines configured".to_owned(), false, None)]
+        );
+        config.engines = vec![engine("a"), engine("b")];
+        config.active_engine = Some("b".to_owned());
+        assert_eq!(
+            engines(&config),
+            [
+                ("Engine a".to_owned(), true, Some(false)),
+                ("Engine b".to_owned(), true, Some(true))
+            ]
+        );
+    }
 
-        // At empty root: only file/edit/flip commands are enabled; ChooseGame & nav/edit are disabled.
-        let root_menu = project_menu_state(&state);
-        assert!(!root_menu.has_multiple_games);
-        assert!(!root_menu.board_flipped);
-        assert!(MenuCommand::NewGame.is_enabled(&root_menu));
-        assert!(MenuCommand::OpenPgn.is_enabled(&root_menu));
-        assert!(MenuCommand::ImportLink.is_enabled(&root_menu));
-        assert!(MenuCommand::ImportImage.is_enabled(&root_menu));
-        assert!(MenuCommand::SavePgn.is_enabled(&root_menu));
-        assert!(MenuCommand::SavePgnAs.is_enabled(&root_menu));
-        assert!(!MenuCommand::ChooseGame.is_enabled(&root_menu));
-        assert!(MenuCommand::CopyFen.is_enabled(&root_menu));
-        assert!(MenuCommand::CopyPgn.is_enabled(&root_menu));
-        assert!(MenuCommand::SmartPaste.is_enabled(&root_menu));
-        assert!(MenuCommand::FlipBoard.is_enabled(&root_menu));
-        assert!(!MenuCommand::ClearDrawings.is_enabled(&root_menu));
-        for cmd in [
-            MenuCommand::FirstMove,
-            MenuCommand::PrevMove,
-            MenuCommand::NextMove,
-            MenuCommand::LastMove,
-            MenuCommand::PrevVariation,
-            MenuCommand::NextVariation,
-            MenuCommand::VariationBranchPoint,
-            MenuCommand::ReturnToMainLine,
-            MenuCommand::PromoteVariation,
-            MenuCommand::PromoteToMainLine,
-            MenuCommand::DeleteFromHere,
-        ] {
-            assert!(
-                !cmd.is_enabled(&root_menu),
-                "{cmd:?} must be disabled at empty root"
-            );
-        }
+    #[test]
+    fn entries_follow_the_position_in_the_game() {
+        let mut state = AppState::new();
+        assert_eq!(enabled(&state, &TREE_ENTRIES), [""; 0]);
+        assert_eq!(
+            enabled(&state, &["undo", "redo", "choose-game", "clear-drawings"]),
+            [""; 0]
+        );
+        assert_eq!(enabled(&state, &["new-game", "copy-fen"]).len(), 2);
 
         // Build 1. e4 e5 (1... c5 2. Nf3) (1... e6).
-        state.apply(Action::PlaySanMove("e4".to_string()));
-        let e4 = state.current_node_id();
-        state.apply(Action::PlaySanMove("e5".to_string()));
-        let e5 = state.current_node_id();
+        let mut play = |from: Option<NodeId>, san: &str| {
+            if let Some(node) = from {
+                state.apply(Action::SelectNode(node));
+            }
+            state.apply(Action::PlaySanMove(san.to_owned()));
+            state.current_node_id()
+        };
+        let e4 = play(None, "e4");
+        let e5 = play(None, "e5");
+        let c5 = play(Some(e4), "c5");
+        let nf3 = play(None, "Nf3");
+        let e6 = play(Some(e4), "e6");
 
-        state.apply(Action::SelectNode(e4));
-        state.apply(Action::PlaySanMove("c5".to_string()));
-        let c5 = state.current_node_id();
-        state.apply(Action::PlaySanMove("Nf3".to_string()));
-        let nf3 = state.current_node_id();
+        let back = ["first-move", "prev-move"];
+        let forward = ["next-move", "last-move"];
+        let in_variation = [
+            "variation-branch-point",
+            "return-to-main-line",
+            "promote-variation",
+            "promote-to-main-line",
+        ];
+        let delete = ["delete-from-here"];
+        for (node, expected) in [
+            (e5, [&back[..], &["next-variation"], &delete].concat()),
+            (
+                c5,
+                [
+                    &back[..],
+                    &forward,
+                    &["prev-variation", "next-variation"],
+                    &in_variation,
+                    &delete,
+                ]
+                .concat(),
+            ),
+            (nf3, [&back[..], &in_variation, &delete].concat()),
+            (
+                e6,
+                [&back[..], &["prev-variation"], &in_variation, &delete].concat(),
+            ),
+        ] {
+            state.apply(Action::SelectNode(node));
+            assert_eq!(enabled(&state, &TREE_ENTRIES), expected);
+        }
+        assert_eq!(enabled(&state, &["undo", "redo"]), ["undo"]);
 
-        state.apply(Action::SelectNode(e4));
-        state.apply(Action::PlaySanMove("e6".to_string()));
-        let e6 = state.current_node_id();
+        assert_eq!(entry(&state, "flip-board").checked, Some(false));
+        state.apply(Action::FlipBoard);
+        assert_eq!(entry(&state, "flip-board").checked, Some(true));
 
-        // On main-line leaf `1... e5` with sibling variations below it:
-        state.apply(Action::SelectNode(e5));
-        let e5_menu = project_menu_state(&state);
-        assert!(e5_menu.can_go_back);
-        assert!(!e5_menu.can_go_forward);
-        assert!(!e5_menu.can_prev_variation);
-        assert!(e5_menu.can_next_variation);
-        assert!(!e5_menu.is_in_variation);
-        assert!(e5_menu.can_delete_from_here);
+        assert!(!entry(&state, "clear-search-focus").enabled);
+        state.apply(Action::FocusSearchMove("d2d4".to_owned()));
+        assert!(entry(&state, "clear-search-focus").enabled);
+    }
 
-        // On middle sibling variation `1... c5` (has both prev and next variation, plus child Nf3):
-        state.apply(Action::SelectNode(c5));
-        let c5_menu = project_menu_state(&state);
-        assert!(c5_menu.can_go_back);
-        assert!(c5_menu.can_go_forward);
-        assert!(c5_menu.can_prev_variation);
-        assert!(c5_menu.can_next_variation);
-        assert!(c5_menu.is_in_variation);
-        assert!(c5_menu.can_delete_from_here);
-
-        // Deeper inside variation (`2. Nf3`): still in variation, no sibling at ply 3.
-        state.apply(Action::SelectNode(nf3));
-        let nf3_menu = project_menu_state(&state);
-        assert!(nf3_menu.can_go_back);
-        assert!(!nf3_menu.can_go_forward);
-        assert!(!nf3_menu.can_prev_variation);
-        assert!(!nf3_menu.can_next_variation);
-        assert!(nf3_menu.is_in_variation);
-        assert!(MenuCommand::PromoteVariation.is_enabled(&nf3_menu));
-        assert!(MenuCommand::PromoteToMainLine.is_enabled(&nf3_menu));
-        assert!(MenuCommand::VariationBranchPoint.is_enabled(&nf3_menu));
-        assert!(MenuCommand::ReturnToMainLine.is_enabled(&nf3_menu));
-
-        // On last sibling variation `1... e6`: can go prev variation, not next.
-        state.apply(Action::SelectNode(e6));
-        let e6_menu = project_menu_state(&state);
-        assert!(e6_menu.can_prev_variation);
-        assert!(!e6_menu.can_next_variation);
-        assert!(e6_menu.is_in_variation);
-
-        // A retry session turns off engine commands and navigation.
-        let mut retrying = AppState::new();
-        retrying.apply(Action::ApplySmartPaste(
+    #[test]
+    fn a_retry_session_pauses_the_engine_and_navigation() {
+        let mut state = AppState::new();
+        state.apply(Action::ApplySmartPaste(
             "1. e4 f6? { Mistake. e5 was best. } 2. d4 *".to_owned(),
         ));
-        retrying.apply(Action::StartRetry {
+        let paused = [
+            "toggle-analysis",
+            "play-engine-line-1",
+            "show-threat",
+            "next-mistake",
+        ];
+        let start = Action::StartRetry {
             side: luft_core::Color::Black,
             analysed: crate::AnalysedLines::new(),
             has_engine: false,
-        });
-        let retry_menu = project_menu_state(&retrying);
-        for cmd in [
-            MenuCommand::ToggleAnalysis,
-            MenuCommand::PlayEngineLine(0),
-            MenuCommand::ShowThreat,
-            MenuCommand::NextMistake,
-            MenuCommand::PrevMove,
-            MenuCommand::NextMove,
-        ] {
-            assert!(!cmd.is_enabled(&retry_menu), "{cmd:?}");
+        };
+        for id in paused {
+            let entry = entry(&state, id);
+            assert!(entry.enabled && entry.shortcut.is_some(), "{id}");
         }
-        assert!(MenuCommand::FlipBoard.is_enabled(&retry_menu));
-
-        // Flipping board reflects in MenuState.
-        state.apply(MenuCommand::FlipBoard.to_action());
-        assert!(project_menu_state(&state).board_flipped);
+        state.apply(start);
+        for id in paused {
+            let entry = entry(&state, id);
+            assert!(!entry.enabled && entry.shortcut.is_none(), "{id}");
+        }
+        assert_eq!(enabled(&state, &["prev-move", "next-move"]), [""; 0]);
+        assert!(entry(&state, "flip-board").enabled);
     }
 
     #[test]
-    fn menu_commands_and_keyboard_shortcuts_produce_identical_state_transitions() {
+    fn choosing_an_entry_and_pressing_its_shortcut_do_the_same() {
         let keymap = Keymap::default();
         let mut via_menu = AppState::new();
         let mut via_keys = AppState::new();
-
-        // Populate identical games with nested variations.
         for state in [&mut via_menu, &mut via_keys] {
-            state.apply(Action::PlaySanMove("e4".to_string()));
-            let e4 = state.current_node_id();
-            state.apply(Action::PlaySanMove("e5".to_string()));
-            state.apply(Action::PlaySanMove("Nf3".to_string()));
-            state.apply(Action::SelectNode(e4));
-            state.apply(Action::PlaySanMove("c5".to_string()));
-            let c5 = state.current_node_id();
-            state.apply(Action::PlaySanMove("Nf3".to_string()));
-            state.apply(Action::SelectNode(c5));
-            state.apply(Action::PlaySanMove("Nc3".to_string()));
-            state.apply(Action::SelectNode(e4));
-            state.apply(Action::PlaySanMove("e6".to_string()));
+            state.apply(Action::ApplySmartPaste(
+                "1. e4 e5 (1... c5 2. Nf3 (2. Nc3)) (1... e6) 2. Nf3 *".to_owned(),
+            ));
+            state.apply(Action::LastMove);
+            state.apply(Action::PrevMove);
         }
-
-        let sequence = [
-            MenuCommand::PrevVariation,
-            MenuCommand::NextMove,
-            MenuCommand::NextVariation,
-            MenuCommand::PromoteVariation,
-            MenuCommand::VariationBranchPoint,
-            MenuCommand::NextMove,
-            MenuCommand::NextVariation,
-            MenuCommand::PromoteToMainLine,
-            MenuCommand::ReturnToMainLine,
-            MenuCommand::PrevMistake,
-            MenuCommand::NextMistake,
-            MenuCommand::PrevGame,
-            MenuCommand::NextGame,
-            MenuCommand::FlipBoard,
-            MenuCommand::CopyFen,
-            MenuCommand::CopyPgn,
-            MenuCommand::SmartPaste,
-            MenuCommand::OpenPgn,
-            MenuCommand::SavePgn,
-            MenuCommand::FirstMove,
-            MenuCommand::LastMove,
-            MenuCommand::PrevMove,
-            MenuCommand::DeleteFromHere,
-            MenuCommand::NewGame,
-        ];
-
-        for cmd in sequence {
-            let menu_action = cmd.to_action();
-            let chord = keymap
-                .chord_for(&menu_action)
-                .expect("menu command must exist in default keymap");
-            let key_action = keymap
-                .lookup(chord, false)
-                .expect("chord must resolve to action")
-                .clone();
-            assert_eq!(menu_action, key_action);
-
-            let menu_effects = via_menu.apply(menu_action);
-            let key_effects = via_keys.apply(key_action);
-            assert_eq!(menu_effects, key_effects, "diverged on {cmd:?}");
-            assert_eq!(via_menu, via_keys, "state diverged after {cmd:?}");
+        for id in [
+            "next-variation",
+            "next-move",
+            "next-variation",
+            "promote-variation",
+            "variation-branch-point",
+            "next-move",
+            "next-variation",
+            "promote-to-main-line",
+            "return-to-main-line",
+            "prev-mistake",
+            "next-mistake",
+            "prev-game",
+            "next-game",
+            "flip-board",
+            "copy-fen",
+            "copy-pgn",
+            "smart-paste",
+            "open-pgn",
+            "save-pgn",
+            "first-move",
+            "last-move",
+            "prev-move",
+            "delete-from-here",
+            "new-game",
+        ] {
+            let entry = entry(&via_menu, id);
+            let chord = entry.shortcut.expect("a default shortcut").chord;
+            let action = entry.action.expect("an action");
+            let key_action = keymap.lookup(chord, false).expect("bound").clone();
+            assert_eq!(via_menu.apply(action), via_keys.apply(key_action), "{id}");
+            assert_eq!(via_menu, via_keys, "{id}");
         }
     }
 
@@ -1031,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn analysis_context_commands_and_search_focus_menu_enabled_state() {
+    fn analysis_context_commands_round_trip() {
         let mut seen = HashSet::new();
         for cmd in AnalysisContextCommand::ALL {
             let id = cmd.as_id();
@@ -1055,16 +911,5 @@ mod tests {
             AnalysisContextCommand::ClearFilter.to_action(String::new()),
             Action::ClearSearchFocus
         );
-
-        let mut state = AppState::new();
-        let initial = project_menu_state(&state);
-        assert!(!initial.has_search_focus);
-        assert!(!MenuCommand::ClearSearchFocus.is_enabled(&initial));
-        assert!(MenuCommand::ExcludeTopSearchMove.is_enabled(&initial));
-
-        state.apply(Action::FocusSearchMove("e2e4".to_owned()));
-        let filtered = project_menu_state(&state);
-        assert!(filtered.has_search_focus);
-        assert!(MenuCommand::ClearSearchFocus.is_enabled(&filtered));
     }
 }

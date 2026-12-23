@@ -779,6 +779,10 @@ fn headless_dialogs_keep_the_keyboard_away_from_the_comment_behind_them() {
             window.invoke_menu_action(SharedString::from(name));
             settle();
             assert!(is_open(&window), "{name} opens");
+            press("f".into());
+            if menu_row(&window, "flip-board").checked {
+                problems.push(format!("{name}, {writing}: a menu shortcut works"));
+            }
             press("7".into());
             for key in [SlintKey::Tab, SlintKey::Backtab] {
                 for step in 1..=6 {

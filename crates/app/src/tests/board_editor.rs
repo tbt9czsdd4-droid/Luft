@@ -82,7 +82,7 @@ fn board_editor_window_opens_from_menu_and_shortcut_and_edits_independently() {
 
     // Open via File -> Setup Position... menu item; pre-populates from 1. e4 without
     // disturbing the main window or stopping analysis.
-    window.invoke_menu_action(SharedString::from(MenuCommand::SetupPosition.as_id()));
+    window.invoke_menu_action("setup-position".into());
     assert!(controller.borrow().board_editor_visible);
     assert_eq!(
         controller.borrow().board_editor_state.draft().to_fen(),

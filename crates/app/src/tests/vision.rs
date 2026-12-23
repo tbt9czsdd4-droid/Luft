@@ -79,14 +79,14 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
     *clip_text.borrow_mut() = Some(fen.to_owned());
     *clip_image.borrow_mut() = Some(sample_bitmap.clone());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(controller.borrow().state.current_position().to_fen(), fen);
     assert!(vision_requests.borrow().is_empty());
     assert_eq!(*clip_image_reads.borrow(), 0);
 
     // 2. Priority: local image `file://` URI beats a simultaneously present clipboard bitmap.
     *clip_text.borrow_mut() = Some("file:///tmp/my%20board.png\r\n".to_owned());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(vision_requests.borrow().len(), 1);
     assert_eq!(
         vision_requests.borrow()[0],
@@ -130,7 +130,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     // 4. Clipboard with only an RGBA bitmap submits `RecognizeImage` from Clipboard.
     *clip_text.borrow_mut() = None;
     *clip_image.borrow_mut() = Some(sample_bitmap.clone());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(vision_requests.borrow().len(), 2);
     assert_eq!(
         vision_requests.borrow()[1],
@@ -227,7 +227,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     editor_win.invoke_load_position_requested();
     assert!(!controller.borrow().board_editor_visible);
     assert!(controller.borrow().state.board_flipped());
-    assert!(window.get_menu_board_flipped());
+    assert!(menu_row(&window, "flip-board").checked);
     assert_eq!(
         controller.borrow().state.current_position().to_fen(),
         recognized_fen
@@ -243,7 +243,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     // 5. Browser-style "Copy Image" (non-chess URL text + RGBA bitmap) falls back to bitmap.
     *clip_text.borrow_mut() = Some("https://cdn.example.com/diagrams/puzzle.png".to_owned());
     *clip_image.borrow_mut() = Some(sample_bitmap.clone());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(vision_requests.borrow().len(), 3);
     assert!(matches!(
         vision_requests.borrow()[2],
@@ -258,7 +258,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
 
     // 6. `File -> Import Position from Image...` opens image picker, feeds chosen file into
     //    `VisionWorker`, and surfaces worker failure in the error banner.
-    window.invoke_menu_action(SharedString::from(MenuCommand::ImportImage.as_id()));
+    window.invoke_menu_action("import-image".into());
     assert_eq!(
         file_requests.borrow().last(),
         Some(&FileIoRequest::OpenImageDialog { initial_dir: None })
@@ -374,7 +374,7 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
     // 1. Pasting an image where Stage 1 returns `BoardNotFound` with decoded image routes
     //    directly into `BoardEditorWindow` with the interactive Adjust Crop overlay open.
     *clip_image.borrow_mut() = Some((*full_screen_img).clone());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert_eq!(vision_requests.borrow().len(), 1);
     vision_events.borrow_mut().push(VisionEvent::Failed {
         request_id: 1,
@@ -702,7 +702,7 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
     let start_fen = controller.borrow().state.current_position().to_fen();
     *clip_image.borrow_mut() = Some(cluttered_img);
 
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     assert!(controller.borrow().active_vision.is_some());
     assert_eq!(window.get_status_banner_action_label().as_str(), "Cancel");
     assert!(!controller.borrow().board_editor_visible);
@@ -781,7 +781,7 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
     }
     *clip_image.borrow_mut() =
         Some(RgbaImage::from_rgba(320, 240, non_board_rgba).expect("valid gradient"));
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     poll_until_vision_idle(&controller, &window);
 
     assert!(controller.borrow().board_editor_visible);
@@ -832,7 +832,7 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
     let corner_img = RgbaImage::from_file(fixtures_dir.join("small_board_corner.png"))
         .expect("decode small_board_corner fixture");
     *clip_image.borrow_mut() = Some(corner_img);
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     poll_until_vision_idle(&controller, &window);
 
     let expected_corner_fen =
@@ -985,7 +985,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
     // 1. High-confidence paste loads straight onto MainWindow (preserving Black-bottom flip)
     //    WITHOUT opening Board Editor.
     let fast_fen = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1";
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     vision_events.borrow_mut().push(VisionEvent::Recognized {
         request_id: 1,
         source: VisionImageSource::Clipboard,
@@ -1005,7 +1005,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
         fast_fen
     );
     assert!(controller.borrow().state.board_flipped());
-    assert!(window.get_menu_board_flipped());
+    assert!(menu_row(&window, "flip-board").checked);
     assert!(
         window
             .get_status_banner_text()
@@ -1016,7 +1016,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
     // 2. Uncertain (low-confidence square) paste falls back to opening Board Editor without
     //    overwriting the main board.
     let uncertain_fen = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+    window.invoke_menu_action("smart-paste".into());
     vision_events.borrow_mut().push(VisionEvent::Recognized {
         request_id: 2,
         source: VisionImageSource::Clipboard,
