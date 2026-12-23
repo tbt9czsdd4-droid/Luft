@@ -1,17 +1,26 @@
 # Handoff: 2026-12-23, M20.10 done, next: M20.11
 
+## First: remind the user to check M20.10
+They asked for this reminder before other work. It uses their real settings, so note the Threads value first.
+1. `LUFT_ASSETS_DIR=$PWD/assets cargo run --release`
+2. Preferences (Ctrl+,) → Engines → "Common UCI options".
+3. Threads: "+" and "−" change it by one; "−" at the smallest value brings back the grey default.
+4. Hash: type a number, press Enter; the same value appears under "All UCI options".
+5. Play moves, open the board editor, flip the board: all as before.
+
+Once confirmed, note it in `DECISIONS.md` (M20.10) and remove this section.
+
 ## State
 - **M20: Fix and Slim Down:** M20.1 to M20.10 and M20.14 are done, M20.11 to M20.13 open.
-- M20.10 (callbacks through `on!`, options in `controller/engine_options.rs`) should look and behave as before; the user has not confirmed it yet.
 - **M21: Nibbler Layout** is planned and starts after M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
-- **Release v0.1.14 is not published:** `main` is pushed up to `84ae1aa`, without a tag. CI passed on Linux and Windows; macOS never got a machine. The user asked for the release, then stopped: ask before going on. Then `gh run rerun 51242766238`, and when all three pass, push an annotated tag `v0.1.14` on `84ae1aa`; that publishes it.
+- **Release v0.1.14 is not published:** `main` is pushed up to M20.10, without a tag. For `84ae1aa`, CI passed on Linux and Windows; macOS never got a machine. The user asked for the release, then stopped: ask before going on. Then `gh run rerun 51242766238`, and when all three pass, push an annotated tag `v0.1.14` on `84ae1aa`; that publishes it.
 - Tests: 502 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
 ## Next: M20.11, one path for settings
-- Tools in `target/m20.10` (not in git; `old-target` and `new-target` are build caches):
+- Tools in `target/m20.10` (not in git):
   - `check.sh`: formatting, Clippy, and all tests side by side, about 45 s.
-  - Random comparison of old and new code: put the old code into `old/` (`git archive`), run `build.sh old` and `sync-new.sh`, then `run.sh <binary> <tree> <log name> [first seed] [seeds] [steps]` for both and `compare.sh <a> <b>`. `gen.py` lists the callbacks.
-  - `menus.py <scratch folder>` (menus, shortcuts, 60 s) and `prefs.py <scratch folder>` (engine options, 40 s) drive `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`. The blinking cursor can differ.
+  - Random comparison: old code into `old/` (`git archive`), `build.sh old`, `sync-new.sh`, then `run.sh` for both and `compare.sh`.
+  - `menus.py <scratch folder>` (menus, shortcuts, 60 s) and `prefs.py <scratch folder>` (engine options, 40 s) drive `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`.
 
 ## Gotchas
 - Known bug for M21.1: in a wide side panel, the curve of the eval graph does not match its dots.
@@ -24,7 +33,6 @@
 - `/tmp` is a RAM disk: put large builds into `target/`.
 - Tests must not search the real computer for engines (`NoEngineFinder`).
 - Windows checks fixtures out with CRLF.
-- macOS CI job `cancelled` with 0 steps: rerun it.
 - Deferred: narrow-panel stats elision, scoresheet OCR.
 
 ## How to run
