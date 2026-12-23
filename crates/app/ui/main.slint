@@ -1392,6 +1392,11 @@ export component MainWindow inherits Window {
             move-scroll.content-y = root.move-scroll-before-retry;
         }
     }
+    changed modal-open => {
+        if (root.modal-open && comment-input.has-focus) {
+            key-handler.focus();
+        }
+    }
     changed width => {
         root.window-geometry-changed();
     }
@@ -4087,6 +4092,8 @@ export component MainWindow inherits Window {
                                     width: Math.max(0px, comment-scroll.visible-width - 16px);
                                     height: Math.max(comment-scroll.visible-height - 12px, self.preferred-height);
                                     text <=> root.comment-text;
+                                    // Otherwise, Tab reaches it from an open dialog.
+                                    enabled: !root.modal-open;
                                     color: UiColors.text;
                                     font-size: 12px;
                                     single-line: false;

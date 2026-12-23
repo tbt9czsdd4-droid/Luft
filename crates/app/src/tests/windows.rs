@@ -708,3 +708,107 @@ fn headless_startup_file_loads_in_the_background_and_reports_problems() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn headless_dialogs_keep_the_keyboard_away_from_the_comment_behind_them() {
+    use slint::platform::{Key as SlintKey, WindowEvent};
+
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("dialog_focus");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::in_memory(dir.join("config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show MainWindow");
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let press = |key: SharedString| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+        settle();
+    };
+    let comment = || {
+        controller
+            .borrow()
+            .state
+            .current_annotations()
+            .comment
+            .clone()
+    };
+
+    // Two games, because "Choose Game" needs more than one; the paste opens it.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::ApplySmartPaste(
+            "[White \"A\"]\n\n{Note} 1. e4 *\n\n[White \"B\"]\n\n1. d4 *\n".to_owned(),
+        ),
+    );
+    press(SlintKey::Escape.into());
+    assert_eq!(comment(), "Note");
+
+    type IsOpen = fn(&MainWindow) -> bool;
+    let dialogs: [(&str, IsOpen); 5] = [
+        ("choose-game", MainWindow::get_game_picker_open),
+        ("whole-game-analysis", MainWindow::get_game_analysis_open),
+        ("import-link", MainWindow::get_link_import_open),
+        ("shortcut-help", MainWindow::get_shortcut_help_open),
+        ("about", MainWindow::get_about_open),
+    ];
+    let mut problems = Vec::new();
+    for (name, is_open) in dialogs {
+        for writing in [false, true] {
+            // A shortcut can open a dialog while the comment has the focus.
+            if writing {
+                window.invoke_focus_comment_editor();
+            } else {
+                window.invoke_focus_main_keys();
+            }
+            window.invoke_menu_action(SharedString::from(name));
+            settle();
+            assert!(is_open(&window), "{name} opens");
+            press("7".into());
+            for key in [SlintKey::Tab, SlintKey::Backtab] {
+                for step in 1..=6 {
+                    press(key.into());
+                    press("7".into());
+                    if window.get_comment_focused() {
+                        problems.push(format!("{name}, {writing}: {key:?} {step} has the focus"));
+                    }
+                }
+            }
+            if comment() != "Note" {
+                problems.push(format!("{name}, {writing}: comment {:?}", comment()));
+                window.invoke_comment_edited("Note".into());
+                controller.borrow_mut().sync_all(&window);
+            }
+            press(SlintKey::Escape.into());
+            if is_open(&window) {
+                problems.push(format!("{name}, {writing}: Esc does not close it"));
+                press(SlintKey::Escape.into());
+            }
+            assert!(!is_open(&window), "{name} closes");
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    // Without a dialog, the comment takes the keyboard as before.
+    window.invoke_focus_comment_editor();
+    press("7".into());
+    assert!(window.get_comment_focused());
+    assert!(comment().contains('7'), "{:?}", comment());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
