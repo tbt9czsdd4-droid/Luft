@@ -1,32 +1,32 @@
-# Handoff: 2026-12-23, M21.6 done and confirmed; next is M21.7
+# Handoff: 2026-12-23, M21 finished; waiting for the user
 
 ## Next task
-**M21.7** of **M21: Nibbler Layout**: rewrite `README.md`; `ROADMAP.md` has the details. New, among others: both layouts, `+`/`-` with Lc0, and in Nibbler the eval graph beside the board. Then ask the user about the release.
+None before the user has decided:
+1. **Review of M21** (milestone gate). The results are in `DECISIONS.md`, "M21 gate".
+2. **Release:** yes or no, and the version. `Cargo.toml` says 0.1.14, which is skipped and never gets a tag, so the number must go up (proposal: 0.2.0). Steps: set the version in `Cargo.toml`, `cargo build` (updates `Cargo.lock`), commit, push `main`, wait for CI, then push the tag `v<version>`; `.github/workflows/release.yml` builds and publishes. Push only when the user asks.
+3. The merged branch `graph-beside-board` still exists; ask before deleting it.
 
-It is the last task of M21, so the milestone gate follows: every check of the `Done when:` line (startup time and idle wakeups not measured since M20), a summary, and the user's review.
+There is no milestone after M21 in `ROADMAP.md`.
 
 ## State
-- **No release before M21 (user):** v0.1.14 is skipped, no tag. `main` is pushed up to M20.10; push only when the user asks. The merged branch `graph-beside-board` still exists; ask before deleting it.
-- The user's installed copy (`~/.local/bin/luft`) is the release build of M20.15; `target/release/luft` is M21.6. Both call themselves 0.1.14. The user's window is 1625 x 1202 with a dragged `bottom_height`, so the larger board needs a double-click on the gap.
+- `main` is pushed up to M20.10. CI passed there on Linux and Windows. The macOS job found no free runner twice, so nothing after v0.1.13 has been tested on macOS; the release needs such a runner too.
+- `README.md` is new, with new pictures. It gives the download size of the next release (16 MB); v0.1.13 has 19 MB.
+- The user's installed copy (`~/.local/bin/luft`) is the release build of M20.15; `target/release/luft` is M21.6, the current code. Both call themselves 0.1.14.
 - Tests: 526 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
 ## Tools in `target/` (not in git)
 - `m20.10/check.sh`: formatting, Clippy, and all tests side by side (30 s).
-- `m20.10/menus.py`: `App` drives the app without a display, with a fake `zenity`; builds are in `m20.10/bin`: `luft-dev-m21.6` is the newest. `GROUPS` and `SUBMENUS` still have the old File and View menus.
-- `m21.2/layout.py <scratch folder> <before> <after> [name part]`: Classic in two builds, compared to the pixel.
-- `m21.6/shots.py <scratch folder> <tag> new [name part]`: Nibbler in a long game with Stockfish and Lc0, four sizes (15 s). `m21.6/faults.sh <0-2>`: breaks the layout, tests must fail. `m21.6/bench/`: steps and engine updates, `build.sh old|new`. `m21.5/sheet.py`: labelled sheet of pictures.
-- `m21.5/states.py`, `m21.4/nibbler.py`, `m21.4/text.py`, `m21.3/steps.py`: more states, sizes, running text, menu.
-- `m20.13/arrows.py`, `recent.py <scratch folder>`: menu keys; Open Recent and messages. Not during a build.
-- `m20.9/nested.sh`: nested KWin.
+- `m21.7/pictures.py [name part]`, then `compose.py`: the pictures of the README (15 s); `check_readme.py`: shortcuts, links, and names in the README against the code; `gate.py`, inside `m20.9/nested.sh`: start time and wakeups (60 s).
+- `m20.10/menus.py`: `App` drives the app without a display; builds are in `m20.10/bin`, `luft-dev-m21.6` is current. Buttons have no labels there: `press_at` in `m21.7/drive.py` finds them by position.
+- `m21.2/layout.py <scratch folder> <before> <after> [name part]`: Classic in two builds, compared to the pixel (40 s).
+- `m21.6/shots.py`, `m21.6/bench/`, `m21.5/sheet.py`: Nibbler in four sizes, speed, sheet of pictures.
 
 ## Gotchas
 - The user wants a finished release build whenever there is something to check by eye (3 minutes).
-- `scripts/install-linux.sh` first deletes the installed `assets` folder. Ask before anything outside the project is deleted: if only the program changed, copy just that.
+- `scripts/install-linux.sh` first deletes the installed `assets` folder. Ask before anything outside the project is deleted.
 - After a Slint update, check the menu keys (M20.15 in `DECISIONS.md`).
-- Tests that open or save a file need a config in a temporary folder, because this writes `recent_files`.
-- Untested on Windows: no console window when an engine starts (M20.2), `--help` in a console (M20.13). Untested on Windows and macOS: engine search, saving, native menu and its arrow keys, gap above the cards.
+- Tests that open or save a file need a config in a temporary folder, because this writes `recent_files`. Tests must not search the real computer for engines (`NoEngineFinder`).
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S overwrites the opened file.
-- UI checks: `--features dev-mcp`, run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`.
-- `/tmp` is a RAM disk: put large builds into `target/`, and delete them after the task; keep only the program.
-- Tests must not search the real computer for engines (`NoEngineFinder`).
+- Not tried by hand on Windows and macOS: engine search, saving, native menu and its arrow keys; on Windows also the hidden console window of engines.
+- `/tmp` is a RAM disk: put large builds into `target/`, and delete them after the task.
 - Deferred: narrow-panel stats elision, scoresheet OCR.
