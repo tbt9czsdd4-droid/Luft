@@ -31,7 +31,7 @@ pub struct PlayerLinesView {
 /// stepping through moves.
 pub fn project_player_lines(state: &AppState) -> Option<PlayerLinesView> {
     let tree = state.tree();
-    if !state.show_players() || !has_player_data(tree) {
+    if !state.general_config().show_players || !has_player_data(tree) {
         return None;
     }
     let node = state.current_node_id();

@@ -263,7 +263,9 @@ impl EngineRig {
                 ..EngineProfile::default()
             })
             .expect("add engine");
-        config.set_active_engine("eng").expect("set active");
+        config
+            .update(|c| c.active_engine = Some("eng".to_owned()))
+            .expect("set active");
         let link = RecordingLink::default();
         let launched = Rc::new(RefCell::new(Vec::new()));
         let (link_for_factory, launched_for_factory) = (link.clone(), Rc::clone(&launched));

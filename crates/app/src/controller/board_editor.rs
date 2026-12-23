@@ -289,7 +289,7 @@ impl UiController {
     }
 
     pub(crate) fn sync_board_editor_board(&self, editor_win: &BoardEditorWindow) {
-        let coords = self.state.board_coordinates();
+        let coords = self.state.board_config().coordinates;
         let projected = self.board_editor_state.project_squares(coords);
         let squares: Vec<EditorBoardSquare> = projected
             .into_iter()

@@ -1,23 +1,33 @@
-# Handoff: 2026-12-23, M20.10 done, next: M20.11
+# Handoff: 2026-12-23, M20.11 done, next: M20.12
+
+## First: ask the user about the check of M20.11
+Settings are saved in a new way; nothing should look different. The release version is built.
+1. `LUFT_ASSETS_DIR=$PWD/assets target/release/luft`
+2. Preferences (Ctrl+,): change a few things under General, Board, and Analysis; each takes effect at once.
+3. View menu: switch the arrows off. Preferences → Analysis still shows them as on, because the menu counts for this session only.
+4. Restart: the choices from Preferences are kept, the arrows are back.
+
+Once confirmed, note it in `DECISIONS.md` (M20.11) and remove this section.
 
 ## State
-- **M20: Fix and Slim Down:** M20.1 to M20.10 and M20.14 are done and confirmed by the user, M20.11 to M20.13 open.
-- **M21: Nibbler Layout** is planned and starts after M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
+- **M20: Fix and Slim Down:** M20.1 to M20.11 and M20.14 are done, M20.12 and M20.13 open.
+- **M21: Nibbler Layout** is planned and starts after the user's review of M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
 - **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` is rewritten first (M21.6). `main` is pushed up to M20.10.
-- Tests: 502 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
+- Tests: 505 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
-## Next: M20.11, one path for settings
+## Next: M20.12, dead code and checks
 - Tools in `target/m20.10` (not in git):
-  - `check.sh`: formatting, Clippy, and all tests side by side, about 45 s.
-  - Random comparison: old code into `old/` (`git archive`), `build.sh old`, `sync-new.sh`, then `run.sh` for both and `compare.sh`.
-  - `menus.py <scratch folder>` (menus, shortcuts, 60 s) and `prefs.py <scratch folder>` (engine options, 40 s) drive `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`.
+  - `check.sh`: formatting, Clippy, and all tests side by side, about 30 s.
+  - Random comparison: old code into `old/` (`git archive`), `build.sh old`, `sync-new.sh`, then `run.sh` for both, `compare.sh`, and `compare-raw.py` (text of `config.toml`).
+  - `menus.py`, `prefs.py` (engines), `prefs-pages.py` (other pages), each with `<scratch folder>`, compare `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`. One at a time: under load they report false differences.
 
 ## Gotchas
+- The user wants a finished release build whenever there is something to check by eye.
 - Known bug for M21.1: in a wide side panel, the curve of the eval graph does not match its dots.
 - Untested on Windows: no console window when an engine starts (M20.2). Untested on Windows and macOS: engine search (M18.8), saving (M20.3), native menu (M20.9), gap above the cards.
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S in the app overwrites the opened file.
 - UI checks: `--features dev-mcp`, run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; JSON-RPC at `http://127.0.0.1:<port>/mcp`.
-- File dialogs there: unset `DISPLAY` and `WAYLAND_DISPLAY`, point `DBUS_SESSION_BUS_ADDRESS` nowhere, put a fake `zenity` that prints a path first in `PATH`.
+- File dialogs there: see `App` in `menus.py` (fake `zenity`).
 - Real renderer: `SLINT_BACKEND=winit` in a nested `kwin_wayland --virtual`; give `dbus-run-session` a `--config-file` without service directories.
 - M20.13: the warning about skipped games must not disappear.
 - `/tmp` is a RAM disk: put large builds into `target/`.
@@ -26,5 +36,5 @@
 - Deferred: narrow-panel stats elision, scoresheet OCR.
 
 ## How to run
-- Fast full check: `cargo test --workspace --no-run`, then all test binaries and Clippy in parallel. Simple: `./scripts/check.sh`.
+- Simple full check: `./scripts/check.sh`.
 - `cargo run --release -- tests/fixtures/lichess_study.pgn`

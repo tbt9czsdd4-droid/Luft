@@ -46,7 +46,9 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
             ..EngineProfile::default()
         })
         .expect("lc0");
-    cfg_store.set_active_engine("sf").expect("active sf");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("active sf");
 
     type LaunchedEngines = Rc<RefCell<Vec<(String, mpsc::Sender<EngineEvent>)>>>;
     let link = RecordingLink::default();
@@ -599,7 +601,9 @@ fn headless_report_strip_stays_up_while_a_new_last_move_awaits_the_engine() {
             ..EngineProfile::default()
         })
         .expect("add engine");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
     let launched = Rc::new(RefCell::new(Vec::new()));
     let launched_for_factory = Rc::clone(&launched);
     let factory: EngineFactory = Box::new(move |profile| {

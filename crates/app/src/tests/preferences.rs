@@ -329,7 +329,7 @@ fn board_and_pieces_preferences_switch_live_and_persist_board_section() {
     // Move animation preset defaults to Normal (index 2), applies live, and persists.
     assert_eq!(pref.get_move_animation_index(), 2);
     assert_eq!(
-        controller.borrow().state.move_animation(),
+        controller.borrow().state.board_config().move_animation,
         MoveAnimation::Normal
     );
     // Off (0): 1-ply moves snap immediately with zero animation/timer activity.
@@ -938,6 +938,32 @@ fn open_preferences(
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
     (controller, window, pref)
+}
+
+/// The View menu changes the look for this session only, and Preferences shows what is saved.
+#[test]
+fn choices_from_the_view_menu_are_not_saved_with_the_next_preference() {
+    let dir = make_temp_test_dir("session-look");
+    let (controller, window, pref) = open_preferences(&dir, "version = 1\n");
+    let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
+
+    dispatch(Action::ToggleArrows);
+    dispatch(Action::SetArrowStyle(luft::ArrowStyle::Nibbler));
+    dispatch(Action::SetEvalBarSide(luft::EvalBarSide::Right));
+    dispatch(Action::ToggleOpeningName);
+    dispatch(Action::ToggleEngineStats);
+    pref.invoke_highlight_check_toggled(false);
+
+    let on_disk = std::fs::read_to_string(dir.join("config.toml")).expect("read config");
+    assert_eq!(on_disk, "version = 1\n\n[board]\nhighlight_check = false\n");
+    assert!(pref.get_show_arrows());
+    assert_eq!(pref.get_eval_bar_index(), 0);
+    let controller = controller.borrow();
+    assert!(!controller.state.analysis_config().show_arrows);
+    assert!(!controller.state.board_config().highlight_check);
+    assert_eq!(controller.state.eval_bar_side(), luft::EvalBarSide::Right);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -132,7 +132,8 @@ impl UiController {
         if let Some(current) = self.read_window_geometry(window)
             && self.should_persist_window_geometry(current)
         {
-            let _ = self.config.set_window_geometry(current);
+            let current = current.clamped();
+            let _ = self.config.update(|config| config.window = current);
         }
     }
 

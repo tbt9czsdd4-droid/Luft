@@ -17,7 +17,9 @@ fn headless_retry_takes_best_moves_from_the_analysis_cache() {
             ..EngineProfile::default()
         })
         .expect("add engine");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
     let launched = Rc::new(RefCell::new(Vec::new()));
     let launched_for_factory = Rc::clone(&launched);
     let factory: EngineFactory = Box::new(move |profile| {
@@ -127,7 +129,9 @@ fn headless_retry_round_with_board_and_keyboard() {
             ..EngineProfile::default()
         })
         .expect("add engine");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
     let link = RecordingLink::default();
     let launched = Rc::new(RefCell::new(Vec::new()));
     let (link_for_factory, launched_for_factory) = (link.clone(), Rc::clone(&launched));

@@ -523,7 +523,10 @@ impl UiController {
             Self::set_status_banner(window, &format!("Unknown engine profile \"{id}\""), true);
             return;
         }
-        if let Err(err) = self.config.set_active_engine(id) {
+        if let Err(err) = self
+            .config
+            .update(|config| config.active_engine = Some(id.to_owned()))
+        {
             eprintln!("luft: {err:#}");
             Self::set_status_banner(window, "Failed to save the engine choice to config", true);
         }

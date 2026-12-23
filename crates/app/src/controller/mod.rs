@@ -146,7 +146,7 @@ impl UiController {
         engine_finder: Box<dyn EngineFinderSink>,
     ) -> Self {
         let mut state = AppState::new();
-        state.apply_config_defaults(config.config());
+        state.apply_config(config.config());
         let (keymap, _) = Keymap::from_overrides(&config.config().shortcuts);
         let move_list = project_move_list(&state);
         let initial_normal_window =

@@ -5,11 +5,11 @@ use std::rc::Rc;
 use luft::{
     Action, ArrowLabel, ArrowStyle, AssetSource, BoardCoordinates, DrainReport, EngineKindOverride,
     EngineProbeKey, EngineProfile, EvalBarPlacement, KnightArrowStyle, MoveAnimation,
-    OpeningNamePosition, PreferenceUpdate, ScorePov, effective_identity_for_profile,
-    format_cli_args, format_engine_node_limit, format_loss, format_node_limit_input,
-    format_visit_share_percent, nibbler_default_for_option, option_invalidates_analysis_cache,
-    piece_set_display_name, preview_arrow_layer, project_uci_option_rows, resolve_board_theme,
-    resolve_piece_set,
+    OpeningNamePosition, PreferenceUpdate, ScorePov, UciOptionValue,
+    effective_identity_for_profile, format_cli_args, format_engine_node_limit, format_loss,
+    format_node_limit_input, format_visit_share_percent, nibbler_default_for_option,
+    option_invalidates_analysis_cache, piece_set_display_name, preview_arrow_layer,
+    project_uci_option_rows, resolve_board_theme, resolve_piece_set,
 };
 use luft_core::EngineKind;
 use luft_engine::EngineIdentity;
@@ -41,6 +41,12 @@ pub(crate) const LOSS_FINE_STEP: f64 = 0.005;
 
 /// Step size for `arrow_min_visit_share` stepper in Preferences (0.5%).
 pub(crate) const VISIT_SHARE_STEP: f64 = 0.005;
+
+/// Position of the chosen option in the list that Slint shows, or -1 if it is not one of them.
+fn index_in<T: PartialEq>(options: &[T], chosen: &T) -> i32 {
+    let index = options.iter().position(|option| option == chosen);
+    index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)
+}
 
 /// Columns per row in the Preferences -> Piece set grid.
 const PIECE_SET_GRID_COLS: usize = 4;
@@ -150,10 +156,11 @@ impl UiController {
     }
 
     fn build_preview_squares(&self) -> Vec<PreviewSquare> {
-        let show_inside = self.state.board_coordinates() == BoardCoordinates::Inside;
-        let last_move = self.state.highlight_last_move();
-        let check = self.state.highlight_check();
-        let legal = self.state.show_legal_moves();
+        let board = self.state.board_config();
+        let show_inside = board.coordinates == BoardCoordinates::Inside;
+        let last_move = board.highlight_last_move;
+        let check = board.highlight_check;
+        let legal = board.show_legal_moves;
         let ranks = ['4', '3', '2', '1'];
         let files = ['e', 'f', 'g', 'h'];
 
@@ -264,24 +271,12 @@ impl UiController {
     pub(super) fn sync_board_preferences(&mut self, pref: &PreferencesWindow, load_catalog: bool) {
         let active_pieces_id = self.config.config().board.pieces.clone();
         let active_theme_id = self.config.config().board.theme.clone();
-        let coords = self.config.config().board.coordinates;
-        let coords_idx = BoardCoordinates::ALL
-            .iter()
-            .position(|&c| c == coords)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-
-        pref.set_board_coordinates_index(coords_idx);
-        pref.set_highlight_last_move(self.config.config().board.highlight_last_move);
-        pref.set_highlight_check(self.config.config().board.highlight_check);
-        pref.set_show_legal_moves(self.config.config().board.show_legal_moves);
-        let anim = self.config.config().board.move_animation;
-        let anim_idx = MoveAnimation::ALL
-            .iter()
-            .position(|&a| a == anim)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(2);
-        pref.set_move_animation_index(anim_idx);
+        let board = &self.config.config().board;
+        pref.set_board_coordinates_index(index_in(&BoardCoordinates::ALL, &board.coordinates));
+        pref.set_highlight_last_move(board.highlight_last_move);
+        pref.set_highlight_check(board.highlight_check);
+        pref.set_show_legal_moves(board.show_legal_moves);
+        pref.set_move_animation_index(index_in(&MoveAnimation::ALL, &board.move_animation));
 
         pref.set_current_pieces_name(SharedString::from(piece_set_display_name(
             &active_pieces_id,
@@ -587,12 +582,7 @@ impl UiController {
         pref.set_engine_args_text(SharedString::from(format_cli_args(&profile.args)));
         pref.set_engine_args_error(SharedString::new());
 
-        let kind_idx = EngineKindOverride::ALL
-            .iter()
-            .position(|&k| k == profile.kind)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_engine_kind_index(kind_idx);
+        pref.set_engine_kind_index(index_in(&EngineKindOverride::ALL, &profile.kind));
         pref.set_engine_nibbler_defaults(profile.nibbler_defaults);
 
         let global_default_text = match cfg.analysis.effective_default_node_limit() {
@@ -605,12 +595,10 @@ impl UiController {
         pref.set_engine_node_limit_text(SharedString::from(format_engine_node_limit(
             profile.node_limit,
         )));
-        let node_preset = ENGINE_NODE_LIMIT_PRESETS
-            .iter()
-            .position(|&p| p == profile.node_limit)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(-1);
-        pref.set_engine_node_limit_preset(node_preset);
+        pref.set_engine_node_limit_preset(index_in(
+            &ENGINE_NODE_LIMIT_PRESETS,
+            &profile.node_limit,
+        ));
         pref.set_engine_node_limit_error(SharedString::new());
 
         let suggestion = self
@@ -720,19 +708,9 @@ impl UiController {
         trigger_probe: bool,
     ) {
         let cfg = self.config.config();
-        let pov_idx = ScorePov::ALL
-            .iter()
-            .position(|&p| p == cfg.general.score_pov)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_score_pov_index(pov_idx);
+        pref.set_score_pov_index(index_in(&ScorePov::ALL, &cfg.general.score_pov));
 
-        let eval_bar_idx = EvalBarPlacement::ALL
-            .iter()
-            .position(|&p| p == cfg.general.eval_bar)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_eval_bar_index(eval_bar_idx);
+        pref.set_eval_bar_index(index_in(&EvalBarPlacement::ALL, &cfg.general.eval_bar));
         let opening_idx = if !cfg.general.show_opening_name {
             2
         } else {
@@ -749,27 +727,15 @@ impl UiController {
         pref.set_config_path(SharedString::from(self.config.path().display().to_string()));
 
         pref.set_show_arrows(cfg.analysis.show_arrows);
-        let style_idx = ArrowStyle::ALL
-            .iter()
-            .position(|&s| s == cfg.analysis.arrow_style)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_arrow_style_index(style_idx);
+        pref.set_arrow_style_index(index_in(&ArrowStyle::ALL, &cfg.analysis.arrow_style));
         pref.set_arrow_style_description(SharedString::from(
             cfg.analysis.arrow_style.description(),
         ));
-        let knight_idx = KnightArrowStyle::ALL
-            .iter()
-            .position(|&k| k == cfg.analysis.knight_arrows)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_knight_arrows_index(knight_idx);
-        let label_idx = ArrowLabel::ALL
-            .iter()
-            .position(|&l| l == cfg.analysis.arrow_label)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(0);
-        pref.set_arrow_label_index(label_idx);
+        pref.set_knight_arrows_index(index_in(
+            &KnightArrowStyle::ALL,
+            &cfg.analysis.knight_arrows,
+        ));
+        pref.set_arrow_label_index(index_in(&ArrowLabel::ALL, &cfg.analysis.arrow_label));
         self.sync_arrow_preview(pref);
         pref.set_show_next_move_arrow(cfg.analysis.show_next_move_arrow);
         pref.set_show_lc0_stats(cfg.analysis.show_lc0_stats);
@@ -783,12 +749,7 @@ impl UiController {
 
         let limit = cfg.analysis.effective_default_node_limit();
         pref.set_node_limit_text(SharedString::from(format_node_limit_input(limit)));
-        let preset_idx = NODE_LIMIT_PRESETS
-            .iter()
-            .position(|&p| p == limit)
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(-1);
-        pref.set_node_limit_preset(preset_idx);
+        pref.set_node_limit_preset(index_in(&NODE_LIMIT_PRESETS, &limit));
         pref.set_node_limit_error(SharedString::new());
 
         self.sync_shortcuts_preferences(pref);
@@ -841,117 +802,121 @@ impl UiController {
         self.open_preferences_on_tab(None);
     }
 
+    /// Saves a changed preference and brings everything up to date that shows it.
     pub(super) fn persist_preference(&mut self, update: &PreferenceUpdate, window: &MainWindow) {
-        let mut save_err: Option<String> = None;
-        let result = match update {
-            PreferenceUpdate::ScorePov(pov) => Some(self.config.set_score_pov(*pov)),
-            PreferenceUpdate::EvalBar(placement) => Some(self.config.set_eval_bar(*placement)),
-            PreferenceUpdate::OpeningName { show, position } => {
-                Some(self.config.set_opening_name_display(*show, *position))
-            }
-            PreferenceUpdate::ShowPlayers(show) => Some(self.config.set_show_players(*show)),
-            PreferenceUpdate::ScrollWheelNavigation(enabled) => {
-                self.wheel_scroll_accum = 0.0;
-                window.set_scroll_wheel_navigation(*enabled);
-                Some(self.config.set_scroll_wheel_navigation(*enabled))
-            }
-            PreferenceUpdate::ConfirmUnsaved(enabled) => {
-                Some(self.config.set_confirm_unsaved(*enabled))
-            }
-            PreferenceUpdate::FastImagePaste(enabled) => {
-                Some(self.config.set_fast_image_paste(*enabled))
-            }
-            PreferenceUpdate::BoardPieces(id) => {
-                let dir = self
-                    .asset_catalog
-                    .as_ref()
-                    .and_then(|c| c.piece_sets.iter().find(|e| e.set.id == *id))
-                    .map(|e| e.set.dir.clone())
-                    .or_else(|| {
-                        let (set, _) = resolve_piece_set(&self.asset_roots, id);
-                        set.filter(|s| s.id == *id).map(|s| s.dir)
-                    });
-                match dir {
-                    Some(dir) => match load_piece_images(&dir) {
-                        Ok(images) => {
-                            self.pieces = images;
-                            self.cancel_board_animation(window, true);
-                            Some(self.config.set_board_pieces(id))
-                        }
-                        Err(err) => {
-                            let msg = format!("Failed to load piece set `{id}`: {err:#}");
-                            eprintln!("luft: {msg}");
-                            Self::set_status_banner(window, &msg, true);
-                            save_err = Some(msg);
-                            None
-                        }
-                    },
-                    None => {
-                        let msg = format!("Piece set `{id}` not found");
-                        eprintln!("luft: {msg}");
-                        Self::set_status_banner(window, &msg, true);
-                        save_err = Some(msg);
-                        None
+        let error = self.save_preference(update, window).err();
+        if let Some(msg) = &error {
+            eprintln!("luft: {msg}");
+            Self::set_status_banner(window, msg, true);
+        }
+        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
+            let trigger_probe = matches!(
+                update,
+                PreferenceUpdate::UpdateEngineProfile(_) | PreferenceUpdate::AddFoundEngine(_)
+            );
+            self.sync_preferences(&pref, false, trigger_probe);
+            pref.set_save_error(error.map(SharedString::from).unwrap_or_default());
+        }
+        if self.state.game_analysis_open() {
+            self.sync_game_analysis_dialog(window, false);
+        }
+        if matches!(
+            update,
+            PreferenceUpdate::BoardPieces(_)
+                | PreferenceUpdate::BoardTheme(_)
+                | PreferenceUpdate::BoardCoordinates(_)
+        ) {
+            self.sync_board_editor_if_visible();
+        }
+    }
+
+    /// Saves a changed preference; an error is a message for the user.
+    ///
+    /// A plain setting needs nothing here: [`PreferenceUpdate::apply_to`] knows its value.
+    fn save_preference(
+        &mut self,
+        update: &PreferenceUpdate,
+        window: &MainWindow,
+    ) -> Result<(), String> {
+        let saved = match update {
+            PreferenceUpdate::AddEngineProfile
+            | PreferenceUpdate::AddFoundEngine(_)
+            | PreferenceUpdate::RemoveEngineProfile(_)
+            | PreferenceUpdate::UpdateEngineProfile(_)
+            | PreferenceUpdate::SetEngineUciOption { .. }
+            | PreferenceUpdate::ResetEngineUciOptions(_) => self.save_engine_edit(update, window),
+            PreferenceUpdate::SetShortcut { .. }
+            | PreferenceUpdate::ResetShortcut(_)
+            | PreferenceUpdate::ResetAllShortcuts => self.save_shortcut_edit(update, window),
+            _ => {
+                match update {
+                    PreferenceUpdate::BoardPieces(id) => self.load_piece_set(id, window)?,
+                    PreferenceUpdate::BoardTheme(id) => self.load_board_theme(id, window)?,
+                    PreferenceUpdate::ScrollWheelNavigation(enabled) => {
+                        self.wheel_scroll_accum = 0.0;
+                        window.set_scroll_wheel_navigation(*enabled);
                     }
+                    _ => {}
                 }
+                self.config
+                    .update(|config| {
+                        update.apply_to(
+                            &mut config.general,
+                            &mut config.board,
+                            &mut config.analysis,
+                        );
+                    })
+                    .map(drop)
             }
-            PreferenceUpdate::BoardTheme(id) => {
-                // `AssetCatalog` stores downsampled swatch thumbnails; load the full-resolution
-                // texture on demand for the active board via `apply_board_theme(..., None)`.
-                let theme = self
-                    .asset_catalog
-                    .as_ref()
-                    .and_then(|c| c.board_themes.iter().find(|e| e.theme.id == *id))
-                    .map(|e| e.theme.clone())
-                    .or_else(|| {
-                        let (resolved, _) = resolve_board_theme(&self.asset_roots, id);
-                        (resolved.id == *id).then_some(resolved)
-                    });
-                match theme {
-                    Some(theme) => {
-                        let (applied_tex, warning) = apply_board_theme(window, &theme, None);
-                        if let Some(warn) = warning {
-                            eprintln!("luft: {warn}");
-                            Self::set_status_banner(window, &warn, true);
-                        }
-                        self.set_active_theme(theme, applied_tex);
-                        Some(self.config.set_board_theme(id))
-                    }
-                    None => {
-                        let msg = format!("Board theme `{id}` not found");
-                        eprintln!("luft: {msg}");
-                        Self::set_status_banner(window, &msg, true);
-                        save_err = Some(msg);
-                        None
-                    }
-                }
-            }
-            PreferenceUpdate::BoardCoordinates(coords) => {
-                Some(self.config.set_board_coordinates(*coords))
-            }
-            PreferenceUpdate::HighlightLastMove(show) => {
-                Some(self.config.set_highlight_last_move(*show))
-            }
-            PreferenceUpdate::HighlightCheck(show) => Some(self.config.set_highlight_check(*show)),
-            PreferenceUpdate::ShowLegalMoves(show) => Some(self.config.set_show_legal_moves(*show)),
-            PreferenceUpdate::MoveAnimation(anim) => Some(self.config.set_move_animation(*anim)),
-            PreferenceUpdate::ShowArrows(show) => Some(self.config.set_show_arrows(*show)),
-            PreferenceUpdate::ArrowStyle(style) => Some(self.config.set_arrow_style(*style)),
-            PreferenceUpdate::KnightArrows(knight) => Some(self.config.set_knight_arrows(*knight)),
-            PreferenceUpdate::ArrowLabel(label) => Some(self.config.set_arrow_label(*label)),
-            PreferenceUpdate::ShowNextMoveArrow(show) => {
-                Some(self.config.set_show_next_move_arrow(*show))
-            }
-            PreferenceUpdate::ShowLc0Stats(show) => Some(self.config.set_show_lc0_stats(*show)),
-            PreferenceUpdate::ArrowGoodLoss(loss) => Some(self.config.set_arrow_good_loss(*loss)),
-            PreferenceUpdate::ArrowBadLoss(loss) => Some(self.config.set_arrow_bad_loss(*loss)),
-            PreferenceUpdate::ArrowMinVisitShare(share) => {
-                Some(self.config.set_arrow_min_visit_share(*share))
-            }
-            PreferenceUpdate::DefaultNodeLimit(limit) => {
-                Some(self.config.set_default_node_limit(*limit))
-            }
-            PreferenceUpdate::ResetAnalysisThresholds => Some(self.config.reset_arrow_thresholds()),
+        };
+        saved.map_err(|err| format!("Failed to save config: {err:#}"))
+    }
+
+    fn load_piece_set(&mut self, id: &str, window: &MainWindow) -> Result<(), String> {
+        let dir = self
+            .asset_catalog
+            .as_ref()
+            .and_then(|c| c.piece_sets.iter().find(|e| e.set.id == id))
+            .map(|e| e.set.dir.clone())
+            .or_else(|| {
+                let (set, _) = resolve_piece_set(&self.asset_roots, id);
+                set.filter(|s| s.id == id).map(|s| s.dir)
+            })
+            .ok_or_else(|| format!("Piece set `{id}` not found"))?;
+        self.pieces = load_piece_images(&dir)
+            .map_err(|err| format!("Failed to load piece set `{id}`: {err:#}"))?;
+        self.cancel_board_animation(window, true);
+        Ok(())
+    }
+
+    fn load_board_theme(&mut self, id: &str, window: &MainWindow) -> Result<(), String> {
+        // `AssetCatalog` stores downsampled swatch thumbnails; load the full-resolution
+        // texture on demand for the active board via `apply_board_theme(..., None)`.
+        let theme = self
+            .asset_catalog
+            .as_ref()
+            .and_then(|c| c.board_themes.iter().find(|e| e.theme.id == id))
+            .map(|e| e.theme.clone())
+            .or_else(|| {
+                let (resolved, _) = resolve_board_theme(&self.asset_roots, id);
+                (resolved.id == id).then_some(resolved)
+            })
+            .ok_or_else(|| format!("Board theme `{id}` not found"))?;
+        let (applied_tex, warning) = apply_board_theme(window, &theme, None);
+        if let Some(warn) = warning {
+            eprintln!("luft: {warn}");
+            Self::set_status_banner(window, &warn, true);
+        }
+        self.set_active_theme(theme, applied_tex);
+        Ok(())
+    }
+
+    fn save_engine_edit(
+        &mut self,
+        update: &PreferenceUpdate,
+        window: &MainWindow,
+    ) -> anyhow::Result<()> {
+        match update {
             PreferenceUpdate::AddEngineProfile => {
                 let id = self.config.config().next_engine_id("engine");
                 let profile = EngineProfile {
@@ -960,10 +925,10 @@ impl UiController {
                     ..EngineProfile::default()
                 };
                 self.selected_engine_pref_id = Some(id.clone());
-                let res = self.config.upsert_engine_profile(profile);
+                let saved = self.config.upsert_engine_profile(profile);
                 self.track_new_engine_profile(id);
                 self.sync_engine_menu(window);
-                Some(res)
+                saved?;
             }
             PreferenceUpdate::AddFoundEngine(found) => {
                 let id = self.config.config().next_engine_id(found.display_name());
@@ -973,14 +938,14 @@ impl UiController {
                 };
                 let message = self.engine_added_message(&profile);
                 self.selected_engine_pref_id = Some(id.clone());
-                let res = self.config.upsert_engine_profile(profile);
+                let saved = self.config.upsert_engine_profile(profile);
                 self.set_banner(window, &message, false);
                 self.switch_engine(&id, window);
-                Some(res)
+                saved?;
             }
             PreferenceUpdate::RemoveEngineProfile(id) => {
-                let was_running = self.engine.as_ref().is_some_and(|s| s.profile_id() == id);
-                let res = self.config.remove_engine_profile(id);
+                let was_running = self.is_running_profile(id);
+                let saved = self.config.remove_engine_profile(id);
                 if self.selected_engine_pref_id.as_deref() == Some(id.as_str()) {
                     self.selected_engine_pref_id = self
                         .config
@@ -989,9 +954,7 @@ impl UiController {
                         .map(|p| p.id.clone());
                 }
                 if was_running {
-                    if let Some(session) = self.engine.take() {
-                        session.shutdown_in_background();
-                    }
+                    self.stop_running_engine();
                     self.analysis.clear();
                     if self.config.config().engines.is_empty() && self.state.analysis_enabled() {
                         self.state.apply(Action::SetAnalysis(false));
@@ -1001,17 +964,13 @@ impl UiController {
                 }
                 self.sync_engine_menu(window);
                 self.search_for_engines_if_none();
-                Some(res)
+                saved?;
             }
             PreferenceUpdate::UpdateEngineProfile(updated) => {
                 let previous = self.config.config().engine_by_id(&updated.id).cloned();
-                let res = self.config.upsert_engine_profile(updated.clone());
+                let saved = self.config.upsert_engine_profile(updated.clone());
                 self.sync_engine_menu(window);
-                if self
-                    .engine
-                    .as_ref()
-                    .is_some_and(|s| s.profile_id() == updated.id)
-                {
+                if self.is_running_profile(&updated.id) {
                     let needs_restart = previous.as_ref().is_none_or(|old| {
                         old.path != updated.path
                             || old.args != updated.args
@@ -1020,9 +979,7 @@ impl UiController {
                     });
                     if needs_restart {
                         self.analysis.clear();
-                        if let Some(session) = self.engine.take() {
-                            session.shutdown_in_background();
-                        }
+                        self.stop_running_engine();
                         self.sync_engine(window);
                     } else if previous
                         .as_ref()
@@ -1036,180 +993,143 @@ impl UiController {
                         self.sync_analysis_view(window);
                     }
                 }
-                Some(res)
+                saved?;
             }
             PreferenceUpdate::SetEngineUciOption {
                 profile_id,
                 name,
                 value,
             } => {
-                if let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned() {
-                    let prev_val = find_uci_option(&profile.uci_options, name).cloned();
-                    if prev_val == *value {
-                        None
-                    } else {
-                        set_uci_option_case_insensitive(
-                            &mut profile.uci_options,
-                            name,
-                            value.clone(),
-                        );
-                        let res = self.config.upsert_engine_profile(profile);
-                        if self
-                            .engine
-                            .as_ref()
-                            .is_some_and(|s| s.profile_id() == profile_id)
-                        {
-                            let invalidates = option_invalidates_analysis_cache(name);
-                            if invalidates {
-                                self.analysis.clear();
-                            }
-                            match value {
-                                Some(val) => {
-                                    let report = if let Some((session, analysis)) =
-                                        self.engine_and_analysis()
-                                    {
-                                        session.set_option(name, &val.to_uci_value(), analysis)
-                                    } else {
-                                        DrainReport::default()
-                                    };
-                                    self.handle_engine_report(&report, window);
-                                    self.sync_analysis_view(window);
-                                    self.sync_engine_arrows(window);
-                                    self.sync_eval_bar(window);
-                                    self.sync_eval_graph(window);
-                                }
-                                None => {
-                                    // Removing an override restarts the engine so it reverts to its
-                                    // own (or Nibbler) default.
-                                    if let Some(session) = self.engine.take() {
-                                        session.shutdown_in_background();
-                                    }
-                                    self.sync_engine(window);
-                                }
-                            }
-                        }
-                        Some(res)
-                    }
-                } else {
-                    None
+                let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned()
+                else {
+                    return Ok(());
+                };
+                if find_uci_option(&profile.uci_options, name) == value.as_ref() {
+                    return Ok(());
                 }
+                set_uci_option_case_insensitive(&mut profile.uci_options, name, value.clone());
+                let saved = self.config.upsert_engine_profile(profile);
+                if self.is_running_profile(profile_id) {
+                    self.change_running_option(name, value.as_ref(), window);
+                }
+                saved?;
             }
             PreferenceUpdate::ResetEngineUciOptions(profile_id) => {
-                if let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned()
-                    && !profile.uci_options.is_empty()
-                {
-                    profile.uci_options.clear();
-                    let res = self.config.upsert_engine_profile(profile);
-                    if self
-                        .engine
-                        .as_ref()
-                        .is_some_and(|s| s.profile_id() == profile_id)
-                    {
-                        self.analysis.clear();
-                        if let Some(session) = self.engine.take() {
-                            session.shutdown_in_background();
-                        }
-                        self.sync_engine(window);
-                    }
-                    Some(res)
-                } else {
-                    None
+                let Some(mut profile) = self.config.config().engine_by_id(profile_id).cloned()
+                else {
+                    return Ok(());
+                };
+                if profile.uci_options.is_empty() {
+                    return Ok(());
                 }
+                profile.uci_options.clear();
+                let saved = self.config.upsert_engine_profile(profile);
+                if self.is_running_profile(profile_id) {
+                    self.analysis.clear();
+                    self.stop_running_engine();
+                    self.sync_engine(window);
+                }
+                saved?;
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Passes a changed option (`None` = no longer set) on to the running engine.
+    fn change_running_option(
+        &mut self,
+        name: &str,
+        value: Option<&UciOptionValue>,
+        window: &MainWindow,
+    ) {
+        if option_invalidates_analysis_cache(name) {
+            self.analysis.clear();
+        }
+        let Some(value) = value else {
+            // Removing an override restarts the engine so it reverts to its own (or Nibbler)
+            // default.
+            self.stop_running_engine();
+            self.sync_engine(window);
+            return;
+        };
+        let report = if let Some((session, analysis)) = self.engine_and_analysis() {
+            session.set_option(name, &value.to_uci_value(), analysis)
+        } else {
+            DrainReport::default()
+        };
+        self.handle_engine_report(&report, window);
+        self.sync_analysis_view(window);
+        self.sync_engine_arrows(window);
+        self.sync_eval_bar(window);
+        self.sync_eval_graph(window);
+    }
+
+    fn is_running_profile(&self, id: &str) -> bool {
+        self.engine.as_ref().is_some_and(|s| s.profile_id() == id)
+    }
+
+    fn stop_running_engine(&mut self) {
+        if let Some(session) = self.engine.take() {
+            session.shutdown_in_background();
+        }
+    }
+
+    fn save_shortcut_edit(
+        &mut self,
+        update: &PreferenceUpdate,
+        window: &MainWindow,
+    ) -> anyhow::Result<()> {
+        self.shortcut_recording_id = None;
+        let result = match update {
             PreferenceUpdate::SetShortcut { action_id, chord } => {
-                self.shortcut_recording_id = None;
                 let is_macos = cfg!(target_os = "macos");
-                match self.keymap.set_action_chord(action_id, *chord) {
-                    Ok(outcome) => {
-                        let notice = match (chord, outcome.displaced_action_label) {
-                            (Some(c), Some(displaced)) => format!(
-                                "Bound \"{}\" to {} (unbound \"{}\").",
-                                outcome.action_label,
-                                c.display_label(is_macos),
-                                displaced
-                            ),
-                            (Some(c), None) => format!(
-                                "Bound \"{}\" to {}.",
-                                outcome.action_label,
-                                c.display_label(is_macos)
-                            ),
-                            (None, _) => format!("Unbound \"{}\".", outcome.action_label),
-                        };
-                        self.shortcut_notice = Some((notice, false));
-                        let res = self
-                            .config
-                            .set_shortcut_overrides(self.keymap.to_overrides());
-                        self.sync_menu_shortcuts(window);
-                        self.sync_shortcut_help(window);
-                        Some(res)
-                    }
-                    Err(err) => {
-                        self.shortcut_notice = Some((err, true));
-                        None
-                    }
-                }
+                self.keymap
+                    .set_action_chord(action_id, *chord)
+                    .map(|outcome| match (chord, outcome.displaced_action_label) {
+                        (Some(c), Some(displaced)) => format!(
+                            "Bound \"{}\" to {} (unbound \"{}\").",
+                            outcome.action_label,
+                            c.display_label(is_macos),
+                            displaced
+                        ),
+                        (Some(c), None) => format!(
+                            "Bound \"{}\" to {}.",
+                            outcome.action_label,
+                            c.display_label(is_macos)
+                        ),
+                        (None, _) => format!("Unbound \"{}\".", outcome.action_label),
+                    })
             }
             PreferenceUpdate::ResetShortcut(action_id) => {
-                self.shortcut_recording_id = None;
-                match self.keymap.reset_action(action_id) {
-                    Ok(outcome) => {
-                        let notice = match outcome.displaced_action_label {
-                            Some(displaced) => format!(
-                                "Reset \"{}\" to default (unbound \"{}\").",
-                                outcome.action_label, displaced
-                            ),
-                            None => format!("Reset \"{}\" to default.", outcome.action_label),
-                        };
-                        self.shortcut_notice = Some((notice, false));
-                        let res = self
-                            .config
-                            .set_shortcut_overrides(self.keymap.to_overrides());
-                        self.sync_menu_shortcuts(window);
-                        self.sync_shortcut_help(window);
-                        Some(res)
+                self.keymap.reset_action(action_id).map(|outcome| {
+                    match outcome.displaced_action_label {
+                        Some(displaced) => format!(
+                            "Reset \"{}\" to default (unbound \"{}\").",
+                            outcome.action_label, displaced
+                        ),
+                        None => format!("Reset \"{}\" to default.", outcome.action_label),
                     }
-                    Err(err) => {
-                        self.shortcut_notice = Some((err, true));
-                        None
-                    }
-                }
+                })
             }
-            PreferenceUpdate::ResetAllShortcuts => {
-                self.shortcut_recording_id = None;
+            _ => {
                 self.keymap.reset_all();
-                self.shortcut_notice = Some(("Reset all shortcuts to defaults.".to_owned(), false));
-                let res = self
-                    .config
-                    .set_shortcut_overrides(self.keymap.to_overrides());
-                self.sync_menu_shortcuts(window);
-                self.sync_shortcut_help(window);
-                Some(res)
+                Ok("Reset all shortcuts to defaults.".to_owned())
             }
         };
-        let trigger_probe = matches!(
-            update,
-            PreferenceUpdate::UpdateEngineProfile(_) | PreferenceUpdate::AddFoundEngine(_)
-        );
-        if let Some(Err(err)) = result {
-            let msg = format!("Failed to save config: {err:#}");
-            eprintln!("luft: {msg}");
-            Self::set_status_banner(window, &msg, true);
-            save_err = Some(msg);
+        match result {
+            Ok(notice) => self.shortcut_notice = Some((notice, false)),
+            Err(err) => {
+                self.shortcut_notice = Some((err, true));
+                return Ok(());
+            }
         }
-        if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
-            self.sync_preferences(&pref, false, trigger_probe);
-            pref.set_save_error(save_err.map(SharedString::from).unwrap_or_default());
-        }
-        if self.state.game_analysis_open() {
-            self.sync_game_analysis_dialog(window, false);
-        }
-        if matches!(
-            update,
-            PreferenceUpdate::BoardPieces(_)
-                | PreferenceUpdate::BoardTheme(_)
-                | PreferenceUpdate::BoardCoordinates(_)
-        ) {
-            self.sync_board_editor_if_visible();
-        }
+        let overrides = self.keymap.to_overrides();
+        let saved = self
+            .config
+            .update(|config| config.shortcuts.clone_from(&overrides));
+        self.sync_menu_shortcuts(window);
+        self.sync_shortcut_help(window);
+        saved.map(drop)
     }
 }

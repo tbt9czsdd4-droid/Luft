@@ -16,11 +16,8 @@ use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
 
 use crate::action::Action;
 use crate::analysis::{SearchFocus, threat_unavailable_reason};
-use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::batch_analysis::{BatchAnnotationTracker, BatchAnnotationUpdate, format_strip_summary};
-use crate::config::{
-    AppConfig, BoardCoordinates, EvalBarPlacement, MoveAnimation, OpeningNamePosition, ScorePov,
-};
+use crate::config::{AnalysisConfig, AppConfig, BoardConfig, EvalBarPlacement, GeneralConfig};
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame};
@@ -251,32 +248,19 @@ pub struct AppState {
     store: PgnStore,
     current: NodeId,
     board_flipped: bool,
-    board_coordinates: BoardCoordinates,
-    highlight_last_move: bool,
-    highlight_check: bool,
-    show_legal_moves: bool,
-    move_animation: MoveAnimation,
+    /// The settings on display, also changed by the View menu, mostly for this session only. The
+    /// saved ones are in `ConfigStore`; only those know the pieces and theme that really loaded.
+    general: GeneralConfig,
+    board: BoardConfig,
+    analysis: AnalysisConfig,
+    /// Side of the evaluation bar, kept while the bar is hidden.
+    eval_bar_side: EvalBarSide,
     selected_square: Option<Square>,
     pending_promotion: Option<PendingPromotion>,
-    show_engine_arrows: bool,
-    arrow_style: ArrowStyle,
-    knight_arrow_style: KnightArrowStyle,
-    arrow_label: ArrowLabel,
-    show_next_move_arrow: bool,
-    show_eval_bar: bool,
-    eval_bar_side: EvalBarSide,
-    show_players: bool,
-    show_opening_name: bool,
-    opening_name_position: OpeningNamePosition,
-    score_pov: ScorePov,
-    fast_image_paste: bool,
-    /// Ask about unsaved changes before closing.
-    confirm_unsaved: bool,
     analysis_enabled: bool,
     search_focus: SearchFocus,
     show_threat: bool,
     engine_io_logging: bool,
-    show_engine_stats: bool,
     game_picker_open: bool,
     game_analysis_open: bool,
     link_import_open: bool,
@@ -319,31 +303,16 @@ impl AppState {
             store,
             current,
             board_flipped: false,
-            board_coordinates: BoardCoordinates::default(),
-            highlight_last_move: true,
-            highlight_check: true,
-            show_legal_moves: true,
-            move_animation: MoveAnimation::default(),
+            general: GeneralConfig::default(),
+            board: BoardConfig::default(),
+            analysis: AnalysisConfig::default(),
+            eval_bar_side: EvalBarSide::default(),
             selected_square: None,
             pending_promotion: None,
-            show_engine_arrows: true,
-            arrow_style: ArrowStyle::default(),
-            knight_arrow_style: KnightArrowStyle::default(),
-            arrow_label: ArrowLabel::default(),
-            show_next_move_arrow: false,
-            show_eval_bar: true,
-            eval_bar_side: EvalBarSide::default(),
-            show_players: true,
-            show_opening_name: true,
-            opening_name_position: OpeningNamePosition::default(),
-            score_pov: ScorePov::default(),
-            fast_image_paste: false,
-            confirm_unsaved: false,
             analysis_enabled: false,
             search_focus: SearchFocus::All,
             show_threat: false,
             engine_io_logging: false,
-            show_engine_stats: false,
             game_picker_open: false,
             game_analysis_open: false,
             link_import_open: false,
@@ -361,28 +330,27 @@ impl AppState {
         }
     }
 
-    /// Apply startup view defaults from persisted [`AppConfig`] (`[general]`, `[board]`, `[analysis]`).
-    pub fn apply_config_defaults(&mut self, config: &AppConfig) {
-        self.score_pov = config.general.score_pov;
-        let (show_eval_bar, eval_bar_side) = config.general.eval_bar.to_view_state();
-        self.show_eval_bar = show_eval_bar;
-        self.eval_bar_side = eval_bar_side;
-        self.show_players = config.general.show_players;
-        self.show_opening_name = config.general.show_opening_name;
-        self.opening_name_position = config.general.opening_name_position;
-        self.fast_image_paste = config.general.fast_image_paste;
-        self.confirm_unsaved = config.general.confirm_unsaved;
-        self.board_coordinates = config.board.coordinates;
-        self.highlight_last_move = config.board.highlight_last_move;
-        self.highlight_check = config.board.highlight_check;
-        self.show_legal_moves = config.board.show_legal_moves;
-        self.move_animation = config.board.move_animation;
-        self.show_engine_arrows = config.analysis.show_arrows;
-        self.arrow_style = config.analysis.arrow_style;
-        self.knight_arrow_style = config.analysis.knight_arrows;
-        self.arrow_label = config.analysis.arrow_label;
-        self.show_next_move_arrow = config.analysis.show_next_move_arrow;
-        self.show_engine_stats = config.analysis.show_lc0_stats;
+    /// Take over the saved settings at startup.
+    pub fn apply_config(&mut self, config: &AppConfig) {
+        self.general = config.general.clone();
+        self.board = config.board.clone();
+        self.analysis = config.analysis.clone();
+        self.eval_bar_side = self.general.eval_bar.side().unwrap_or_default();
+    }
+
+    /// General settings on display (see also [`Self::eval_bar_side`]).
+    pub const fn general_config(&self) -> &GeneralConfig {
+        &self.general
+    }
+
+    /// Board settings on display. The pieces and the theme may still be loading or have failed to.
+    pub const fn board_config(&self) -> &BoardConfig {
+        &self.board
+    }
+
+    /// Arrow and analysis settings on display.
+    pub const fn analysis_config(&self) -> &AnalysisConfig {
+        &self.analysis
     }
 
     /// Borrow the underlying in-memory multi-game [`PgnStore`].
@@ -589,30 +557,6 @@ impl AppState {
         self.board_flipped
     }
 
-    /// Coordinate placement mode (`inside`, `outside`, or `none`).
-    pub const fn board_coordinates(&self) -> BoardCoordinates {
-        self.board_coordinates
-    }
-
-    /// Whether the last move's origin and destination squares are highlighted.
-    pub const fn highlight_last_move(&self) -> bool {
-        self.highlight_last_move
-    }
-
-    /// Whether a king in check receives the red check highlight.
-    pub const fn highlight_check(&self) -> bool {
-        self.highlight_check
-    }
-
-    /// Whether legal destination dots/rings are shown when a piece is selected.
-    pub const fn show_legal_moves(&self) -> bool {
-        self.show_legal_moves
-    }
-
-    pub const fn move_animation(&self) -> MoveAnimation {
-        self.move_animation
-    }
-
     /// Currently selected origin square for click-click move input, if any.
     pub const fn selected_square(&self) -> Option<Square> {
         self.selected_square
@@ -623,35 +567,10 @@ impl AppState {
         self.pending_promotion
     }
 
-    /// Whether engine analysis arrows are enabled.
-    pub const fn show_engine_arrows(&self) -> bool {
-        self.show_engine_arrows
-    }
-
-    /// Visual preset for engine arrows.
-    pub const fn arrow_style(&self) -> ArrowStyle {
-        self.arrow_style
-    }
-
-    /// Routing style for knight-move engine arrows.
-    pub const fn knight_arrow_style(&self) -> KnightArrowStyle {
-        self.knight_arrow_style
-    }
-
-    /// What engine arrowheads show.
-    pub const fn arrow_label(&self) -> ArrowLabel {
-        self.arrow_label
-    }
-
-    /// Whether the arrow of the move played next in the game is shown.
-    pub const fn show_next_move_arrow(&self) -> bool {
-        self.show_next_move_arrow
-    }
-
     /// The move played next from the current node (its main continuation), if the
     /// played-move arrow is enabled.
     pub fn next_move_for_arrows(&self) -> Option<Move> {
-        if !self.show_next_move_arrow {
+        if !self.analysis.show_next_move_arrow {
             return None;
         }
         let child = self.tree().main_child(self.current).ok().flatten()?;
@@ -661,39 +580,21 @@ impl AppState {
             .map(|record| record.mv)
     }
 
-    /// Whether the evaluation bar is enabled.
-    pub const fn show_eval_bar(&self) -> bool {
-        self.show_eval_bar
-    }
-
-    /// Which side of the board the evaluation bar sits on.
+    /// Which side of the board the evaluation bar sits on, also while it is hidden.
     pub const fn eval_bar_side(&self) -> EvalBarSide {
         self.eval_bar_side
     }
 
-    /// Whether the player lines are shown around the board for games with player data.
-    pub const fn show_players(&self) -> bool {
-        self.show_players
-    }
-
-    /// Whether the passive ECO opening name strip is shown in the move panel.
-    pub const fn show_opening_name(&self) -> bool {
-        self.show_opening_name
-    }
-
-    /// Placement of the passive ECO opening name strip relative to the move list.
-    pub const fn opening_name_position(&self) -> OpeningNamePosition {
-        self.opening_name_position
-    }
-
-    /// Configured score point of view (`White` or `SideToMove`).
-    pub const fn score_pov(&self) -> ScorePov {
-        self.score_pov
+    /// Whether the evaluation bar is enabled.
+    pub fn show_eval_bar(&self) -> bool {
+        self.general.eval_bar != EvalBarPlacement::Hidden
     }
 
     /// Concrete display colour for engine scores in the currently displayed position.
     pub fn display_score_color(&self) -> Color {
-        self.score_pov.display_color(self.current_position().turn())
+        self.general
+            .score_pov
+            .display_color(self.current_position().turn())
     }
 
     /// Whether continuous engine analysis of the displayed position is on (`Space`).
@@ -723,11 +624,6 @@ impl AppState {
     pub fn search_focus_all_excluded(&self) -> bool {
         self.search_focus
             .all_legal_moves_excluded(self.current_position())
-    }
-
-    /// Whether the analysis panel shows Lc0 statistics under each line.
-    pub const fn show_engine_stats(&self) -> bool {
-        self.show_engine_stats
     }
 
     /// True if the current game has unsaved edits since creation/load.
@@ -909,7 +805,7 @@ impl AppState {
                 allow_fast_paste,
             } => {
                 if allow_fast_paste
-                    && self.fast_image_paste
+                    && self.general.fast_image_paste
                     && result.is_high_confidence()
                     && let Ok(position) = result.draft.validate()
                 {
@@ -1177,42 +1073,49 @@ impl AppState {
                 vec![Effect::SyncBoard]
             }
             Action::ToggleArrows => {
-                self.show_engine_arrows = !self.show_engine_arrows;
+                self.analysis.show_arrows = !self.analysis.show_arrows;
                 vec![Effect::SyncBoard]
             }
             Action::SetArrowStyle(style) => {
                 // Always re-sync: the menu radio items must reflect the choice even if unchanged.
-                self.arrow_style = style;
+                self.analysis.arrow_style = style;
                 vec![Effect::SyncBoard]
             }
             Action::SetArrowLabel(label) => {
                 // Always re-sync: the menu radio items must reflect the choice even if unchanged.
-                self.arrow_label = label;
+                self.analysis.arrow_label = label;
                 vec![Effect::SyncBoard]
             }
             Action::ToggleNextMoveArrow => {
-                self.show_next_move_arrow = !self.show_next_move_arrow;
+                self.analysis.show_next_move_arrow = !self.analysis.show_next_move_arrow;
                 vec![Effect::SyncBoard]
             }
             Action::ToggleEvalBar => {
-                self.show_eval_bar = !self.show_eval_bar;
+                self.general.eval_bar = if self.show_eval_bar() {
+                    EvalBarPlacement::Hidden
+                } else {
+                    self.eval_bar_side.into()
+                };
                 vec![Effect::SyncBoard]
             }
             Action::SetEvalBarSide(side) => {
                 // Always re-sync, like `SetArrowLabel`, so the menu radio items stay correct.
                 self.eval_bar_side = side;
+                if self.show_eval_bar() {
+                    self.general.eval_bar = side.into();
+                }
                 vec![Effect::SyncBoard]
             }
             Action::TogglePlayers => {
-                self.apply_preference(PreferenceUpdate::ShowPlayers(!self.show_players))
+                self.apply_preference(PreferenceUpdate::ShowPlayers(!self.general.show_players))
             }
             Action::ToggleOpeningName => {
-                self.show_opening_name = !self.show_opening_name;
+                self.general.show_opening_name = !self.general.show_opening_name;
                 vec![Effect::SyncMoveList]
             }
             Action::SetOpeningNamePosition(position) => {
                 // Always re-sync so the menu radio items stay correct.
-                self.opening_name_position = position;
+                self.general.opening_name_position = position;
                 vec![Effect::SyncMoveList]
             }
             Action::ToggleAnalysis => self.apply(Action::SetAnalysis(!self.analysis_enabled)),
@@ -1283,7 +1186,7 @@ impl AppState {
             Action::IncreaseMultiPv => vec![Effect::StepMultiPv(1)],
             Action::DecreaseMultiPv => vec![Effect::StepMultiPv(-1)],
             Action::ToggleEngineStats => {
-                self.show_engine_stats = !self.show_engine_stats;
+                self.analysis.show_lc0_stats = !self.analysis.show_lc0_stats;
                 vec![Effect::SyncAnalysisView]
             }
             Action::OpenGameAnalysis => {
@@ -1352,104 +1255,22 @@ impl AppState {
     }
 
     fn apply_preference(&mut self, update: PreferenceUpdate) -> Vec<Effect> {
-        let mut effects = vec![Effect::PersistPreference(update.clone())];
-        match update {
-            PreferenceUpdate::ScorePov(pov) => {
-                self.score_pov = pov;
-                effects.push(Effect::SyncBoard);
-                effects.push(Effect::SyncAnalysisView);
-            }
-            PreferenceUpdate::EvalBar(placement) => {
-                match placement {
-                    EvalBarPlacement::Left => {
-                        self.show_eval_bar = true;
-                        self.eval_bar_side = EvalBarSide::Left;
-                    }
-                    EvalBarPlacement::Right => {
-                        self.show_eval_bar = true;
-                        self.eval_bar_side = EvalBarSide::Right;
-                    }
-                    EvalBarPlacement::Hidden => {
-                        self.show_eval_bar = false;
-                    }
-                }
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::OpeningName { show, position } => {
-                self.show_opening_name = show;
-                if let Some(pos) = position {
-                    self.opening_name_position = pos;
-                }
-                effects.push(Effect::SyncMoveList);
-            }
-            PreferenceUpdate::ShowPlayers(show) => {
-                self.show_players = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ScrollWheelNavigation(_) => {}
-            PreferenceUpdate::ConfirmUnsaved(enabled) => {
-                self.confirm_unsaved = enabled;
-            }
-            PreferenceUpdate::FastImagePaste(enabled) => {
-                self.fast_image_paste = enabled;
-            }
-            PreferenceUpdate::BoardPieces(_) | PreferenceUpdate::BoardTheme(_) => {
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::BoardCoordinates(coords) => {
-                self.board_coordinates = coords;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::HighlightLastMove(show) => {
-                self.highlight_last_move = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::HighlightCheck(show) => {
-                self.highlight_check = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ShowLegalMoves(show) => {
-                self.show_legal_moves = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::MoveAnimation(anim) => {
-                self.move_animation = anim;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ShowArrows(show) => {
-                self.show_engine_arrows = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ArrowStyle(style) => {
-                self.arrow_style = style;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::KnightArrows(knight) => {
-                self.knight_arrow_style = knight;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ArrowLabel(label) => {
-                self.arrow_label = label;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ShowNextMoveArrow(show) => {
-                self.show_next_move_arrow = show;
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::ShowLc0Stats(show) => {
-                self.show_engine_stats = show;
-                effects.push(Effect::SyncAnalysisView);
-            }
-            PreferenceUpdate::ArrowGoodLoss(_)
-            | PreferenceUpdate::ArrowBadLoss(_)
-            | PreferenceUpdate::ArrowMinVisitShare(_)
-            | PreferenceUpdate::ResetAnalysisThresholds => {
-                effects.push(Effect::SyncBoard);
-            }
-            PreferenceUpdate::DefaultNodeLimit(_) => {
-                effects.push(Effect::SyncAnalysis);
-            }
-            PreferenceUpdate::AddEngineProfile
+        update.apply_to(&mut self.general, &mut self.board, &mut self.analysis);
+        if let PreferenceUpdate::EvalBar(placement) = &update
+            && let Some(side) = placement.side()
+        {
+            self.eval_bar_side = side;
+        }
+        let redraw: &[Effect] = match &update {
+            PreferenceUpdate::ScorePov(_) => &[Effect::SyncBoard, Effect::SyncAnalysisView],
+            PreferenceUpdate::OpeningName { .. } => &[Effect::SyncMoveList],
+            PreferenceUpdate::ShowLc0Stats(_) => &[Effect::SyncAnalysisView],
+            PreferenceUpdate::DefaultNodeLimit(_) => &[Effect::SyncAnalysis],
+            // Nothing to redraw, or `UiController` does it after saving.
+            PreferenceUpdate::ScrollWheelNavigation(_)
+            | PreferenceUpdate::FastImagePaste(_)
+            | PreferenceUpdate::ConfirmUnsaved(_)
+            | PreferenceUpdate::AddEngineProfile
             | PreferenceUpdate::AddFoundEngine(_)
             | PreferenceUpdate::RemoveEngineProfile(_)
             | PreferenceUpdate::UpdateEngineProfile(_)
@@ -1457,8 +1278,12 @@ impl AppState {
             | PreferenceUpdate::ResetEngineUciOptions(_)
             | PreferenceUpdate::SetShortcut { .. }
             | PreferenceUpdate::ResetShortcut(_)
-            | PreferenceUpdate::ResetAllShortcuts => {}
-        }
+            | PreferenceUpdate::ResetAllShortcuts => &[],
+            // The look of the board: pieces, squares, arrows, evaluation bar, players.
+            _ => &[Effect::SyncBoard],
+        };
+        let mut effects = vec![Effect::PersistPreference(update)];
+        effects.extend_from_slice(redraw);
         effects
     }
 
@@ -1653,7 +1478,7 @@ impl AppState {
     ///
     /// Without `confirm_unsaved` nothing is asked; the window only waits for a running save.
     fn advance_close(&mut self) -> Vec<Effect> {
-        self.close_prompt = if !self.confirm_unsaved {
+        self.close_prompt = if !self.general.confirm_unsaved {
             self.save_in_flight.then_some(ClosePrompt::Saving)
         } else if self.is_dirty() {
             Some(ClosePrompt::UnsavedGame)
@@ -1889,7 +1714,7 @@ impl AppState {
             ))];
             // While `Saving` after a prompt, the window still waits for the displayed game.
             if self.close_prompt.is_some()
-                && (self.close_prompt != Some(ClosePrompt::Saving) || !self.confirm_unsaved)
+                && (self.close_prompt != Some(ClosePrompt::Saving) || !self.general.confirm_unsaved)
             {
                 effects.extend(self.advance_close());
             }
@@ -2549,6 +2374,8 @@ mod tests {
     use luft_core::{BoardDrawing, DrawingColor, Nag};
 
     use super::*;
+    use crate::arrows::ArrowLabel;
+    use crate::config::ScorePov;
     use crate::history::{MAX_REPLACED_GAMES, MAX_UNDO_STEPS};
     use crate::keymap::{Key, KeyChord, Keymap};
 
@@ -3298,13 +3125,13 @@ mod tests {
     #[test]
     fn arrow_label_and_played_move_arrow_options() {
         let mut state = AppState::new();
-        assert_eq!(state.arrow_label(), ArrowLabel::Score);
-        assert!(!state.show_next_move_arrow());
+        assert_eq!(state.analysis_config().arrow_label, ArrowLabel::Score);
+        assert!(!state.analysis_config().show_next_move_arrow);
         assert_eq!(
             state.apply(Action::SetArrowLabel(ArrowLabel::Rank)),
             vec![Effect::SyncBoard]
         );
-        assert_eq!(state.arrow_label(), ArrowLabel::Rank);
+        assert_eq!(state.analysis_config().arrow_label, ArrowLabel::Rank);
 
         // 1. e4 (1. d4): the played move is the main continuation, only when enabled.
         let root = state.current_node_id();
@@ -3327,13 +3154,13 @@ mod tests {
     fn view_toggles_annotations_and_game_replacement() {
         let mut state = AppState::new();
         assert!(!state.board_flipped());
-        assert!(state.show_engine_arrows());
+        assert!(state.analysis_config().show_arrows);
         assert!(state.show_eval_bar());
 
         assert_eq!(state.apply(Action::FlipBoard), vec![Effect::SyncBoard]);
         assert!(state.board_flipped());
         assert_eq!(state.apply(Action::ToggleArrows), vec![Effect::SyncBoard]);
-        assert!(!state.show_engine_arrows());
+        assert!(!state.analysis_config().show_arrows);
         assert_eq!(state.apply(Action::ToggleEvalBar), vec![Effect::SyncBoard]);
         assert!(!state.show_eval_bar());
         assert_eq!(state.eval_bar_side(), EvalBarSide::Left);
@@ -4610,14 +4437,14 @@ mod tests {
         cfg.analysis.show_lc0_stats = true;
 
         let mut state = AppState::new();
-        state.apply_config_defaults(&cfg);
-        assert_eq!(state.score_pov(), ScorePov::SideToMove);
+        state.apply_config(&cfg);
+        assert_eq!(state.general_config().score_pov, ScorePov::SideToMove);
         assert!(!state.show_eval_bar());
         assert_eq!(state.eval_bar_side(), EvalBarSide::Left);
-        assert!(!state.show_engine_arrows());
-        assert_eq!(state.arrow_label(), ArrowLabel::Winrate);
-        assert!(state.show_next_move_arrow());
-        assert!(state.show_engine_stats());
+        assert!(!state.analysis_config().show_arrows);
+        assert_eq!(state.analysis_config().arrow_label, ArrowLabel::Winrate);
+        assert!(state.analysis_config().show_next_move_arrow);
+        assert!(state.analysis_config().show_lc0_stats);
 
         // Session-only toggles never emit PersistPreference.
         assert_eq!(state.apply(Action::ToggleArrows), vec![Effect::SyncBoard]);
@@ -4642,7 +4469,7 @@ mod tests {
                 Effect::SyncAnalysisView,
             ]
         );
-        assert_eq!(state.score_pov(), ScorePov::White);
+        assert_eq!(state.general_config().score_pov, ScorePov::White);
 
         assert_eq!(
             state.apply(Action::UpdatePreference(PreferenceUpdate::EvalBar(

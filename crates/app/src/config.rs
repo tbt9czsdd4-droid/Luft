@@ -9,9 +9,9 @@
 //! any later save backs up the broken file to `config.toml.bak` first before
 //! replacing it safely (`atomic_write.rs`, which also follows symbolic links).
 //!
-//! Runtime changes (e.g. the Engine menu's profile switch) re-read the file and patch only
-//! the changed key via `toml_edit` ([`patch_config_file`]), so comments and edits made while
-//! Luft is running are never overwritten.
+//! Runtime changes ([`ConfigStore::update`]) re-read the file and patch only the changed keys via
+//! `toml_edit` ([`patch_config_file`]), so comments and edits made while Luft is running are never
+//! overwritten.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -248,15 +248,6 @@ impl ScorePov {
         }
     }
 
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
-    #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
-        match self {
-            Self::White => "white",
-            Self::SideToMove => "side_to_move",
-        }
-    }
-
     /// Concrete display colour for a position where `side_to_move` is to play.
     #[must_use]
     pub const fn display_color(self, side_to_move: Color) -> Color {
@@ -291,23 +282,22 @@ impl EvalBarPlacement {
         }
     }
 
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
+    /// Side of the bar, or `None` while it is hidden.
     #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
+    pub const fn side(self) -> Option<EvalBarSide> {
         match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Hidden => "hidden",
+            Self::Left => Some(EvalBarSide::Left),
+            Self::Right => Some(EvalBarSide::Right),
+            Self::Hidden => None,
         }
     }
+}
 
-    /// Initial `(visible, side)` pair for [`crate::AppState`].
-    #[must_use]
-    pub const fn to_view_state(self) -> (bool, EvalBarSide) {
-        match self {
-            Self::Left => (true, EvalBarSide::Left),
-            Self::Right => (true, EvalBarSide::Right),
-            Self::Hidden => (false, EvalBarSide::Left),
+impl From<EvalBarSide> for EvalBarPlacement {
+    fn from(side: EvalBarSide) -> Self {
+        match side {
+            EvalBarSide::Left => Self::Left,
+            EvalBarSide::Right => Self::Right,
         }
     }
 }
@@ -333,15 +323,6 @@ impl OpeningNamePosition {
         match self {
             Self::AboveMoves => "Above Moves",
             Self::BelowMoves => "Below Moves",
-        }
-    }
-
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
-    #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
-        match self {
-            Self::AboveMoves => "above_moves",
-            Self::BelowMoves => "below_moves",
         }
     }
 }
@@ -466,16 +447,6 @@ impl BoardCoordinates {
             Self::None => "Hidden",
         }
     }
-
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
-    #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
-        match self {
-            Self::Inside => "inside",
-            Self::Outside => "outside",
-            Self::None => "none",
-        }
-    }
 }
 
 /// Piece move glide animation speed (`[board].move_animation`).
@@ -505,17 +476,6 @@ impl MoveAnimation {
             Self::Fast => "Fast",
             Self::Normal => "Normal",
             Self::Smooth => "Smooth",
-        }
-    }
-
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
-    #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Fast => "fast",
-            Self::Normal => "normal",
-            Self::Smooth => "smooth",
         }
     }
 
@@ -609,6 +569,13 @@ impl WindowConfig {
         self.effective_size() == other.effective_size()
             && self.maximized == other.maximized
             && self.panel_width == other.panel_width
+    }
+
+    /// This geometry with every size inside its valid range.
+    #[must_use]
+    pub fn clamped(mut self) -> Self {
+        self.normalize(&mut Vec::new());
+        self
     }
 
     fn normalize(&mut self, warnings: &mut Vec<String>) {
@@ -923,312 +890,37 @@ impl ConfigStore {
     }
 
     /// Patch the file on disk via [`patch_config_file`] and update `broken_file_on_disk`.
-    fn patch(&mut self, edit: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<Option<PathBuf>> {
+    fn patch(
+        &mut self,
+        edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+    ) -> Result<Option<PathBuf>> {
         let (backup, still_broken) =
             patch_config_file(&self.path, &self.config, self.broken_file_on_disk, edit)?;
         self.broken_file_on_disk = still_broken;
         Ok(backup)
     }
 
-    /// Select `id` as the active engine in memory and persist only `active_engine` to disk.
+    /// Change settings in memory and in the file, where only the keys that `edit` changes are
+    /// written.
     ///
     /// The file is re-read and patched in place, so comments, formatting, unknown keys, and
     /// edits made while Luft is running survive. See [`patch_config_file`] for edge cases.
-    pub fn set_active_engine(&mut self, id: &str) -> Result<Option<PathBuf>> {
-        self.config.active_engine = Some(id.to_owned());
+    /// Engines have their own functions, because the file finds them by `id`.
+    pub fn update(&mut self, edit: impl Fn(&mut AppConfig)) -> Result<Option<PathBuf>> {
+        let before = self.config.clone();
+        edit(&mut self.config);
+        let after = self.config.clone();
         self.patch(|doc| {
-            set_value_keeping_decor(doc, "active_engine", id);
-        })
-    }
-
-    /// Set `[window]` geometry (clamped to valid logical pixel bounds) and persist it in place.
-    pub fn set_window_geometry(&mut self, mut geometry: WindowConfig) -> Result<Option<PathBuf>> {
-        let mut ignored_warnings = Vec::new();
-        geometry.normalize(&mut ignored_warnings);
-        self.config.window = geometry;
-        self.patch(|doc| {
-            if let Some(width) = geometry.width {
-                set_table_value_keeping_decor(doc, "window", "width", i64::from(width));
-            } else {
-                remove_table_key(doc, "window", "width");
+            // The file may have been edited by hand since it was loaded, so what changes depends
+            // on its own values. A file that does not load has none: use those in memory.
+            match toml::from_str::<AppConfig>(&doc.to_string()) {
+                Ok(on_disk) => {
+                    let mut edited = on_disk.clone();
+                    edit(&mut edited);
+                    write_changes(doc, &on_disk, &edited)
+                }
+                Err(_) => write_changes(doc, &before, &after),
             }
-            if let Some(height) = geometry.height {
-                set_table_value_keeping_decor(doc, "window", "height", i64::from(height));
-            } else {
-                remove_table_key(doc, "window", "height");
-            }
-            if geometry.maximized {
-                set_table_value_keeping_decor(doc, "window", "maximized", true);
-            } else {
-                remove_table_key(doc, "window", "maximized");
-            }
-            if let Some(panel_width) = geometry.panel_width {
-                set_table_value_keeping_decor(doc, "window", "panel_width", i64::from(panel_width));
-            } else {
-                remove_table_key(doc, "window", "panel_width");
-            }
-        })
-    }
-
-    /// Set `[general].score_pov` and persist it in place.
-    pub fn set_score_pov(&mut self, pov: ScorePov) -> Result<Option<PathBuf>> {
-        self.config.general.score_pov = pov;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "score_pov", pov.as_toml_str());
-        })
-    }
-
-    /// Set `[general].eval_bar` and persist it in place.
-    pub fn set_eval_bar(&mut self, placement: EvalBarPlacement) -> Result<Option<PathBuf>> {
-        self.config.general.eval_bar = placement;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "eval_bar", placement.as_toml_str());
-        })
-    }
-
-    /// Set `[general].show_players` and persist it in place.
-    pub fn set_show_players(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.general.show_players = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "show_players", show);
-        })
-    }
-
-    /// Set `[general].show_opening_name` (and optionally `[general].opening_name_position`)
-    /// and persist both in place.
-    pub fn set_opening_name_display(
-        &mut self,
-        show: bool,
-        position: Option<OpeningNamePosition>,
-    ) -> Result<Option<PathBuf>> {
-        self.config.general.show_opening_name = show;
-        if let Some(pos) = position {
-            self.config.general.opening_name_position = pos;
-        }
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "show_opening_name", show);
-            if let Some(pos) = position {
-                set_table_value_keeping_decor(
-                    doc,
-                    "general",
-                    "opening_name_position",
-                    pos.as_toml_str(),
-                );
-            }
-        })
-    }
-
-    /// Set `[general].scroll_wheel_navigation` and persist it in place.
-    pub fn set_scroll_wheel_navigation(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
-        self.config.general.scroll_wheel_navigation = enabled;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "scroll_wheel_navigation", enabled);
-        })
-    }
-
-    /// Set `[general].confirm_unsaved` and persist it in place.
-    pub fn set_confirm_unsaved(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
-        self.config.general.confirm_unsaved = enabled;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "confirm_unsaved", enabled);
-        })
-    }
-
-    /// Set `[general].fast_image_paste` and persist it in place.
-    pub fn set_fast_image_paste(&mut self, enabled: bool) -> Result<Option<PathBuf>> {
-        self.config.general.fast_image_paste = enabled;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "general", "fast_image_paste", enabled);
-        })
-    }
-
-    /// Set `[board].pieces` and persist it in place.
-    pub fn set_board_pieces(&mut self, pieces_id: &str) -> Result<Option<PathBuf>> {
-        self.config.board.pieces = pieces_id.to_owned();
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "pieces", pieces_id);
-        })
-    }
-
-    /// Set `[board].theme` and persist it in place.
-    pub fn set_board_theme(&mut self, theme_id: &str) -> Result<Option<PathBuf>> {
-        self.config.board.theme = theme_id.to_owned();
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "theme", theme_id);
-        })
-    }
-
-    /// Set `[board].coordinates` and persist it in place.
-    pub fn set_board_coordinates(&mut self, coords: BoardCoordinates) -> Result<Option<PathBuf>> {
-        self.config.board.coordinates = coords;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "coordinates", coords.as_toml_str());
-        })
-    }
-
-    /// Set `[board].highlight_last_move` and persist it in place.
-    pub fn set_highlight_last_move(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.board.highlight_last_move = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "highlight_last_move", show);
-        })
-    }
-
-    /// Set `[board].highlight_check` and persist it in place.
-    pub fn set_highlight_check(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.board.highlight_check = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "highlight_check", show);
-        })
-    }
-
-    /// Set `[board].show_legal_moves` and persist it in place.
-    pub fn set_show_legal_moves(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.board.show_legal_moves = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "show_legal_moves", show);
-        })
-    }
-
-    /// Set `[board].move_animation` and persist it in place.
-    pub fn set_move_animation(&mut self, anim: MoveAnimation) -> Result<Option<PathBuf>> {
-        self.config.board.move_animation = anim;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "board", "move_animation", anim.as_toml_str());
-        })
-    }
-
-    /// Set `[analysis].show_arrows` and persist it in place.
-    pub fn set_show_arrows(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.analysis.show_arrows = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "show_arrows", show);
-        })
-    }
-
-    /// Set `[analysis].arrow_style` and persist it in place.
-    pub fn set_arrow_style(&mut self, style: ArrowStyle) -> Result<Option<PathBuf>> {
-        self.config.analysis.arrow_style = style;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_style", style.as_toml_str());
-        })
-    }
-
-    /// Set `[analysis].knight_arrows` and persist it in place.
-    pub fn set_knight_arrows(&mut self, knight: KnightArrowStyle) -> Result<Option<PathBuf>> {
-        self.config.analysis.knight_arrows = knight;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "knight_arrows", knight.as_toml_str());
-        })
-    }
-
-    /// Set `[analysis].arrow_label` and persist it in place.
-    pub fn set_arrow_label(&mut self, label: ArrowLabel) -> Result<Option<PathBuf>> {
-        self.config.analysis.arrow_label = label;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_label", label.as_toml_str());
-        })
-    }
-
-    /// Set `[analysis].show_next_move_arrow` and persist it in place.
-    pub fn set_show_next_move_arrow(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.analysis.show_next_move_arrow = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "show_next_move_arrow", show);
-        })
-    }
-
-    /// Set `[analysis].show_lc0_stats` and persist it in place.
-    pub fn set_show_lc0_stats(&mut self, show: bool) -> Result<Option<PathBuf>> {
-        self.config.analysis.show_lc0_stats = show;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "show_lc0_stats", show);
-        })
-    }
-
-    /// Set `[analysis].arrow_good_loss` (clamped to `0..=1`, raising `arrow_bad_loss` if needed)
-    /// and persist in place.
-    pub fn set_arrow_good_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
-        let loss = clean_unit_float(loss);
-        self.config.analysis.arrow_good_loss = loss;
-        let raise_bad = self.config.analysis.arrow_bad_loss < loss;
-        if raise_bad {
-            self.config.analysis.arrow_bad_loss = loss;
-        }
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_good_loss", loss);
-            if raise_bad {
-                set_table_value_keeping_decor(doc, "analysis", "arrow_bad_loss", loss);
-            }
-        })
-    }
-
-    /// Set `[analysis].arrow_bad_loss` (clamped to `0..=1`, lowering `arrow_good_loss` if needed)
-    /// and persist in place.
-    pub fn set_arrow_bad_loss(&mut self, loss: f64) -> Result<Option<PathBuf>> {
-        let loss = clean_unit_float(loss);
-        self.config.analysis.arrow_bad_loss = loss;
-        let lower_good = self.config.analysis.arrow_good_loss > loss;
-        if lower_good {
-            self.config.analysis.arrow_good_loss = loss;
-        }
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_bad_loss", loss);
-            if lower_good {
-                set_table_value_keeping_decor(doc, "analysis", "arrow_good_loss", loss);
-            }
-        })
-    }
-
-    /// Set `[analysis].arrow_min_visit_share` (MCTS minimum visit share in `0..=1`) and persist.
-    pub fn set_arrow_min_visit_share(&mut self, share: f64) -> Result<Option<PathBuf>> {
-        let share = clean_unit_float(share);
-        self.config.analysis.arrow_min_visit_share = share;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(doc, "analysis", "arrow_min_visit_share", share);
-        })
-    }
-
-    /// Reset all arrow threshold keys to [`AnalysisConfig::default`] and persist in place.
-    pub fn reset_arrow_thresholds(&mut self) -> Result<Option<PathBuf>> {
-        let defaults = AnalysisConfig::default();
-        self.config.analysis.arrow_good_loss = defaults.arrow_good_loss;
-        self.config.analysis.arrow_bad_loss = defaults.arrow_bad_loss;
-        self.config.analysis.arrow_min_visit_share = defaults.arrow_min_visit_share;
-        self.patch(|doc| {
-            set_table_value_keeping_decor(
-                doc,
-                "analysis",
-                "arrow_good_loss",
-                defaults.arrow_good_loss,
-            );
-            set_table_value_keeping_decor(
-                doc,
-                "analysis",
-                "arrow_bad_loss",
-                defaults.arrow_bad_loss,
-            );
-            set_table_value_keeping_decor(
-                doc,
-                "analysis",
-                "arrow_min_visit_share",
-                defaults.arrow_min_visit_share,
-            );
-        })
-    }
-
-    /// Set `[analysis].default_node_limit` (`None` or `Some(0)` removes the key = unlimited).
-    pub fn set_default_node_limit(&mut self, limit: Option<u64>) -> Result<Option<PathBuf>> {
-        let limit = limit
-            .filter(|&n| n > 0)
-            .map(|n| n.min(i64::MAX.cast_unsigned()));
-        self.config.analysis.default_node_limit = limit;
-        self.patch(|doc| match limit {
-            Some(n) => {
-                let value = i64::try_from(n).unwrap_or(i64::MAX);
-                set_table_value_keeping_decor(doc, "analysis", "default_node_limit", value);
-            }
-            None => remove_table_key(doc, "analysis", "default_node_limit"),
         })
     }
 
@@ -1261,9 +953,10 @@ impl ConfigStore {
 
         self.patch(|doc| {
             if let Some(active_id) = set_active.as_deref() {
-                set_value_keeping_decor(doc, "active_engine", active_id);
+                set_entry_keeping_decor(doc.as_table_mut(), "active_engine", active_id);
             }
             upsert_engine_table(doc, &profile);
+            Ok(())
         })
     }
 
@@ -1283,48 +976,15 @@ impl ConfigStore {
             remove_engine_table(doc, id);
             if active_changed {
                 match new_active.as_deref() {
-                    Some(next_id) => set_value_keeping_decor(doc, "active_engine", next_id),
+                    Some(next_id) => {
+                        set_entry_keeping_decor(doc.as_table_mut(), "active_engine", next_id);
+                    }
                     None => {
                         doc.remove("active_engine");
                     }
                 }
             }
-        })
-    }
-
-    /// Replace `[shortcuts]` overrides in memory and patch `config.toml` in place.
-    ///
-    /// Keeps existing comments/formatting on unchanged keys, removes keys that returned to their
-    /// default binding, and removes the `[shortcuts]` table altogether when no overrides remain.
-    pub fn set_shortcut_overrides(
-        &mut self,
-        overrides: BTreeMap<String, String>,
-    ) -> Result<Option<PathBuf>> {
-        self.config.shortcuts = overrides.clone();
-        self.patch(|doc| {
-            if overrides.is_empty() {
-                doc.remove("shortcuts");
-                return;
-            }
-            if !doc.get("shortcuts").is_some_and(toml_edit::Item::is_table) {
-                doc["shortcuts"] = toml_edit::Item::Table(toml_edit::Table::new());
-            }
-            if let Some(tbl) = doc
-                .get_mut("shortcuts")
-                .and_then(toml_edit::Item::as_table_mut)
-            {
-                let stale_keys: Vec<String> = tbl
-                    .iter()
-                    .map(|(k, _)| k.to_owned())
-                    .filter(|k| !overrides.contains_key(k))
-                    .collect();
-                for key in stale_keys {
-                    tbl.remove(&key);
-                }
-                for (key, value) in &overrides {
-                    set_entry_keeping_decor(tbl, key, value.as_str());
-                }
-            }
+            Ok(())
         })
     }
 }
@@ -1474,7 +1134,7 @@ pub fn patch_config_file(
     path: &Path,
     config: &AppConfig,
     broken_at_startup: bool,
-    edit: impl FnOnce(&mut toml_edit::DocumentMut),
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<(Option<PathBuf>, bool)> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -1503,60 +1163,67 @@ pub fn patch_config_file(
         }
     };
 
-    edit(&mut doc);
+    edit(&mut doc)?;
     let patched = doc.to_string();
-    write_config_file(path, &patched)?;
+    if patched != raw {
+        write_config_file(path, &patched)?;
+    }
     Ok((None, toml::from_str::<AppConfig>(&patched).is_err()))
 }
 
-/// Set top-level `key` to `value`, keeping an existing value's surrounding whitespace and
-/// trailing comment; a missing key is inserted with default formatting.
-fn set_value_keeping_decor(
+/// Write the settings that differ between `before` and `after` into `doc`.
+fn write_changes(
     doc: &mut toml_edit::DocumentMut,
-    key: &str,
-    value: impl Into<toml_edit::Value>,
-) {
-    let value = value.into();
-    if let Some(existing) = doc.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
-        let decor = existing.decor().clone();
-        *existing = value;
-        *existing.decor_mut() = decor;
-    } else {
-        doc[key] = toml_edit::value(value);
-    }
+    before: &AppConfig,
+    after: &AppConfig,
+) -> Result<()> {
+    let to_document = |config| {
+        toml_edit::ser::to_document(config).context("failed to serialize Luft config to TOML")
+    };
+    let (before, after) = (to_document(before)?, to_document(after)?);
+    write_changed_keys(doc.as_table_mut(), before.as_table(), after.as_table());
+    Ok(())
 }
 
-/// Set `[table].key` to `value`, creating `[table]` if absent and preserving existing decor.
-fn set_table_value_keeping_decor(
-    doc: &mut toml_edit::DocumentMut,
-    table: &str,
-    key: &str,
-    value: impl Into<toml_edit::Value>,
+/// Bring the keys that differ between `before` and `after` into `target`; a key that is missing
+/// in `after` is removed, and everything else stays as it is.
+fn write_changed_keys(
+    target: &mut dyn toml_edit::TableLike,
+    before: &dyn toml_edit::TableLike,
+    after: &dyn toml_edit::TableLike,
 ) {
-    let value = value.into();
-    if !doc.get(table).is_some_and(toml_edit::Item::is_table) {
-        doc[table] = toml_edit::Item::Table(toml_edit::Table::new());
+    for (key, _) in before.iter() {
+        if !after.contains_key(key) {
+            target.remove(key);
+        }
     }
-    if let Some(tbl) = doc.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
-        if let Some(existing) = tbl.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
-            let decor = existing.decor().clone();
-            *existing = value;
-            *existing.decor_mut() = decor;
-        } else {
-            tbl[key] = toml_edit::value(value);
+    for (key, item) in after.iter() {
+        let old = before.get(key);
+        if old.is_some_and(|old| old.to_string() == item.to_string()) {
+            continue;
+        }
+        if let Some(section) = item.as_table_like() {
+            if !target.get(key).is_some_and(toml_edit::Item::is_table_like) {
+                target.insert(key, toml_edit::table());
+            }
+            let empty = toml_edit::Table::new();
+            let old = old.and_then(toml_edit::Item::as_table_like);
+            if let Some(target) = target
+                .get_mut(key)
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                write_changed_keys(target, old.unwrap_or(&empty), section);
+            }
+        } else if let Some(value) = item.as_value() {
+            set_entry_keeping_decor(target, key, value.clone());
         }
     }
 }
 
-/// Remove `key` from `[table]` if present.
-fn remove_table_key(doc: &mut toml_edit::DocumentMut, table: &str, key: &str) {
-    if let Some(tbl) = doc.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
-        tbl.remove(key);
-    }
-}
-
+/// Set `key` to `value`, keeping an existing value's surrounding whitespace and trailing comment;
+/// a missing key is inserted with default formatting.
 fn set_entry_keeping_decor(
-    tbl: &mut toml_edit::Table,
+    tbl: &mut dyn toml_edit::TableLike,
     key: &str,
     value: impl Into<toml_edit::Value>,
 ) {
@@ -1566,7 +1233,7 @@ fn set_entry_keeping_decor(
         *existing = value;
         *existing.decor_mut() = decor;
     } else {
-        tbl[key] = toml_edit::value(value);
+        tbl.insert(key, toml_edit::value(value));
     }
 }
 
@@ -1662,7 +1329,7 @@ fn remove_engine_table(doc: &mut toml_edit::DocumentMut, id: &str) {
 }
 
 /// Clamp a unit-interval threshold (`0..=1`) and round to 4 decimal places so TOML stays clean.
-fn clean_unit_float(value: f64) -> f64 {
+pub(crate) fn clean_unit_float(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
     }
@@ -1715,6 +1382,14 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use crate::preferences::PreferenceUpdate;
+
+    /// Changes a setting as Preferences does.
+    fn set(store: &mut ConfigStore, update: PreferenceUpdate) {
+        store
+            .update(|c| update.apply_to(&mut c.general, &mut c.board, &mut c.analysis))
+            .unwrap_or_else(|err| panic!("{update:?}: {err:#}"));
+    }
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -2005,7 +1680,9 @@ some_setting = true
         edited.push_str(added);
         fs::write(&path, &edited).expect("external edit");
 
-        let backup = store.set_active_engine("sf").expect("patch must succeed");
+        let backup = store
+            .update(|c| c.active_engine = Some("sf".to_owned()))
+            .expect("patch must succeed");
         assert_eq!(backup, None);
         assert_eq!(store.config().active_engine.as_deref(), Some("sf"));
         let on_disk = fs::read_to_string(&path).expect("read patched config");
@@ -2014,7 +1691,9 @@ some_setting = true
             "re-selecting the same engine must be byte-identical"
         );
 
-        store.set_active_engine("lc0").expect("patch must succeed");
+        store
+            .update(|c| c.active_engine = Some("lc0".to_owned()))
+            .expect("patch must succeed");
         let on_disk = fs::read_to_string(&path).expect("read patched config");
         assert_eq!(
             on_disk,
@@ -2045,7 +1724,7 @@ some_setting = true
         symlink("../dotfiles/luft.toml", &path).expect("link config");
 
         let mut store = ConfigStore::load_from_path(path.clone());
-        store.set_board_theme("wood4").expect("change a setting");
+        set(&mut store, PreferenceUpdate::BoardTheme("wood4".to_owned()));
         let text = fs::read_to_string(&original).expect("read original");
         assert!(
             text.starts_with("# mine\n") && text.contains("theme = \"wood4\""),
@@ -2058,7 +1737,9 @@ some_setting = true
         // A broken file is backed up next to the link, then replaced behind it.
         fs::write(&original, "theme = [").expect("break config");
         let mut store = ConfigStore::load_from_path(path.clone());
-        let backup = store.set_board_theme("wood4").expect("replace broken file");
+        let backup = store
+            .update(|c| c.board.theme = "wood4".to_owned())
+            .expect("replace broken file");
         assert_eq!(backup, Some(backup_path_for(&path)));
         assert_eq!(load_config_from_path(&original).warning, None);
         assert!(path.is_symlink());
@@ -2075,7 +1756,9 @@ some_setting = true
         fs::write(&path, original).expect("write config");
 
         let mut store = ConfigStore::load_from_path(path.clone());
-        store.set_active_engine("sf").expect("patch must succeed");
+        store
+            .update(|c| c.active_engine = Some("sf".to_owned()))
+            .expect("patch must succeed");
         let on_disk = fs::read_to_string(&path).expect("read patched config");
         // The comment is the `[[engines]]` header's prefix, so it stays attached to it.
         assert_eq!(
@@ -2095,7 +1778,7 @@ some_setting = true
             ..EngineProfile::default()
         });
         store
-            .set_active_engine("sf")
+            .update(|c| c.active_engine = Some("sf".to_owned()))
             .expect("full write must succeed");
         let reloaded = load_config_from_path(&missing);
         assert_eq!(reloaded.config.active_engine.as_deref(), Some("sf"));
@@ -2120,7 +1803,7 @@ some_setting = true
         let half_edited = "[[engines]]\nid = \"sf\"\npath = \"/usr/bin/stock\n";
         fs::write(&path, half_edited).expect("half edit");
         let err = store
-            .set_active_engine("sf")
+            .update(|c| c.active_engine = Some("sf".to_owned()))
             .expect_err("unparseable file must not be overwritten");
         assert!(format!("{err:#}").contains("left it untouched"), "{err:#}");
         assert_eq!(fs::read_to_string(&path).expect("read"), half_edited);
@@ -2134,7 +1817,9 @@ some_setting = true
             path: PathBuf::from("/usr/bin/stockfish"),
             ..EngineProfile::default()
         });
-        let backup = store.set_active_engine("sf").expect("save must succeed");
+        let backup = store
+            .update(|c| c.active_engine = Some("sf".to_owned()))
+            .expect("save must succeed");
         assert_eq!(backup, Some(backup_path_for(&path)));
         assert!(!store.broken_file_on_disk());
         assert_eq!(
@@ -2155,63 +1840,61 @@ some_setting = true
         fs::write(&path, original).expect("write config");
 
         let mut store = ConfigStore::load_from_path(path.clone());
-        store
-            .set_score_pov(ScorePov::SideToMove)
-            .expect("set score_pov");
-        store
-            .set_eval_bar(EvalBarPlacement::Hidden)
-            .expect("set eval_bar");
+        set(&mut store, PreferenceUpdate::ScorePov(ScorePov::SideToMove));
+        set(
+            &mut store,
+            PreferenceUpdate::EvalBar(EvalBarPlacement::Hidden),
+        );
         assert!(store.config().general.show_opening_name);
         assert_eq!(
             store.config().general.opening_name_position,
             OpeningNamePosition::AboveMoves
         );
-        store
-            .set_opening_name_display(true, Some(OpeningNamePosition::BelowMoves))
-            .expect("set opening_name below_moves");
-        store
-            .set_opening_name_display(false, None)
-            .expect("hide opening_name");
+        set(
+            &mut store,
+            PreferenceUpdate::OpeningName {
+                show: true,
+                position: Some(OpeningNamePosition::BelowMoves),
+            },
+        );
+        set(
+            &mut store,
+            PreferenceUpdate::OpeningName {
+                show: false,
+                position: None,
+            },
+        );
         assert!(store.config().general.show_players);
-        store.set_show_players(false).expect("set show_players");
+        set(&mut store, PreferenceUpdate::ShowPlayers(false));
         assert!(!store.config().general.fast_image_paste);
-        store
-            .set_fast_image_paste(true)
-            .expect("set fast_image_paste");
+        set(&mut store, PreferenceUpdate::FastImagePaste(true));
         assert!(!store.config().general.confirm_unsaved);
-        store
-            .set_confirm_unsaved(true)
-            .expect("set confirm_unsaved");
-        store.set_show_arrows(false).expect("set show_arrows");
-        store
-            .set_arrow_style(ArrowStyle::Nibbler)
-            .expect("set arrow_style");
-        store
-            .set_knight_arrows(KnightArrowStyle::Straight)
-            .expect("set knight_arrows");
-        store
-            .set_arrow_label(ArrowLabel::Policy)
-            .expect("set arrow_label");
-        store
-            .set_show_next_move_arrow(true)
-            .expect("set show_next_move_arrow");
-        store.set_show_lc0_stats(true).expect("set show_lc0_stats");
+        set(&mut store, PreferenceUpdate::ConfirmUnsaved(true));
+        set(&mut store, PreferenceUpdate::ShowArrows(false));
+        set(
+            &mut store,
+            PreferenceUpdate::ArrowStyle(ArrowStyle::Nibbler),
+        );
+        set(
+            &mut store,
+            PreferenceUpdate::KnightArrows(KnightArrowStyle::Straight),
+        );
+        set(&mut store, PreferenceUpdate::ArrowLabel(ArrowLabel::Policy));
+        set(&mut store, PreferenceUpdate::ShowNextMoveArrow(true));
+        set(&mut store, PreferenceUpdate::ShowLc0Stats(true));
         // Raising good_loss above bad_loss (0.04) raises bad_loss to match.
-        store
-            .set_arrow_good_loss(0.06)
-            .expect("set arrow_good_loss");
+        set(&mut store, PreferenceUpdate::ArrowGoodLoss(0.06));
         assert_eq!(store.config().analysis.arrow_good_loss, 0.06);
         assert_eq!(store.config().analysis.arrow_bad_loss, 0.06);
         // Lowering bad_loss below good_loss lowers good_loss to match.
-        store.set_arrow_bad_loss(0.03).expect("set arrow_bad_loss");
+        set(&mut store, PreferenceUpdate::ArrowBadLoss(0.03));
         assert_eq!(store.config().analysis.arrow_good_loss, 0.03);
         assert_eq!(store.config().analysis.arrow_bad_loss, 0.03);
-        store
-            .set_arrow_min_visit_share(0.025)
-            .expect("set arrow_min_visit_share");
-        store
-            .set_default_node_limit(Some(5_000_000))
-            .expect("set default_node_limit");
+        set(&mut store, PreferenceUpdate::ArrowMinVisitShare(0.025));
+        set(
+            &mut store,
+            PreferenceUpdate::DefaultNodeLimit(Some(5_000_000)),
+        );
 
         let on_disk = fs::read_to_string(&path).expect("read config");
         assert!(on_disk.contains("# top comment"), "{on_disk}");
@@ -2277,12 +1960,8 @@ some_setting = true
         );
 
         // Clearing default_node_limit removes the key; reset_arrow_thresholds restores defaults.
-        store
-            .set_default_node_limit(None)
-            .expect("clear default_node_limit");
-        store
-            .reset_arrow_thresholds()
-            .expect("reset arrow thresholds");
+        set(&mut store, PreferenceUpdate::DefaultNodeLimit(None));
+        set(&mut store, PreferenceUpdate::ResetAnalysisThresholds);
         let on_disk = fs::read_to_string(&path).expect("read config");
         assert!(!on_disk.contains("default_node_limit"), "{on_disk}");
         let reloaded = load_config_from_path(&path);
@@ -2291,6 +1970,88 @@ some_setting = true
         assert_eq!(reloaded.config.analysis.arrow_good_loss, 0.02);
         assert_eq!(reloaded.config.analysis.arrow_bad_loss, 0.04);
         assert_eq!(reloaded.config.analysis.arrow_min_visit_share, 0.01);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_writes_only_what_it_changes_even_after_a_hand_edit() {
+        let dir = unique_temp_dir("update_hand_edit");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(&path, "[board]\ntheme = \"brown\"\n").expect("write config");
+        let mut store = ConfigStore::load_from_path(path.clone());
+
+        // Edited by hand while Luft runs: another theme, a new key, unknown keys, other spelling.
+        let edited = "version = 1 # mine\nfuture = [1, 2]\n\n[board]\ntheme   = 'green' # hand\nglow = true\n\n[general]\n# off for now\nshow_players = false\n";
+        fs::write(&path, edited).expect("hand edit");
+
+        // A value that stays the same leaves the file alone, down to the time of its last change.
+        let modified = || {
+            fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .expect("time")
+        };
+        let before = modified();
+        set(&mut store, PreferenceUpdate::ShowLegalMoves(true));
+        set(&mut store, PreferenceUpdate::ShowPlayers(false));
+        assert_eq!(fs::read_to_string(&path).expect("read"), edited);
+        assert_eq!(modified(), before);
+
+        // Another setting is added without touching the rest.
+        set(&mut store, PreferenceUpdate::ShowLegalMoves(false));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            edited.replace("glow = true\n", "glow = true\nshow_legal_moves = false\n")
+        );
+
+        // Choosing the theme that Luft still shows brings it back into the file.
+        assert_eq!(store.config().board.theme, "brown");
+        set(&mut store, PreferenceUpdate::BoardTheme("brown".to_owned()));
+        let on_disk = fs::read_to_string(&path).expect("read");
+        assert!(on_disk.contains("theme   = \"brown\" # hand"), "{on_disk}");
+
+        // A section written on one line keeps its other values.
+        fs::write(&path, "board = { theme = \"blue\", glow = true }\n").expect("inline table");
+        set(&mut store, PreferenceUpdate::HighlightCheck(false));
+        let board = load_config_from_path(&path).config.board;
+        assert_eq!(
+            (board.theme.as_str(), board.highlight_check),
+            ("blue", false)
+        );
+        let on_disk = fs::read_to_string(&path).expect("read");
+        assert!(on_disk.contains("glow = true"), "{on_disk}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_save_can_be_repeated_and_a_file_that_does_not_load_keeps_its_values() {
+        let dir = unique_temp_dir("update_failed");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let theme = |c: &mut AppConfig| c.board.theme = "wood4".to_owned();
+
+        // Not TOML while the user is typing: refused. The same choice works once it is.
+        fs::write(&path, "version = 1\n").expect("write config");
+        let mut store = ConfigStore::load_from_path(path.clone());
+        fs::write(&path, "version = \n").expect("half edit");
+        store.update(theme).expect_err("half-edited file");
+        fs::write(&path, "version = 1\n").expect("finish edit");
+        store.update(theme).expect("repeat the choice");
+        assert_eq!(load_config_from_path(&path).config.board.theme, "wood4");
+
+        // Valid TOML with a value Luft cannot read: only the changed key is added.
+        let unreadable = "[general]\nscore_pov = \"sideways\"\nshow_players = false\n";
+        fs::write(&path, unreadable).expect("write unreadable value");
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(store.broken_file_on_disk());
+        store.update(theme).expect("patch");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            format!("{unreadable}\n[board]\ntheme = \"wood4\"\n")
+        );
+        assert!(store.broken_file_on_disk());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2359,23 +2120,22 @@ some_setting = true
         assert_eq!(MoveAnimation::Normal.duration(), Duration::from_millis(100));
         assert_eq!(MoveAnimation::Smooth.duration(), Duration::from_millis(150));
 
-        store.set_board_pieces("merida").expect("set pieces");
-        store.set_board_theme("wood4").expect("set theme");
-        store
-            .set_board_coordinates(BoardCoordinates::Outside)
-            .expect("set coordinates");
-        store
-            .set_highlight_last_move(false)
-            .expect("set highlight_last_move");
-        store
-            .set_highlight_check(false)
-            .expect("set highlight_check");
-        store
-            .set_show_legal_moves(false)
-            .expect("set show_legal_moves");
-        store
-            .set_move_animation(MoveAnimation::Smooth)
-            .expect("set move_animation");
+        set(
+            &mut store,
+            PreferenceUpdate::BoardPieces("merida".to_owned()),
+        );
+        set(&mut store, PreferenceUpdate::BoardTheme("wood4".to_owned()));
+        set(
+            &mut store,
+            PreferenceUpdate::BoardCoordinates(BoardCoordinates::Outside),
+        );
+        set(&mut store, PreferenceUpdate::HighlightLastMove(false));
+        set(&mut store, PreferenceUpdate::HighlightCheck(false));
+        set(&mut store, PreferenceUpdate::ShowLegalMoves(false));
+        set(
+            &mut store,
+            PreferenceUpdate::MoveAnimation(MoveAnimation::Smooth),
+        );
 
         let on_disk = fs::read_to_string(&path).expect("read config");
         assert!(on_disk.contains("# keep me"), "{on_disk}");
@@ -2501,7 +2261,7 @@ some_setting = true
         overrides.insert("import_link".to_owned(), "Primary+U".to_owned());
 
         store
-            .set_shortcut_overrides(overrides.clone())
+            .update(|c| c.shortcuts = overrides.clone())
             .expect("write shortcuts");
 
         let on_disk = fs::read_to_string(&path).expect("read config");
@@ -2517,7 +2277,7 @@ some_setting = true
 
         // Clearing overrides removes the `[shortcuts]` table while preserving user comments.
         store
-            .set_shortcut_overrides(BTreeMap::new())
+            .update(|c| c.shortcuts.clear())
             .expect("clear shortcuts");
         let cleared = fs::read_to_string(&path).expect("read cleared config");
         assert!(cleared.contains("# keep user comment"), "{cleared}");
@@ -2549,11 +2309,13 @@ some_setting = true
         );
 
         store
-            .set_window_geometry(WindowConfig {
-                width: Some(1440),
-                height: Some(900),
-                maximized: false,
-                panel_width: None,
+            .update(|c| {
+                c.window = WindowConfig {
+                    width: Some(1440),
+                    height: Some(900),
+                    maximized: false,
+                    panel_width: None,
+                }
             })
             .expect("save normal window geometry");
         let on_disk = fs::read_to_string(&path).expect("read config");
@@ -2576,11 +2338,13 @@ some_setting = true
         );
 
         store
-            .set_window_geometry(WindowConfig {
-                width: Some(1440),
-                height: Some(900),
-                maximized: true,
-                panel_width: None,
+            .update(|c| {
+                c.window = WindowConfig {
+                    width: Some(1440),
+                    height: Some(900),
+                    maximized: true,
+                    panel_width: None,
+                }
             })
             .expect("save maximized geometry");
         let on_disk = fs::read_to_string(&path).expect("read maximized config");
@@ -2590,9 +2354,11 @@ some_setting = true
         assert!(!on_disk.contains("panel_width"), "{on_disk}");
         let geometry = store.config().window;
         store
-            .set_window_geometry(WindowConfig {
-                panel_width: Some(480),
-                ..geometry
+            .update(|c| {
+                c.window = WindowConfig {
+                    panel_width: Some(480),
+                    ..geometry
+                }
             })
             .expect("save panel width");
         let on_disk = fs::read_to_string(&path).expect("read panel config");
@@ -2602,7 +2368,7 @@ some_setting = true
             Some(480)
         );
         store
-            .set_window_geometry(geometry)
+            .update(|c| c.window = geometry)
             .expect("reset panel width");
         let on_disk = fs::read_to_string(&path).expect("read reset config");
         assert!(!on_disk.contains("panel_width"), "{on_disk}");

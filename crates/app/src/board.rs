@@ -128,10 +128,10 @@ pub fn project_squares(
     animation: Option<&BoardAnimationState>,
 ) -> Vec<SquareView> {
     let flipped = state.board_flipped();
-    let show_inside_coords = state.board_coordinates() == BoardCoordinates::Inside;
-    let highlight_last_move = state.highlight_last_move();
-    let highlight_check = state.highlight_check();
-    let show_legal_moves = state.show_legal_moves();
+    let show_inside_coords = state.board_config().coordinates == BoardCoordinates::Inside;
+    let highlight_last_move = state.board_config().highlight_last_move;
+    let highlight_check = state.board_config().highlight_check;
+    let show_legal_moves = state.board_config().show_legal_moves;
     let (position, last_move, selected, legal_targets, drag_origin, drag_hover, active_animation) =
         match preview {
             Some(preview) => (

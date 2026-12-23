@@ -27,7 +27,7 @@ slint = { version = "1.19", default-features = false, features = [
     "compat-1-2",
 ] }
 toml = "1"
-toml_edit = "0.25"
+toml_edit = { version = "0.25", features = ["serde"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
 [build-dependencies]

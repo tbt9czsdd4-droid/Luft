@@ -336,7 +336,10 @@ fn headless_secondary_windows_are_created_lazily_and_wired_on_first_open() {
         .expect("PreferencesWindow created")
         .clone_strong();
     pref.invoke_score_pov_selected(1); // SideToMove
-    assert_eq!(controller.borrow().state.score_pov(), ScorePov::SideToMove);
+    assert_eq!(
+        controller.borrow().state.general_config().score_pov,
+        ScorePov::SideToMove
+    );
     // Opening again reuses the existing window without panic or duplicate state.
     controller
         .borrow_mut()

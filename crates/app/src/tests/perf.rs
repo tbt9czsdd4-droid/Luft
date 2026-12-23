@@ -511,7 +511,9 @@ fn live_engine_latency() {
             ..EngineProfile::default()
         })
         .expect("profile");
-    cfg_store.set_active_engine("sf").expect("active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("active");
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),

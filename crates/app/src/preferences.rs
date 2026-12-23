@@ -10,8 +10,8 @@ use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_opt
 
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::config::{
-    BoardCoordinates, EngineProfile, EvalBarPlacement, MoveAnimation, OpeningNamePosition,
-    ScorePov, UciOptionValue,
+    AnalysisConfig, BoardConfig, BoardCoordinates, EngineProfile, EvalBarPlacement, GeneralConfig,
+    MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, clean_unit_float,
 };
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
@@ -66,6 +66,79 @@ pub enum PreferenceUpdate {
     },
     ResetShortcut(String),
     ResetAllShortcuts,
+}
+
+impl PreferenceUpdate {
+    /// Put the new value into the settings; engines and shortcuts are not part of them.
+    ///
+    /// The settings on display (`AppState`) and the saved ones (`ConfigStore`) both change here.
+    pub fn apply_to(
+        &self,
+        general: &mut GeneralConfig,
+        board: &mut BoardConfig,
+        analysis: &mut AnalysisConfig,
+    ) {
+        match self {
+            Self::ScorePov(pov) => general.score_pov = *pov,
+            Self::EvalBar(placement) => general.eval_bar = *placement,
+            Self::OpeningName { show, position } => {
+                general.show_opening_name = *show;
+                if let Some(position) = position {
+                    general.opening_name_position = *position;
+                }
+            }
+            Self::ShowPlayers(on) => general.show_players = *on,
+            Self::ScrollWheelNavigation(on) => general.scroll_wheel_navigation = *on,
+            Self::FastImagePaste(on) => general.fast_image_paste = *on,
+            Self::ConfirmUnsaved(on) => general.confirm_unsaved = *on,
+            Self::BoardPieces(id) => board.pieces.clone_from(id),
+            Self::BoardTheme(id) => board.theme.clone_from(id),
+            Self::BoardCoordinates(coordinates) => board.coordinates = *coordinates,
+            Self::HighlightLastMove(on) => board.highlight_last_move = *on,
+            Self::HighlightCheck(on) => board.highlight_check = *on,
+            Self::ShowLegalMoves(on) => board.show_legal_moves = *on,
+            Self::MoveAnimation(animation) => board.move_animation = *animation,
+            Self::ShowArrows(on) => analysis.show_arrows = *on,
+            Self::ArrowStyle(style) => analysis.arrow_style = *style,
+            Self::KnightArrows(style) => analysis.knight_arrows = *style,
+            Self::ArrowLabel(label) => analysis.arrow_label = *label,
+            Self::ShowNextMoveArrow(on) => analysis.show_next_move_arrow = *on,
+            Self::ShowLc0Stats(on) => analysis.show_lc0_stats = *on,
+            // A good move never loses more than a bad one: the other limit gives way.
+            Self::ArrowGoodLoss(loss) => {
+                analysis.arrow_good_loss = clean_unit_float(*loss);
+                analysis.arrow_bad_loss = analysis.arrow_bad_loss.max(analysis.arrow_good_loss);
+            }
+            Self::ArrowBadLoss(loss) => {
+                analysis.arrow_bad_loss = clean_unit_float(*loss);
+                analysis.arrow_good_loss = analysis.arrow_good_loss.min(analysis.arrow_bad_loss);
+            }
+            Self::ArrowMinVisitShare(share) => {
+                analysis.arrow_min_visit_share = clean_unit_float(*share);
+            }
+            Self::ResetAnalysisThresholds => {
+                let defaults = AnalysisConfig::default();
+                analysis.arrow_good_loss = defaults.arrow_good_loss;
+                analysis.arrow_bad_loss = defaults.arrow_bad_loss;
+                analysis.arrow_min_visit_share = defaults.arrow_min_visit_share;
+            }
+            Self::DefaultNodeLimit(limit) => {
+                // TOML has no larger numbers than `i64`.
+                analysis.default_node_limit = limit
+                    .filter(|&nodes| nodes > 0)
+                    .map(|nodes| nodes.min(i64::MAX.cast_unsigned()));
+            }
+            Self::AddEngineProfile
+            | Self::AddFoundEngine(_)
+            | Self::RemoveEngineProfile(_)
+            | Self::UpdateEngineProfile(_)
+            | Self::SetEngineUciOption { .. }
+            | Self::ResetEngineUciOptions(_)
+            | Self::SetShortcut { .. }
+            | Self::ResetShortcut(_)
+            | Self::ResetAllShortcuts => {}
+        }
+    }
 }
 
 /// Format a piece-set directory id (e.g. `"kiwen-suwi"`, `"cburnett"`) into a clean display label.

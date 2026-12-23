@@ -296,7 +296,7 @@ impl UiController {
             AnimationPolicy::AnimateSinglePly
         };
 
-        let duration = self.state.move_animation().duration();
+        let duration = self.state.board_config().move_animation.duration();
         let change = self.board_anim.sync_transition(
             self.state.tree(),
             prev_node,
@@ -345,7 +345,7 @@ impl UiController {
         );
         update_model_in_place(&self.squares_model, squares);
         self.sync_player_lines(window);
-        let show_outside = self.state.board_coordinates() == BoardCoordinates::Outside;
+        let show_outside = self.state.board_config().coordinates == BoardCoordinates::Outside;
         if window.get_show_outside_coords() != show_outside {
             window.set_show_outside_coords(show_outside);
         }

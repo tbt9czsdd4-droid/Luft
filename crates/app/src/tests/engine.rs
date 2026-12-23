@@ -1063,7 +1063,9 @@ fn headless_engine_wakeups_drive_search_and_throttled_repaints() {
             uci_options: BTreeMap::new(),
         })
         .expect("add stockfish profile");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
 
     let link = RecordingLink::default();
     let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
@@ -1258,7 +1260,9 @@ fn headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_u
             ..EngineProfile::default()
         })
         .expect("add stockfish profile");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
 
     let link = RecordingLink::default();
     let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> = Rc::default();

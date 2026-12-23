@@ -113,11 +113,13 @@ pub fn menu_bar(
 
     let styles = ArrowStyle::ALL.map(|style| {
         let id = format!("arrow-style-{}", style.as_toml_str());
-        item(&id, style.title(), Action::SetArrowStyle(style)).checked(style == state.arrow_style())
+        item(&id, style.title(), Action::SetArrowStyle(style))
+            .checked(style == state.analysis_config().arrow_style)
     });
     let labels = ArrowLabel::ALL.map(|label| {
         let id = format!("arrow-label-{}", label.as_toml_str());
-        item(&id, label.title(), Action::SetArrowLabel(label)).checked(label == state.arrow_label())
+        item(&id, label.title(), Action::SetArrowLabel(label))
+            .checked(label == state.analysis_config().arrow_label)
     });
     let bar_sides = [
         ("eval-bar-left", EvalBarSide::Left),
@@ -136,7 +138,7 @@ pub fn menu_bar(
             position.title(),
             Action::SetOpeningNamePosition(position),
         )
-        .checked(position == state.opening_name_position())
+        .checked(position == state.general_config().opening_name_position)
     });
 
     let active_engine = config.active_engine_profile().map(|engine| &engine.id);
@@ -217,13 +219,13 @@ pub fn menu_bar(
                 ]),
                 group([
                     item("show-engine-arrows", "Engine Arrows", Action::ToggleArrows)
-                        .checked(state.show_engine_arrows()),
+                        .checked(state.analysis_config().show_arrows),
                     item(
                         "show-next-move-arrow",
                         "Played-Move Arrow",
                         Action::ToggleNextMoveArrow,
                     )
-                    .checked(state.show_next_move_arrow()),
+                    .checked(state.analysis_config().show_next_move_arrow),
                 ])
                 .submenu("Arrow Style", styles)
                 .submenu("Arrow Labels", labels),
@@ -237,20 +239,20 @@ pub fn menu_bar(
                     "Show Players & Clocks",
                     Action::TogglePlayers,
                 )
-                .checked(state.show_players())]),
+                .checked(state.general_config().show_players)]),
                 group([item(
                     "show-opening-name",
                     "Opening Name",
                     Action::ToggleOpeningName,
                 )
-                .checked(state.show_opening_name())])
+                .checked(state.general_config().show_opening_name)])
                 .submenu("Opening Name Position", opening_positions),
                 group([item(
                     "show-engine-stats",
                     "Lc0 Statistics",
                     Action::ToggleEngineStats,
                 )
-                .checked(state.show_engine_stats())]),
+                .checked(state.analysis_config().show_lc0_stats)]),
             ],
         ),
         menu(

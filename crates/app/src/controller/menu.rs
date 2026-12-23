@@ -238,7 +238,7 @@ impl UiController {
     /// differ are updated, so this is cheap to call.
     pub(crate) fn sync_menu(&self, window: &MainWindow) {
         window.set_menu_analysis_enabled(self.state.analysis_enabled());
-        window.set_menu_show_engine_stats(self.state.show_engine_stats());
+        window.set_menu_show_engine_stats(self.state.analysis_config().show_lc0_stats);
 
         let menus = self.menu_bar();
         let shown = window.get_menu_bar();

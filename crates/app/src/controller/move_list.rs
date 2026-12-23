@@ -224,7 +224,7 @@ impl UiController {
 
     fn sync_opening_strip(&mut self, window: &MainWindow) {
         window.set_opening_below_moves(
-            self.state.opening_name_position() == OpeningNamePosition::BelowMoves,
+            self.state.general_config().opening_name_position == OpeningNamePosition::BelowMoves,
         );
 
         let clear = |w: &MainWindow| {
@@ -236,7 +236,7 @@ impl UiController {
             }
         };
 
-        if !self.state.show_opening_name() {
+        if !self.state.general_config().show_opening_name {
             clear(window);
             return;
         }

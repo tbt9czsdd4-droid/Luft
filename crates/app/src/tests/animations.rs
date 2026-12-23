@@ -380,7 +380,9 @@ fn headless_batch_analysis_follow_animates_single_ply_and_snaps_jumps() {
             ..EngineProfile::default()
         })
         .expect("sf");
-    cfg_store.set_active_engine("sf").expect("active sf");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("active sf");
 
     type LaunchedEngines = Rc<RefCell<Vec<(String, mpsc::Sender<EngineEvent>)>>>;
     let link = RecordingLink::default();

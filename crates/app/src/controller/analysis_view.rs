@@ -191,7 +191,7 @@ impl UiController {
                 position,
                 row_limit,
                 self.pv_move_limit,
-                self.state.show_engine_stats(),
+                self.state.analysis_config().show_lc0_stats,
                 self.state.display_score_color(),
             );
         }
@@ -358,7 +358,7 @@ impl UiController {
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
             .current_node_analysis()
-            .filter(|_| self.state.show_engine_arrows() && self.preview.is_none())
+            .filter(|_| self.state.analysis_config().show_arrows && self.preview.is_none())
             .map(|analysis| {
                 let mut options = self
                     .config
@@ -370,9 +370,9 @@ impl UiController {
                     analysis,
                     self.state.current_position(),
                     &options,
-                    self.state.arrow_label(),
-                    self.state.arrow_style(),
-                    self.state.knight_arrow_style(),
+                    self.state.analysis_config().arrow_label,
+                    self.state.analysis_config().arrow_style,
+                    self.state.analysis_config().knight_arrows,
                     self.state.display_score_color(),
                     self.state.board_flipped(),
                 )
@@ -408,8 +408,8 @@ impl UiController {
         threat_arrow_path(
             threat,
             &null,
-            self.state.arrow_style(),
-            self.state.knight_arrow_style(),
+            self.state.analysis_config().arrow_style,
+            self.state.analysis_config().knight_arrows,
             self.state.board_flipped(),
         )
     }

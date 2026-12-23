@@ -21,7 +21,9 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
             uci_options: BTreeMap::new(),
         })
         .expect("add stockfish profile");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
 
     let link = RecordingLink::default();
     let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
@@ -294,7 +296,9 @@ fn headless_search_focus_all_legal_moves_excluded_pauses_and_resumes_on_clear() 
             uci_options: BTreeMap::new(),
         })
         .expect("add stockfish profile");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
 
     let link = RecordingLink::default();
     let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
@@ -455,7 +459,9 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
             uci_options: BTreeMap::new(),
         })
         .expect("add stockfish profile");
-    cfg_store.set_active_engine("sf").expect("set active");
+    cfg_store
+        .update(|c| c.active_engine = Some("sf".to_owned()))
+        .expect("set active");
 
     let link = RecordingLink::default();
     let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =
@@ -674,7 +680,9 @@ fn headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts() {
                 uci_options: BTreeMap::new(),
             })
             .expect("add profile");
-        cfg_store.set_active_engine("eng").expect("set active");
+        cfg_store
+            .update(|c| c.active_engine = Some("eng".to_owned()))
+            .expect("set active");
 
         let link = RecordingLink::default();
         let launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<EngineEvent>>>> =

@@ -266,15 +266,6 @@ impl KnightArrowStyle {
             Self::Straight => "Straight",
         }
     }
-
-    /// Serialized TOML value matching `#[serde(rename_all = "snake_case")]`.
-    #[must_use]
-    pub const fn as_toml_str(self) -> &'static str {
-        match self {
-            Self::Elbow => "elbow",
-            Self::Straight => "straight",
-        }
-    }
 }
 
 /// Colour class of an engine arrow.

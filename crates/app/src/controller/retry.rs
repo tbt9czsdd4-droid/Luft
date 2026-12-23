@@ -170,8 +170,8 @@ impl UiController {
             uci,
             self.state.current_position(),
             ArrowClass::Best,
-            self.state.arrow_style(),
-            self.state.knight_arrow_style(),
+            self.state.analysis_config().arrow_style,
+            self.state.analysis_config().knight_arrows,
             self.state.board_flipped(),
         )
     }
