@@ -1,0 +1,277 @@
+// Colours and controls that more than one window uses.
+
+// Colours with the same meaning everywhere. A colour that only one place needs stays there.
+export global UiColors {
+    // Surfaces.
+    out property <color> window: #161920;
+    out property <color> panel: #1c2027;
+    // Text fields and strips that lie deeper than the panel around them.
+    out property <color> inset: #181b21;
+
+    // Lines and borders, from faint to clear.
+    out property <color> panel-border: #2a303a;
+    out property <color> line: #333944;
+    out property <color> control-border: #39414e;
+
+    // Buttons.
+    out property <color> control: #2b313c;
+    out property <color> control-hover: #333b47;
+    out property <color> control-pressed: #3b4452;
+    out property <color> control-disabled: #20242b;
+
+    // Smaller things to click: chips, tiles, list entries.
+    out property <color> chip: #242933;
+    out property <color> chip-hover: #2d3440;
+
+    // The selected option and the focused field.
+    out property <color> accent: #2563eb;
+    out property <color> accent-border: #3b82f6;
+    out property <color> accent-dim: #1e3a8a;
+
+    // Text, from bright to faint.
+    out property <color> text-title: #f8fafc;
+    out property <color> text-input: #f1f5f9;
+    out property <color> text: #e2e8f0;
+    out property <color> text-soft: #cbd5e1;
+    out property <color> text-muted: #94a3b8;
+    out property <color> text-faint: #64748b;
+
+    // Messages: the text and, one step stronger, its symbol.
+    out property <color> error-text: #fecaca;
+    out property <color> error-symbol: #fca5a5;
+    out property <color> notice-text: #dbeafe;
+    out property <color> notice-symbol: #93c5fd;
+    out property <color> success-text: #bbf7d0;
+    out property <color> success-symbol: #86efac;
+}
+
+export component Button inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    // The selected one of several options.
+    in property <bool> active: false;
+    // Red instead of blue while active.
+    in property <bool> danger: false;
+    // The main action of a window, in blue.
+    in property <bool> primary: false;
+    // An action that accepts something, or a switch that is on, in green.
+    in property <bool> confirm: false;
+    in property <length> side-padding: 10px;
+    in property <TextOverflow> overflow: TextOverflow.elide;
+    callback clicked();
+
+    private property <bool> highlighted: root.active || root.primary || root.confirm;
+
+    height: 28px;
+    border-radius: 5px;
+    background: !root.enabled ? UiColors.control-disabled
+        : root.active ? (root.danger ? #b91c1c : UiColors.accent)
+        : root.primary ? (touch.pressed ? #1d4ed8 : (touch.has-hover ? #3b82f6 : #2563eb))
+        : root.confirm ? (touch.pressed ? #15803d : (touch.has-hover ? #16a34a : #15803d))
+        : touch.pressed ? UiColors.control-pressed
+        : touch.has-hover ? UiColors.control-hover
+        : UiColors.control;
+    border-width: 1px;
+    border-color: !root.enabled ? UiColors.panel-border
+        : root.active ? (root.danger ? #ef4444 : UiColors.accent-border)
+        : root.primary ? #60a5fa
+        : root.confirm ? #22c55e
+        : UiColors.control-border;
+
+    HorizontalLayout {
+        padding-left: root.side-padding;
+        padding-right: root.side-padding;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? UiColors.text-faint
+                : root.highlighted ? #ffffff
+                : UiColors.text;
+            font-size: 12px;
+            font-weight: root.highlighted ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: root.overflow;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Buttons side by side, one of them selected.
+export component OptionRow inherits HorizontalLayout {
+    in property <[string]> options;
+    in property <int> current-index;
+    in property <length> button-height: 28px;
+    callback selected(int);
+
+    spacing: 6px;
+
+    for option[index] in root.options : Button {
+        horizontal-stretch: 1;
+        height: root.button-height;
+        label: option;
+        active: index == root.current-index;
+        clicked => {
+            root.selected(index);
+        }
+    }
+}
+
+// A small on/off switch with its name.
+export component CheckChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: root.checked ? UiColors.accent-dim
+        : touch.has-hover ? UiColors.chip-hover
+        : UiColors.chip;
+    border-width: 1px;
+    border-color: root.checked ? UiColors.accent-border : UiColors.control-border;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: start;
+
+        Text {
+            text: root.checked ? "✓" : "○";
+            color: root.checked ? UiColors.notice-symbol : UiColors.text-faint;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            color: root.checked ? UiColors.text-title : UiColors.text-soft;
+            font-size: 11px;
+            font-weight: root.checked ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Without `clip`: a click on a clipped field that a scroll area hides in part would focus the
+// next field instead.
+export component TextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <length> placeholder-size: 12px;
+    in property <bool> invalid: false;
+    // For short numbers: centred and bolder.
+    in property <bool> centered: false;
+    in property <string> font-family: "";
+    in property <length> side-padding: 8px;
+    in property <color> idle-border: UiColors.control-border;
+    out property <bool> input-focused: input.has-focus;
+    // Every change while typing.
+    callback edited(string);
+    // Enter, or the field loses the focus.
+    callback submitted(string);
+
+    height: 28px;
+    border-radius: 5px;
+    background: UiColors.inset;
+    border-width: 1px;
+    border-color: root.invalid ? #ef4444
+        : input.has-focus ? UiColors.accent-border
+        : root.idle-border;
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: root.side-padding;
+        width: Math.max(0px, parent.width - 2 * root.side-padding);
+        height: parent.height;
+        text: root.placeholder;
+        color: UiColors.text-faint;
+        font-size: root.placeholder-size;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: root.side-padding;
+        width: Math.max(0px, parent.width - 2 * root.side-padding);
+        height: parent.height;
+        text <=> root.text;
+        color: UiColors.text-input;
+        font-size: 12px;
+        font-family: root.font-family;
+        font-weight: root.centered ? 600 : 400;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+        }
+        accepted => {
+            root.submitted(self.text);
+        }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.submitted(self.text);
+            }
+        }
+    }
+}
+
+// Dims the window and shows a card in its middle. A click beside the card calls `dismissed`.
+export component DialogFrame inherits Rectangle {
+    in property <length> card-width;
+    in property <length> card-height;
+    callback dismissed();
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    background: #00000090;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.dismissed();
+        }
+    }
+
+    Rectangle {
+        width: root.card-width;
+        height: root.card-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        background: UiColors.panel;
+        border-width: 1px;
+        border-color: UiColors.control-border;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: #000000b0;
+        clip: true;
+
+        // Keeps clicks on the card away from the area behind it.
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        @children
+    }
+}

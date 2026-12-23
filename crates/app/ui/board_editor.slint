@@ -1,4 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
+import { Button, OptionRow, TextField, UiColors } from "shared.slint";
 
 export struct EditorBoardSquare {
     col: int,
@@ -28,53 +29,6 @@ export struct EditorCastlingOption {
     enabled: bool,
 }
 
-component EditorButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> danger: false;
-    in property <bool> primary: false;
-    in property <bool> confirm: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 28px;
-    border-radius: 5px;
-    background: !enabled ? #1f232a
-        : active ? (danger ? #b91c1c : #2563eb)
-        : primary ? (btn-touch.pressed ? #1d4ed8 : (btn-touch.has-hover ? #3b82f6 : #2563eb))
-        : confirm ? (btn-touch.pressed ? #15803d : (btn-touch.has-hover ? #16a34a : #15803d))
-        : (btn-touch.pressed ? #3b4452 : (btn-touch.has-hover ? #333b47 : #2b313c));
-    border-width: 1px;
-    border-color: !enabled ? #2a303a
-        : active ? (danger ? #ef4444 : #3b82f6)
-        : primary ? #60a5fa
-        : confirm ? #22c55e
-        : #39414e;
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-
-        Text {
-            text: root.label;
-            color: !root.enabled ? #64748b : ((root.active || root.primary || root.confirm) ? #ffffff : #e2e8f0);
-            font-size: 12px;
-            font-weight: (root.active || root.primary || root.confirm) ? 700 : 500;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-
-    btn-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
 component EditorCastlingCheck inherits Rectangle {
     in property <string> label;
     in property <bool> available: true;
@@ -83,13 +37,13 @@ component EditorCastlingCheck inherits Rectangle {
 
     height: 24px;
     border-radius: 4px;
-    background: !available ? #171a20
+    background: !available ? UiColors.inset
         : checked ? #1e3a5f
-        : (chk-touch.has-hover ? #2b323e : #232832);
+        : (chk-touch.has-hover ? UiColors.chip-hover : UiColors.chip);
     border-width: 1px;
-    border-color: !available ? #262c36
-        : checked ? #3b82f6
-        : #37404e;
+    border-color: !available ? UiColors.panel-border
+        : checked ? UiColors.accent-border
+        : UiColors.control-border;
 
     HorizontalLayout {
         padding-left: 6px;
@@ -102,9 +56,9 @@ component EditorCastlingCheck inherits Rectangle {
             height: 12px;
             y: (parent.height - self.height) / 2;
             border-radius: 3px;
-            background: !root.available ? #1c2027 : (root.checked ? #2563eb : #161920);
+            background: !root.available ? UiColors.panel : (root.checked ? UiColors.accent : UiColors.inset);
             border-width: 1px;
-            border-color: !root.available ? #303744 : (root.checked ? #60a5fa : #4b5563);
+            border-color: !root.available ? UiColors.line : (root.checked ? #60a5fa : #4b5563);
 
             if root.checked && root.available : Text {
                 text: "✓";
@@ -118,7 +72,7 @@ component EditorCastlingCheck inherits Rectangle {
 
         Text {
             text: root.label;
-            color: !root.available ? #525d6d : (root.checked ? #f8fafc : #cbd5e1);
+            color: !root.available ? #525d6d : (root.checked ? UiColors.text-title : UiColors.text-soft);
             font-size: 11px;
             font-weight: root.checked ? 700 : 500;
             vertical-alignment: center;
@@ -144,10 +98,10 @@ component EditorDropdown inherits Rectangle {
 
     height: 26px;
     border-radius: 4px;
-    background: !enabled ? #171a20
-        : (trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : #161920));
+    background: !enabled ? UiColors.inset
+        : (trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : UiColors.inset));
     border-width: 1px;
-    border-color: !enabled ? #262c36 : (root.current-index > 0 ? #3b82f6 : #39414e);
+    border-color: !enabled ? UiColors.panel-border : (root.current-index > 0 ? UiColors.accent-border : UiColors.control-border);
 
     HorizontalLayout {
         padding-left: 8px;
@@ -157,7 +111,7 @@ component EditorDropdown inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.current-text != "" ? root.current-text : "None";
-            color: !root.enabled ? #64748b : (root.current-index > 0 ? #f8fafc : #cbd5e1);
+            color: !root.enabled ? UiColors.text-faint : (root.current-index > 0 ? UiColors.text-title : UiColors.text-soft);
             font-size: 12px;
             font-weight: root.current-index > 0 ? 600 : 500;
             vertical-alignment: center;
@@ -166,7 +120,7 @@ component EditorDropdown inherits Rectangle {
 
         Text {
             text: "▾";
-            color: !root.enabled ? #475569 : #94a3b8;
+            color: !root.enabled ? #475569 : UiColors.text-muted;
             font-size: 11px;
             vertical-alignment: center;
         }
@@ -192,9 +146,9 @@ component EditorDropdown inherits Rectangle {
             width: 100%;
             height: 100%;
             border-radius: 5px;
-            background: #1d2128;
+            background: UiColors.panel;
             border-width: 1px;
-            border-color: #3b82f6;
+            border-color: UiColors.accent-border;
             clip: true;
 
             ScrollView {
@@ -208,15 +162,15 @@ component EditorDropdown inherits Rectangle {
                     for opt[idx] in root.options : Rectangle {
                         height: 24px;
                         border-radius: 3px;
-                        background: idx == root.current-index ? #2563eb
-                            : (opt-touch.has-hover ? #2b323e : transparent);
+                        background: idx == root.current-index ? UiColors.accent
+                            : (opt-touch.has-hover ? UiColors.chip-hover : transparent);
 
                         Text {
                             x: 8px;
                             width: parent.width - 16px;
                             height: parent.height;
                             text: opt;
-                            color: idx == root.current-index ? #ffffff : #e2e8f0;
+                            color: idx == root.current-index ? #ffffff : UiColors.text;
                             font-size: 12px;
                             font-weight: idx == root.current-index ? 700 : 400;
                             vertical-alignment: center;
@@ -239,7 +193,7 @@ component EditorDropdown inherits Rectangle {
 component EditorCounterStepper inherits Rectangle {
     in property <string> label;
     in-out property <string> value-text;
-    out property <bool> input-focused: counter-input.has-focus;
+    out property <bool> input-focused: field.input-focused;
     callback decrement();
     callback increment();
     callback edited(string);
@@ -253,7 +207,7 @@ component EditorCounterStepper inherits Rectangle {
 
         Text {
             text: root.label;
-            color: #cbd5e1;
+            color: UiColors.text-soft;
             font-size: 11px;
             font-weight: 500;
             vertical-alignment: center;
@@ -262,54 +216,186 @@ component EditorCounterStepper inherits Rectangle {
         HorizontalLayout {
             spacing: 3px;
 
-            EditorButton {
+            Button {
                 width: 24px;
                 height: 24px;
                 y: (parent.height - self.height) / 2;
+                side-padding: 8px;
                 label: "−";
                 clicked => { root.decrement(); }
             }
 
-            Rectangle {
+            field := TextField {
                 width: 44px;
                 height: 24px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 4px;
-                background: #161920;
-                border-width: 1px;
-                border-color: counter-input.has-focus ? #3b82f6 : #333944;
-
-                counter-input := TextInput {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height;
-                    text <=> root.value-text;
-                    color: #f1f5f9;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    single-line: true;
-                    edited => {
-                        root.edited(self.text);
-                    }
-                    accepted => {
-                        root.committed();
-                    }
-                    changed has-focus => {
-                        if (!self.has-focus) {
-                            root.committed();
-                        }
-                    }
+                idle-border: UiColors.line;
+                side-padding: 4px;
+                centered: true;
+                text <=> root.value-text;
+                edited(value) => {
+                    root.edited(value);
+                }
+                submitted => {
+                    root.committed();
                 }
             }
 
-            EditorButton {
+            Button {
                 width: 24px;
                 height: 24px;
                 y: (parent.height - self.height) / 2;
+                side-padding: 8px;
                 label: "+";
                 clicked => { root.increment(); }
+            }
+        }
+    }
+}
+
+component SectionTitle inherits Text {
+    color: UiColors.text-muted;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: UiColors.panel-border;
+}
+
+// Castling rights of one side.
+component CastlingRow inherits HorizontalLayout {
+    in property <string> side;
+    in property <[EditorCastlingOption]> options;
+    callback toggled(bool, string, bool);
+
+    spacing: 6px;
+
+    Text {
+        width: 40px;
+        text: root.side;
+        color: UiColors.text-soft;
+        font-size: 11px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+
+    if root.options.length == 0 : Text {
+        text: "None available";
+        color: UiColors.text-faint;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    for opt in root.options : EditorCastlingCheck {
+        label: opt.label;
+        available: opt.available;
+        checked: opt.enabled;
+        toggled(next) => {
+            root.toggled(opt.is-white, opt.rook-square, next);
+        }
+    }
+}
+
+// Explains one of the marks on recognized squares.
+component MarkLegend inherits HorizontalLayout {
+    in property <string> mark;
+    in property <color> mark-color;
+    in property <string> label;
+
+    spacing: 4px;
+
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        background: root.mark-color;
+
+        Text {
+            text: root.mark;
+            color: #ffffff;
+            font-size: 8px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    Text {
+        text: root.label;
+        color: UiColors.text-soft;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+}
+
+// The pieces of one colour, above or below the board. Pointer positions are board fractions.
+component PieceStrip inherits Rectangle {
+    in property <[EditorPaletteItem]> pieces;
+    in property <length> board-x;
+    in property <length> board-y;
+    in property <length> board-size;
+    callback pointer-down(string, float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback pointer-cancel();
+
+    width: root.board-size;
+    border-radius: 6px;
+    background: UiColors.panel;
+    border-width: 1px;
+    border-color: UiColors.panel-border;
+
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 4px;
+        alignment: center;
+
+        for item in root.pieces : Rectangle {
+            width: Math.min(42px, (root.board-size - 32px) / 6);
+            height: root.height - 8px;
+            border-radius: 5px;
+            background: item.is-selected ? UiColors.accent-dim
+                : (tile-touch.has-hover ? UiColors.chip-hover : UiColors.chip);
+            border-width: item.is-selected ? 2px : 1px;
+            border-color: item.is-selected ? UiColors.accent-border : UiColors.line;
+
+            Image {
+                source: item.piece;
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: parent.height - 6px;
+                image-fit: contain;
+            }
+
+            tile-touch := TouchArea {
+                private property <float> pointer-x: (self.absolute-position.x + self.mouse-x - root.board-x) / root.board-size;
+                private property <float> pointer-y: (self.absolute-position.y + self.mouse-y - root.board-y) / root.board-size;
+
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+
+                pointer-event(event) => {
+                    if (root.board-size > 0px) {
+                        if (event.kind == PointerEventKind.down
+                            && event.button == PointerEventButton.left) {
+                            root.pointer-down(item.code, self.pointer-x, self.pointer-y);
+                        } else if (event.kind == PointerEventKind.move) {
+                            root.pointer-move(self.pointer-x, self.pointer-y);
+                        } else if (event.kind == PointerEventKind.up
+                            && event.button == PointerEventButton.left) {
+                            root.pointer-up(self.pointer-x, self.pointer-y);
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            root.pointer-cancel();
+                        }
+                    }
+                }
             }
         }
     }
@@ -322,7 +408,7 @@ export component BoardEditorWindow inherits Window {
     preferred-height: 690px;
     min-width: 740px;
     min-height: 560px;
-    background: #161920;
+    background: UiColors.window;
 
     // Active board theme & coordinates mirrored from the main window.
     in property <[EditorBoardSquare]> squares;
@@ -454,7 +540,7 @@ export component BoardEditorWindow inherits Window {
 
     private property <bool> sp-input-focused: false;
     private property <bool> text-input-focused:
-        fen-input.has-focus
+        fen-input.input-focused
         || (root.is-chess960 && root.sp-input-focused)
         || halfmove-stepper.input-focused
         || fullmove-stepper.input-focused;
@@ -534,70 +620,24 @@ export component BoardEditorWindow inherits Window {
                         HorizontalLayout {
                             alignment: center;
 
-                            Rectangle {
-                                width: board-size;
+                            PieceStrip {
                                 height: palette-height;
-                                border-radius: 6px;
-                                background: #1c2027;
-                                border-width: 1px;
-                                border-color: #2a303a;
-
-                                HorizontalLayout {
-                                    padding: 4px;
-                                    spacing: 4px;
-                                    alignment: center;
-
-                                    for item in root.top-palette : Rectangle {
-                                        width: Math.min(42px, (board-size - 32px) / 6);
-                                        height: palette-height - 8px;
-                                        border-radius: 5px;
-                                        background: item.is-selected ? #1e3a8a
-                                            : (top-tile-touch.has-hover ? #2e3542 : #242a34);
-                                        border-width: item.is-selected ? 2px : 1px;
-                                        border-color: item.is-selected ? #3b82f6 : #343c49;
-
-                                        Image {
-                                            source: item.piece;
-                                            x: 3px;
-                                            y: 3px;
-                                            width: parent.width - 6px;
-                                            height: parent.height - 6px;
-                                            image-fit: contain;
-                                        }
-
-                                        top-tile-touch := TouchArea {
-                                            width: 100%;
-                                            height: 100%;
-                                            mouse-cursor: pointer;
-
-                                            pointer-event(event) => {
-                                                if (board-size > 0px) {
-                                                    if (event.kind == PointerEventKind.down
-                                                        && event.button == PointerEventButton.left) {
-                                                        editor-keys.focus();
-                                                        root.palette-pointer-down(
-                                                            item.code,
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.move) {
-                                                        root.pointer-move(
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.up
-                                                        && event.button == PointerEventButton.left) {
-                                                        root.pointer-up(
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.cancel) {
-                                                        root.pointer-cancel();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                pieces: root.top-palette;
+                                board-x: editor-board.absolute-position.x;
+                                board-y: editor-board.absolute-position.y;
+                                board-size: root.board-size;
+                                pointer-down(code, x, y) => {
+                                    editor-keys.focus();
+                                    root.palette-pointer-down(code, x, y);
+                                }
+                                pointer-move(x, y) => {
+                                    root.pointer-move(x, y);
+                                }
+                                pointer-up(x, y) => {
+                                    root.pointer-up(x, y);
+                                }
+                                pointer-cancel => {
+                                    root.pointer-cancel();
                                 }
                             }
                         }
@@ -635,7 +675,7 @@ export component BoardEditorWindow inherits Window {
                                         width: board-size;
                                         height: board-size;
                                         border-width: 1px;
-                                        border-color: #2f3540;
+                                        border-color: UiColors.line;
                                         clip: true;
 
                                         if root.board-textured : Image {
@@ -803,70 +843,24 @@ export component BoardEditorWindow inherits Window {
                         HorizontalLayout {
                             alignment: center;
 
-                            Rectangle {
-                                width: board-size;
+                            PieceStrip {
                                 height: palette-height;
-                                border-radius: 6px;
-                                background: #1c2027;
-                                border-width: 1px;
-                                border-color: #2a303a;
-
-                                HorizontalLayout {
-                                    padding: 4px;
-                                    spacing: 4px;
-                                    alignment: center;
-
-                                    for item in root.bottom-palette : Rectangle {
-                                        width: Math.min(42px, (board-size - 32px) / 6);
-                                        height: palette-height - 8px;
-                                        border-radius: 5px;
-                                        background: item.is-selected ? #1e3a8a
-                                            : (bot-tile-touch.has-hover ? #2e3542 : #242a34);
-                                        border-width: item.is-selected ? 2px : 1px;
-                                        border-color: item.is-selected ? #3b82f6 : #343c49;
-
-                                        Image {
-                                            source: item.piece;
-                                            x: 3px;
-                                            y: 3px;
-                                            width: parent.width - 6px;
-                                            height: parent.height - 6px;
-                                            image-fit: contain;
-                                        }
-
-                                        bot-tile-touch := TouchArea {
-                                            width: 100%;
-                                            height: 100%;
-                                            mouse-cursor: pointer;
-
-                                            pointer-event(event) => {
-                                                if (board-size > 0px) {
-                                                    if (event.kind == PointerEventKind.down
-                                                        && event.button == PointerEventButton.left) {
-                                                        editor-keys.focus();
-                                                        root.palette-pointer-down(
-                                                            item.code,
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.move) {
-                                                        root.pointer-move(
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.up
-                                                        && event.button == PointerEventButton.left) {
-                                                        root.pointer-up(
-                                                            (self.absolute-position.x + self.mouse-x - editor-board.absolute-position.x) / board-size,
-                                                            (self.absolute-position.y + self.mouse-y - editor-board.absolute-position.y) / board-size
-                                                        );
-                                                    } else if (event.kind == PointerEventKind.cancel) {
-                                                        root.pointer-cancel();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                pieces: root.bottom-palette;
+                                board-x: editor-board.absolute-position.x;
+                                board-y: editor-board.absolute-position.y;
+                                board-size: root.board-size;
+                                pointer-down(code, x, y) => {
+                                    editor-keys.focus();
+                                    root.palette-pointer-down(code, x, y);
+                                }
+                                pointer-move(x, y) => {
+                                    root.pointer-move(x, y);
+                                }
+                                pointer-up(x, y) => {
+                                    root.pointer-up(x, y);
+                                }
+                                pointer-cancel => {
+                                    root.pointer-cancel();
                                 }
                             }
                         }
@@ -877,9 +871,9 @@ export component BoardEditorWindow inherits Window {
                 Rectangle {
                     width: sidebar-width;
                     border-radius: 8px;
-                    background: #1c2027;
+                    background: UiColors.panel;
                     border-width: 1px;
-                    border-color: #2a303a;
+                    border-color: UiColors.panel-border;
 
                     VerticalLayout {
                         width: parent.width;
@@ -902,7 +896,7 @@ export component BoardEditorWindow inherits Window {
                                     border-radius: 6px;
                                     background: #172a45;
                                     border-width: 1px;
-                                    border-color: #2563eb;
+                                    border-color: UiColors.accent;
 
                                     HorizontalLayout {
                                         padding: 8px;
@@ -910,7 +904,7 @@ export component BoardEditorWindow inherits Window {
 
                                         Text {
                                             text: "⏳";
-                                            color: #93c5fd;
+                                            color: UiColors.notice-symbol;
                                             font-size: 11px;
                                             vertical-alignment: center;
                                         }
@@ -920,7 +914,7 @@ export component BoardEditorWindow inherits Window {
                                             text: root.vision-busy-message != ""
                                                 ? root.vision-busy-message
                                                 : "Recognizing chessboard...";
-                                            color: #dbeafe;
+                                            color: UiColors.notice-text;
                                             font-size: 11px;
                                             font-weight: 500;
                                             wrap: word-wrap;
@@ -946,19 +940,15 @@ export component BoardEditorWindow inherits Window {
                                             spacing: 6px;
                                             alignment: space-between;
 
-                                            Text {
+                                            SectionTitle {
                                                 text: "IMAGE RECOGNITION";
-                                                color: #94a3b8;
-                                                font-size: 10px;
-                                                font-weight: 700;
-                                                letter-spacing: 0.8px;
                                                 vertical-alignment: center;
                                             }
 
                                             Text {
                                                 horizontal-stretch: 1;
                                                 text: root.vision-source-label;
-                                                color: #64748b;
+                                                color: UiColors.text-faint;
                                                 font-size: 10px;
                                                 horizontal-alignment: right;
                                                 vertical-alignment: center;
@@ -976,7 +966,7 @@ export component BoardEditorWindow inherits Window {
                                                 border-radius: 5px;
                                                 background: #0d1015;
                                                 border-width: 1px;
-                                                border-color: thumb-touch.has-hover ? #3b82f6 : #334155;
+                                                border-color: thumb-touch.has-hover ? UiColors.accent-border : #334155;
                                                 clip: true;
 
                                                 Image {
@@ -1018,8 +1008,8 @@ export component BoardEditorWindow inherits Window {
                                                         width: parent.width - 12px;
                                                         height: parent.height;
                                                         text: root.vision-orientation-label;
-                                                        color: root.vision-board-not-found ? #fecaca
-                                                            : (root.vision-orientation-ambiguous ? #fde68a : #e2e8f0);
+                                                        color: root.vision-board-not-found ? UiColors.error-text
+                                                            : (root.vision-orientation-ambiguous ? #fde68a : UiColors.text);
                                                         font-size: 11px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -1029,8 +1019,8 @@ export component BoardEditorWindow inherits Window {
 
                                                 Text {
                                                     text: root.vision-summary-line;
-                                                    color: root.vision-board-not-found ? #fca5a5
-                                                        : (root.vision-orientation-ambiguous ? #fcd34d : #cbd5e1);
+                                                    color: root.vision-board-not-found ? UiColors.error-symbol
+                                                        : (root.vision-orientation-ambiguous ? #fcd34d : UiColors.text-soft);
                                                     font-size: 11px;
                                                     font-weight: 500;
                                                     wrap: word-wrap;
@@ -1040,7 +1030,7 @@ export component BoardEditorWindow inherits Window {
                                                     text: root.vision-detail-line;
                                                     color: (root.vision-low-confidence-count > 0 || root.vision-repaired-count > 0)
                                                         ? #fbbf24
-                                                        : #94a3b8;
+                                                        : UiColors.text-muted;
                                                     font-size: 10px;
                                                     wrap: word-wrap;
                                                 }
@@ -1050,7 +1040,7 @@ export component BoardEditorWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 6px;
 
-                                            EditorButton {
+                                            Button {
                                                 horizontal-stretch: 1;
                                                 label: "Rotate 180°";
                                                 enabled: root.vision-can-rotate;
@@ -1061,7 +1051,7 @@ export component BoardEditorWindow inherits Window {
                                                 }
                                             }
 
-                                            EditorButton {
+                                            Button {
                                                 horizontal-stretch: 1;
                                                 label: "Adjust Crop";
                                                 enabled: root.vision-can-adjust-crop;
@@ -1077,60 +1067,16 @@ export component BoardEditorWindow inherits Window {
                                             spacing: 10px;
                                             alignment: start;
 
-                                            if root.vision-low-confidence-count > 0 : HorizontalLayout {
-                                                spacing: 4px;
-
-                                                Rectangle {
-                                                    width: 12px;
-                                                    height: 12px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    border-radius: 6px;
-                                                    background: #d97706;
-
-                                                    Text {
-                                                        text: "?";
-                                                        color: #ffffff;
-                                                        font-size: 8px;
-                                                        font-weight: 800;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-
-                                                Text {
-                                                    text: "Low confidence";
-                                                    color: #cbd5e1;
-                                                    font-size: 10px;
-                                                    vertical-alignment: center;
-                                                }
+                                            if root.vision-low-confidence-count > 0 : MarkLegend {
+                                                mark: "?";
+                                                mark-color: #d97706;
+                                                label: "Low confidence";
                                             }
 
-                                            if root.vision-repaired-count > 0 : HorizontalLayout {
-                                                spacing: 4px;
-
-                                                Rectangle {
-                                                    width: 12px;
-                                                    height: 12px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    border-radius: 6px;
-                                                    background: #dc2626;
-
-                                                    Text {
-                                                        text: "!";
-                                                        color: #ffffff;
-                                                        font-size: 8px;
-                                                        font-weight: 800;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-
-                                                Text {
-                                                    text: "Auto-repaired";
-                                                    color: #cbd5e1;
-                                                    font-size: 10px;
-                                                    vertical-alignment: center;
-                                                }
+                                            if root.vision-repaired-count > 0 : MarkLegend {
+                                                mark: "!";
+                                                mark-color: #dc2626;
+                                                label: "Auto-repaired";
                                             }
                                         }
                                     }
@@ -1140,18 +1086,14 @@ export component BoardEditorWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: "TOOL";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
                                     HorizontalLayout {
                                         spacing: 6px;
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Pointer";
                                             active: root.active-tool-kind == 0;
@@ -1161,7 +1103,7 @@ export component BoardEditorWindow inherits Window {
                                             }
                                         }
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Trash";
                                             active: root.active-tool-kind == 1;
@@ -1175,7 +1117,7 @@ export component BoardEditorWindow inherits Window {
 
                                     Text {
                                         text: root.active-tool-label;
-                                        color: #94a3b8;
+                                        color: UiColors.text-muted;
                                         font-size: 11px;
                                         wrap: word-wrap;
                                     }
@@ -1185,18 +1127,14 @@ export component BoardEditorWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: "BOARD";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
                                     HorizontalLayout {
                                         spacing: 6px;
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Start Position";
                                             clicked => {
@@ -1205,7 +1143,7 @@ export component BoardEditorWindow inherits Window {
                                             }
                                         }
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Clear";
                                             clicked => {
@@ -1218,7 +1156,7 @@ export component BoardEditorWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 6px;
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Current Board";
                                             clicked => {
@@ -1227,7 +1165,7 @@ export component BoardEditorWindow inherits Window {
                                             }
                                         }
 
-                                        EditorButton {
+                                        Button {
                                             horizontal-stretch: 1;
                                             label: "Flip (F)";
                                             clicked => {
@@ -1238,44 +1176,22 @@ export component BoardEditorWindow inherits Window {
                                     }
                                 }
 
-                                Rectangle {
-                                    height: 1px;
-                                    background: #2a303a;
-                                }
+                                Divider { }
 
                                 // Side to move.
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: "SIDE TO MOVE";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        EditorButton {
-                                            horizontal-stretch: 1;
-                                            label: "White";
-                                            active: root.turn-is-white;
-                                            clicked => {
-                                                editor-keys.focus();
-                                                root.turn-changed(true);
-                                            }
-                                        }
-
-                                        EditorButton {
-                                            horizontal-stretch: 1;
-                                            label: "Black";
-                                            active: !root.turn-is-white;
-                                            clicked => {
-                                                editor-keys.focus();
-                                                root.turn-changed(false);
-                                            }
+                                    OptionRow {
+                                        options: ["White", "Black"];
+                                        current-index: root.turn-is-white ? 0 : 1;
+                                        selected(index) => {
+                                            editor-keys.focus();
+                                            root.turn-changed(index == 0);
                                         }
                                     }
                                 }
@@ -1284,35 +1200,16 @@ export component BoardEditorWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: "RULES";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        EditorButton {
-                                            horizontal-stretch: 1;
-                                            label: "Standard";
-                                            active: !root.is-chess960;
-                                            clicked => {
-                                                editor-keys.focus();
-                                                root.castling-mode-changed(false);
-                                            }
-                                        }
-
-                                        EditorButton {
-                                            horizontal-stretch: 1;
-                                            label: "Chess960";
-                                            active: root.is-chess960;
-                                            clicked => {
-                                                editor-keys.focus();
-                                                root.castling-mode-changed(true);
-                                            }
+                                    OptionRow {
+                                        options: ["Standard", "Chess960"];
+                                        current-index: root.is-chess960 ? 1 : 0;
+                                        selected(index) => {
+                                            editor-keys.focus();
+                                            root.castling-mode-changed(index == 1);
                                         }
                                     }
 
@@ -1322,8 +1219,9 @@ export component BoardEditorWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 6px;
 
-                                            EditorButton {
+                                            Button {
                                                 horizontal-stretch: 1;
+                                                side-padding: 8px;
                                                 label: "Random 960";
                                                 clicked => {
                                                     editor-keys.focus();
@@ -1336,55 +1234,28 @@ export component BoardEditorWindow inherits Window {
 
                                                 Text {
                                                     text: "SP";
-                                                    color: #94a3b8;
+                                                    color: UiColors.text-muted;
                                                     font-size: 11px;
                                                     font-weight: 600;
                                                     vertical-alignment: center;
                                                 }
 
-                                                Rectangle {
+                                                TextField {
                                                     width: 68px;
-                                                    height: 28px;
-                                                    border-radius: 5px;
-                                                    background: #161920;
-                                                    border-width: 1px;
-                                                    border-color: root.sp-error != "" ? #ef4444
-                                                        : (sp-input.has-focus ? #3b82f6 : #39414e);
-
-                                                    if root.sp-text == "" : Text {
-                                                        x: 6px;
-                                                        width: parent.width - 12px;
-                                                        height: parent.height;
-                                                        text: "0–959";
-                                                        color: #64748b;
-                                                        font-size: 11px;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
+                                                    side-padding: 6px;
+                                                    centered: true;
+                                                    text <=> root.sp-text;
+                                                    placeholder: "0–959";
+                                                    placeholder-size: 11px;
+                                                    invalid: root.sp-error != "";
+                                                    edited(value) => {
+                                                        root.sp-edited(value);
                                                     }
-
-                                                    sp-input := TextInput {
-                                                        x: 6px;
-                                                        width: parent.width - 12px;
-                                                        height: parent.height;
-                                                        text <=> root.sp-text;
-                                                        color: #f1f5f9;
-                                                        font-size: 12px;
-                                                        font-weight: 600;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                        single-line: true;
-                                                        edited => {
-                                                            root.sp-edited(self.text);
-                                                        }
-                                                        accepted => {
-                                                            root.sp-committed();
-                                                        }
-                                                        changed has-focus => {
-                                                            root.sp-input-focused = self.has-focus;
-                                                            if (!self.has-focus) {
-                                                                root.sp-committed();
-                                                            }
-                                                        }
+                                                    submitted => {
+                                                        root.sp-committed();
+                                                    }
+                                                    changed input-focused => {
+                                                        root.sp-input-focused = self.input-focused;
                                                     }
                                                 }
                                             }
@@ -1403,73 +1274,25 @@ export component BoardEditorWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: root.is-chess960 ? "CASTLING (CHESS960 ROOKS)" : "CASTLING";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
-                                    // White row.
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        Text {
-                                            width: 40px;
-                                            text: "White";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 500;
-                                            vertical-alignment: center;
-                                        }
-
-                                        if root.white-castling.length == 0 : Text {
-                                            text: "None available";
-                                            color: #64748b;
-                                            font-size: 11px;
-                                            vertical-alignment: center;
-                                        }
-
-                                        for opt in root.white-castling : EditorCastlingCheck {
-                                            label: opt.label;
-                                            available: opt.available;
-                                            checked: opt.enabled;
-                                            toggled(next) => {
-                                                editor-keys.focus();
-                                                root.castling-toggled(opt.is-white, opt.rook-square, next);
-                                            }
+                                    CastlingRow {
+                                        side: "White";
+                                        options: root.white-castling;
+                                        toggled(is-white, rook-square, next) => {
+                                            editor-keys.focus();
+                                            root.castling-toggled(is-white, rook-square, next);
                                         }
                                     }
 
-                                    // Black row.
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        Text {
-                                            width: 40px;
-                                            text: "Black";
-                                            color: #cbd5e1;
-                                            font-size: 11px;
-                                            font-weight: 500;
-                                            vertical-alignment: center;
-                                        }
-
-                                        if root.black-castling.length == 0 : Text {
-                                            text: "None available";
-                                            color: #64748b;
-                                            font-size: 11px;
-                                            vertical-alignment: center;
-                                        }
-
-                                        for opt in root.black-castling : EditorCastlingCheck {
-                                            label: opt.label;
-                                            available: opt.available;
-                                            checked: opt.enabled;
-                                            toggled(next) => {
-                                                editor-keys.focus();
-                                                root.castling-toggled(opt.is-white, opt.rook-square, next);
-                                            }
+                                    CastlingRow {
+                                        side: "Black";
+                                        options: root.black-castling;
+                                        toggled(is-white, rook-square, next) => {
+                                            editor-keys.focus();
+                                            root.castling-toggled(is-white, rook-square, next);
                                         }
                                     }
                                 }
@@ -1478,12 +1301,8 @@ export component BoardEditorWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
 
-                                    Text {
+                                    SectionTitle {
                                         text: "EN PASSANT & COUNTERS";
-                                        color: #94a3b8;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.8px;
                                     }
 
                                     HorizontalLayout {
@@ -1492,7 +1311,7 @@ export component BoardEditorWindow inherits Window {
 
                                         Text {
                                             text: "En passant";
-                                            color: #cbd5e1;
+                                            color: UiColors.text-soft;
                                             font-size: 11px;
                                             font-weight: 500;
                                             vertical-alignment: center;
@@ -1552,10 +1371,7 @@ export component BoardEditorWindow inherits Window {
                             }
                         }
 
-                        Rectangle {
-                            height: 1px;
-                            background: #2a303a;
-                        }
+                        Divider { }
 
                         // Sticky live validation & clipboard feedback banner.
                         Rectangle {
@@ -1564,7 +1380,7 @@ export component BoardEditorWindow inherits Window {
                                 : (root.validation-is-notice ? #172a45 : #143026);
                             border-width: 1px;
                             border-color: root.validation-is-error ? #991b1b
-                                : (root.validation-is-notice ? #2563eb : #166534);
+                                : (root.validation-is-notice ? UiColors.accent : #166534);
 
                             HorizontalLayout {
                                 padding-left: 9px;
@@ -1575,8 +1391,8 @@ export component BoardEditorWindow inherits Window {
 
                                 Text {
                                     text: root.validation-is-error ? "!" : "✓";
-                                    color: root.validation-is-error ? #fca5a5
-                                        : (root.validation-is-notice ? #93c5fd : #86efac);
+                                    color: root.validation-is-error ? UiColors.error-symbol
+                                        : (root.validation-is-notice ? UiColors.notice-symbol : UiColors.success-symbol);
                                     font-size: 12px;
                                     font-weight: 800;
                                     vertical-alignment: top;
@@ -1585,8 +1401,8 @@ export component BoardEditorWindow inherits Window {
                                 Text {
                                     horizontal-stretch: 1;
                                     text: root.validation-message;
-                                    color: root.validation-is-error ? #fecaca
-                                        : (root.validation-is-notice ? #dbeafe : #bbf7d0);
+                                    color: root.validation-is-error ? UiColors.error-text
+                                        : (root.validation-is-notice ? UiColors.notice-text : UiColors.success-text);
                                     font-size: 11px;
                                     font-weight: 500;
                                     wrap: word-wrap;
@@ -1601,7 +1417,7 @@ export component BoardEditorWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
 
-                                EditorButton {
+                                Button {
                                     horizontal-stretch: 1;
                                     height: 32px;
                                     label: "Load Position";
@@ -1612,7 +1428,7 @@ export component BoardEditorWindow inherits Window {
                                     }
                                 }
 
-                                EditorButton {
+                                Button {
                                     horizontal-stretch: 1;
                                     height: 32px;
                                     label: "Load & Analyze";
@@ -1624,7 +1440,7 @@ export component BoardEditorWindow inherits Window {
                                 }
                             }
 
-                            EditorButton {
+                            Button {
                                 height: 26px;
                                 label: "Cancel";
                                 clicked => {
@@ -1640,10 +1456,10 @@ export component BoardEditorWindow inherits Window {
             Rectangle {
                 height: fen-bar-height;
                 border-radius: 7px;
-                background: #1c2027;
+                background: UiColors.panel;
                 border-width: 1px;
                 border-color: root.fen-has-error ? #b91c1c
-                    : (fen-input.has-focus ? #3b82f6 : #2a303a);
+                    : (fen-input.input-focused ? UiColors.accent-border : UiColors.panel-border);
 
                 HorizontalLayout {
                     padding-left: 10px;
@@ -1652,48 +1468,30 @@ export component BoardEditorWindow inherits Window {
 
                     Text {
                         text: "FEN";
-                        color: #94a3b8;
+                        color: UiColors.text-muted;
                         font-size: 11px;
                         font-weight: 700;
                         letter-spacing: 0.6px;
                         vertical-alignment: center;
                     }
 
-                    Rectangle {
+                    fen-input := TextField {
                         horizontal-stretch: 1;
-                        height: 28px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 4px;
-                        background: #161920;
-                        border-width: 1px;
-                        border-color: root.fen-has-error ? #ef4444
-                            : (fen-input.has-focus ? #3b82f6 : #303744);
-
-                        fen-input := TextInput {
-                            x: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height;
-                            text <=> root.fen-text;
-                            color: #f1f5f9;
-                            font-size: 12px;
-                            font-family: "monospace";
-                            vertical-alignment: center;
-                            single-line: true;
-                            edited => {
-                                root.fen-edited(self.text);
-                            }
-                            accepted => {
-                                root.fen-committed();
-                            }
-                            changed has-focus => {
-                                if (!self.has-focus) {
-                                    root.fen-committed();
-                                }
-                            }
+                        idle-border: UiColors.line;
+                        font-family: "monospace";
+                        text <=> root.fen-text;
+                        invalid: root.fen-has-error;
+                        edited(value) => {
+                            root.fen-edited(value);
+                        }
+                        submitted => {
+                            root.fen-committed();
                         }
                     }
 
-                    EditorButton {
+                    Button {
                         width: 86px;
                         height: 28px;
                         y: (parent.height - self.height) / 2;
@@ -1745,7 +1543,7 @@ export component BoardEditorWindow inherits Window {
 
                         Text {
                             text: "Adjust Board Crop";
-                            color: #f8fafc;
+                            color: UiColors.text-title;
                             font-size: 15px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -1753,7 +1551,7 @@ export component BoardEditorWindow inherits Window {
 
                         if root.crop-source-label != "" : Text {
                             text: root.crop-source-label;
-                            color: #94a3b8;
+                            color: UiColors.text-muted;
                             font-size: 12px;
                             vertical-alignment: center;
                             overflow: elide;
@@ -1762,7 +1560,7 @@ export component BoardEditorWindow inherits Window {
 
                     Text {
                         text: "Drag to select · Drag corners to resize · Drag inside to move · Esc to cancel";
-                        color: #94a3b8;
+                        color: UiColors.text-muted;
                         font-size: 11px;
                         vertical-alignment: center;
                     }
@@ -1774,7 +1572,7 @@ export component BoardEditorWindow inherits Window {
                     border-radius: 7px;
                     background: #0b0e13;
                     border-width: 1px;
-                    border-color: #2a303a;
+                    border-color: UiColors.panel-border;
                     clip: true;
 
                     private property <length> pad: 12px;
@@ -1861,43 +1659,9 @@ export component BoardEditorWindow inherits Window {
                                 background: #38bdf877;
                             }
 
-                            // Top-left handle.
-                            Rectangle {
-                                x: -4px;
-                                y: -4px;
-                                width: 9px;
-                                height: 9px;
-                                border-radius: 2px;
-                                background: #ffffff;
-                                border-width: 1px;
-                                border-color: #0284c7;
-                            }
-                            // Top-right handle.
-                            Rectangle {
-                                x: parent.width - 5px;
-                                y: -4px;
-                                width: 9px;
-                                height: 9px;
-                                border-radius: 2px;
-                                background: #ffffff;
-                                border-width: 1px;
-                                border-color: #0284c7;
-                            }
-                            // Bottom-left handle.
-                            Rectangle {
-                                x: -4px;
-                                y: parent.height - 5px;
-                                width: 9px;
-                                height: 9px;
-                                border-radius: 2px;
-                                background: #ffffff;
-                                border-width: 1px;
-                                border-color: #0284c7;
-                            }
-                            // Bottom-right handle.
-                            Rectangle {
-                                x: parent.width - 5px;
-                                y: parent.height - 5px;
+                            for corner in 4 : Rectangle {
+                                x: Math.mod(corner, 2) == 0 ? -4px : parent.width - 5px;
+                                y: corner < 2 ? -4px : parent.height - 5px;
                                 width: 9px;
                                 height: 9px;
                                 border-radius: 2px;
@@ -1949,7 +1713,7 @@ export component BoardEditorWindow inherits Window {
                     Text {
                         horizontal-stretch: 1;
                         text: root.crop-status-text;
-                        color: root.crop-status-warning ? #fcd34d : #cbd5e1;
+                        color: root.crop-status-warning ? #fcd34d : UiColors.text-soft;
                         font-size: 12px;
                         font-weight: 500;
                         vertical-alignment: center;
@@ -1959,7 +1723,7 @@ export component BoardEditorWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
 
-                        EditorButton {
+                        Button {
                             width: 88px;
                             height: 32px;
                             label: "Cancel";
@@ -1969,7 +1733,7 @@ export component BoardEditorWindow inherits Window {
                             }
                         }
 
-                        EditorButton {
+                        Button {
                             width: 140px;
                             height: 32px;
                             label: "Recognize Crop";

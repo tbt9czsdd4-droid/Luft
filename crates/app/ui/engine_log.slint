@@ -1,4 +1,5 @@
 import { ListView, Palette } from "std-widgets.slint";
+import { Button, CheckChip, OptionRow, UiColors } from "shared.slint";
 
 export struct EngineLogRow {
     timestamp: string,
@@ -9,90 +10,6 @@ export struct EngineLogRow {
     text: string,
 }
 
-component LogActionButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> positive: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 28px;
-    border-radius: 5px;
-    background: !enabled ? #20242b
-        : positive ? (btn-touch.pressed ? #15803d : (btn-touch.has-hover ? #16a34a : #15803d))
-        : active ? #2563eb
-        : (btn-touch.pressed ? #3b4452 : (btn-touch.has-hover ? #333b47 : #2b313c));
-    border-width: 1px;
-    border-color: !enabled ? #2d333d
-        : positive ? #22c55e
-        : active ? #3b82f6
-        : #39414e;
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-
-        Text {
-            text: root.label;
-            color: !root.enabled ? #64748b : ((root.active || root.positive) ? #ffffff : #e2e8f0);
-            font-size: 12px;
-            font-weight: (root.active || root.positive) ? 700 : 500;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-
-    btn-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-component LogToggleChip inherits Rectangle {
-    in property <string> label;
-    in property <bool> checked: false;
-    callback clicked();
-
-    height: 26px;
-    border-radius: 5px;
-    background: checked ? #1e3a8a : (chk-touch.has-hover ? #2d3440 : #242933);
-    border-width: 1px;
-    border-color: checked ? #3b82f6 : #39414e;
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 10px;
-        spacing: 5px;
-        alignment: start;
-
-        Text {
-            text: root.checked ? "✓" : "○";
-            color: root.checked ? #93c5fd : #64748b;
-            font-size: 11px;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
-
-        Text {
-            text: root.label;
-            color: root.checked ? #f8fafc : #cbd5e1;
-            font-size: 11px;
-            font-weight: root.checked ? 600 : 500;
-            vertical-alignment: center;
-        }
-    }
-
-    chk-touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
 export component EngineLogWindow inherits Window {
     title: "Luft — Engine I/O Log";
     icon: @image-url("../../../assets/icons/luft.svg");
@@ -100,7 +17,7 @@ export component EngineLogWindow inherits Window {
     preferred-height: 540px;
     min-width: 520px;
     min-height: 320px;
-    background: #161920;
+    background: UiColors.window;
 
     in property <bool> capture-enabled: false;
     in property <string> engine-status-text: "No active engine";
@@ -158,7 +75,7 @@ export component EngineLogWindow inherits Window {
             // Header bar: title, status, capture toggle, copy/clear/close actions.
             Rectangle {
                 height: 56px;
-                background: #1c2027;
+                background: UiColors.panel;
 
                 HorizontalLayout {
                     padding-left: 14px;
@@ -173,7 +90,7 @@ export component EngineLogWindow inherits Window {
 
                         Text {
                             text: "Engine I/O Log";
-                            color: #f8fafc;
+                            color: UiColors.text-title;
                             font-size: 15px;
                             font-weight: 700;
                             overflow: elide;
@@ -181,21 +98,21 @@ export component EngineLogWindow inherits Window {
 
                         Text {
                             text: root.engine-status-text;
-                            color: #94a3b8;
+                            color: UiColors.text-muted;
                             font-size: 11px;
                             overflow: elide;
                         }
                     }
 
-                    LogActionButton {
+                    Button {
                         label: root.capture-enabled ? "● Capture: On" : "○ Capture: Off";
-                        positive: root.capture-enabled;
+                        confirm: root.capture-enabled;
                         clicked => {
                             root.capture-toggled();
                         }
                     }
 
-                    LogActionButton {
+                    Button {
                         label: "Copy Log";
                         enabled: root.rows.length > 0;
                         clicked => {
@@ -203,7 +120,7 @@ export component EngineLogWindow inherits Window {
                         }
                     }
 
-                    LogActionButton {
+                    Button {
                         label: "Clear";
                         enabled: root.rows.length > 0 || root.summary-text != "0 lines";
                         clicked => {
@@ -211,7 +128,7 @@ export component EngineLogWindow inherits Window {
                         }
                     }
 
-                    LogActionButton {
+                    Button {
                         label: "Close";
                         clicked => {
                             root.close-requested();
@@ -223,14 +140,14 @@ export component EngineLogWindow inherits Window {
                     y: parent.height - 1px;
                     width: parent.width;
                     height: 1px;
-                    background: #333944;
+                    background: UiColors.line;
                 }
             }
 
             // Filter bar.
             Rectangle {
                 height: 40px;
-                background: #181c23;
+                background: UiColors.inset;
 
                 HorizontalLayout {
                     padding-left: 14px;
@@ -240,50 +157,19 @@ export component EngineLogWindow inherits Window {
                     spacing: 6px;
                     alignment: space-between;
 
-                    HorizontalLayout {
-                        spacing: 6px;
-
-                        LogActionButton {
-                            height: 26px;
-                            label: "All";
-                            active: root.filter-index == 0;
-                            clicked => {
-                                root.filter-selected(0);
-                            }
-                        }
-
-                        LogActionButton {
-                            height: 26px;
-                            label: ">> Sent";
-                            active: root.filter-index == 1;
-                            clicked => {
-                                root.filter-selected(1);
-                            }
-                        }
-
-                        LogActionButton {
-                            height: 26px;
-                            label: "<< Recv";
-                            active: root.filter-index == 2;
-                            clicked => {
-                                root.filter-selected(2);
-                            }
-                        }
-
-                        LogActionButton {
-                            height: 26px;
-                            label: "Stderr / System";
-                            active: root.filter-index == 3;
-                            clicked => {
-                                root.filter-selected(3);
-                            }
+                    OptionRow {
+                        button-height: 26px;
+                        options: ["All", ">> Sent", "<< Recv", "Stderr / System"];
+                        current-index: root.filter-index;
+                        selected(index) => {
+                            root.filter-selected(index);
                         }
                     }
 
                     HorizontalLayout {
                         spacing: 6px;
 
-                        LogToggleChip {
+                        CheckChip {
                             label: "Hide info";
                             checked: root.hide-info;
                             clicked => {
@@ -291,7 +177,7 @@ export component EngineLogWindow inherits Window {
                             }
                         }
 
-                        LogToggleChip {
+                        CheckChip {
                             label: "Auto-scroll";
                             checked: root.auto-scroll;
                             clicked => {
@@ -305,7 +191,7 @@ export component EngineLogWindow inherits Window {
                     y: parent.height - 1px;
                     width: parent.width;
                     height: 1px;
-                    background: #2b313c;
+                    background: UiColors.panel-border;
                 }
             }
 
@@ -354,7 +240,7 @@ export component EngineLogWindow inherits Window {
                             Text {
                                 width: 68px;
                                 text: row.timestamp;
-                                color: #64748b;
+                                color: UiColors.text-faint;
                                 font-size: 11px;
                                 font-family: "monospace";
                                 vertical-alignment: center;
@@ -364,7 +250,7 @@ export component EngineLogWindow inherits Window {
                                 width: 34px;
                                 height: 16px;
                                 border-radius: 3px;
-                                background: row.direction-code == 0 ? #1e3a8a
+                                background: row.direction-code == 0 ? UiColors.accent-dim
                                     : row.direction-code == 1 ? #14532d
                                     : row.direction-code == 2 ? #7f1d1d
                                     : #78350f;
@@ -374,8 +260,8 @@ export component EngineLogWindow inherits Window {
                                     height: 100%;
                                     text: row.badge;
                                     color: row.direction-code == 0 ? #bfdbfe
-                                        : row.direction-code == 1 ? #bbf7d0
-                                        : row.direction-code == 2 ? #fecaca
+                                        : row.direction-code == 1 ? UiColors.success-text
+                                        : row.direction-code == 2 ? UiColors.error-text
                                         : #fde68a;
                                     font-size: 10px;
                                     font-weight: 700;
@@ -388,7 +274,7 @@ export component EngineLogWindow inherits Window {
                             if row.source != "" : Text {
                                 width: 96px;
                                 text: row.source;
-                                color: #94a3b8;
+                                color: UiColors.text-muted;
                                 font-size: 11px;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -397,10 +283,10 @@ export component EngineLogWindow inherits Window {
                             Text {
                                 horizontal-stretch: 1;
                                 text: row.text;
-                                color: row.direction-code == 0 ? #dbeafe
-                                    : row.direction-code == 2 ? #fecaca
+                                color: row.direction-code == 0 ? UiColors.notice-text
+                                    : row.direction-code == 2 ? UiColors.error-text
                                     : row.direction-code == 3 ? #fde68a
-                                    : #e2e8f0;
+                                    : UiColors.text;
                                 font-size: 11px;
                                 font-family: "monospace";
                                 overflow: elide;
@@ -419,7 +305,7 @@ export component EngineLogWindow inherits Window {
 
                     Text {
                         text: root.capture-enabled ? "Waiting for UCI engine traffic…" : "Engine I/O capture is off";
-                        color: #cbd5e1;
+                        color: UiColors.text-soft;
                         font-size: 13px;
                         font-weight: 600;
                         horizontal-alignment: center;
@@ -439,7 +325,7 @@ export component EngineLogWindow inherits Window {
 
             // Selected line full-text inspector (only 1 wrapped Text element when a row is clicked).
             if root.selected-line-text != "" : Rectangle {
-                background: #171b24;
+                background: UiColors.inset;
 
                 Rectangle {
                     y: 0px;
@@ -459,13 +345,13 @@ export component EngineLogWindow inherits Window {
                     Text {
                         horizontal-stretch: 1;
                         text: root.selected-line-text;
-                        color: #e2e8f0;
+                        color: UiColors.text;
                         font-size: 11px;
                         font-family: "monospace";
                         wrap: word-wrap;
                     }
 
-                    LogActionButton {
+                    Button {
                         height: 24px;
                         label: "Copy Line";
                         clicked => {
@@ -473,7 +359,7 @@ export component EngineLogWindow inherits Window {
                         }
                     }
 
-                    LogActionButton {
+                    Button {
                         height: 24px;
                         label: "×";
                         clicked => {
@@ -487,13 +373,13 @@ export component EngineLogWindow inherits Window {
             // Footer bar.
             Rectangle {
                 height: 36px;
-                background: #1c2027;
+                background: UiColors.panel;
 
                 Rectangle {
                     y: 0px;
                     width: parent.width;
                     height: 1px;
-                    background: #333944;
+                    background: UiColors.line;
                 }
 
                 HorizontalLayout {
@@ -507,14 +393,14 @@ export component EngineLogWindow inherits Window {
 
                         Text {
                             text: root.summary-text;
-                            color: #94a3b8;
+                            color: UiColors.text-muted;
                             font-size: 11px;
                             vertical-alignment: center;
                         }
 
                         if root.copy-notice != "" : Text {
                             text: root.copy-notice;
-                            color: #86efac;
+                            color: UiColors.success-symbol;
                             font-size: 11px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -523,7 +409,7 @@ export component EngineLogWindow inherits Window {
 
                     Text {
                         text: "Esc to close · Zero overhead when Capture is Off";
-                        color: #64748b;
+                        color: UiColors.text-faint;
                         font-size: 11px;
                         vertical-alignment: center;
                     }
