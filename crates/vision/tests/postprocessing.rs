@@ -7,11 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use luft_core::{CastlingMode, CastlingSide, Color, PositionDraft, Square};
+use luft_core::{CastlingMode, CastlingSide, Color, Piece, PositionDraft, Square};
 use luft_vision::{
-    BoardClassification, BoardOrientation, DEFAULT_MODEL_REL_PATH, LazyPieceClassifier,
-    NUM_PIECE_CLASSES, PieceClass, PieceClassifier, PostprocessOptions, RepairReason, RgbaImage,
-    SideToMoveInference, SquarePredictions, localize_board, postprocess_classification,
+    BoardClassification, BoardOrientation, LazyPieceClassifier, NUM_PIECE_CLASSES, PieceClass,
+    PieceClassifier, PostprocessOptions, RecognitionResult, RepairReason, RgbaImage,
+    SideToMoveInference, SquarePredictions, SquareRecognition, localize_board,
     postprocess_classification_with_options, recognize_crop, recognize_image,
 };
 
@@ -22,7 +22,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn bundled_model_path() -> PathBuf {
-    workspace_root().join("assets").join(DEFAULT_MODEL_REL_PATH)
+    workspace_root().join("assets/models/chess_piece_cnn_v1.lvis")
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -67,8 +67,8 @@ fn classification_from_fen(
         for ch in rank_str.chars() {
             if let Some(digit) = ch.to_digit(10) {
                 col += digit as usize;
-            } else if let Some(cls) = PieceClass::from_fen_char(ch) {
-                white_grid[row][col] = cls;
+            } else {
+                white_grid[row][col] = PieceClass::from_piece(Piece::from_char(ch));
                 col += 1;
             }
         }
@@ -91,6 +91,18 @@ fn classification_from_fen(
     }
 }
 
+fn postprocess_classification(classification: &BoardClassification) -> RecognitionResult {
+    postprocess_classification_with_options(classification, PostprocessOptions::default())
+}
+
+fn squares_where(
+    result: &RecognitionResult,
+    condition: impl Fn(&SquareRecognition) -> bool,
+) -> Vec<Square> {
+    let matching = result.squares.iter().filter(|sq| condition(sq));
+    matching.map(|sq| sq.square).collect()
+}
+
 /// Set a specific chess square's prediction inside a `WhiteBottom`-oriented `BoardClassification`.
 fn set_white_bottom_sq(board: &mut BoardClassification, sq: Square, pred: SquarePredictions) {
     let row = 7 - sq.rank() as usize;
@@ -101,6 +113,7 @@ fn set_white_bottom_sq(board: &mut BoardClassification, sq: Square, pred: Square
 /// Synthesize an authentic Black-perspective screenshot from a White-perspective fixture by
 /// moving each of the 64 board square cells `(row, col) -> (7 - row, 7 - col)` while keeping
 /// every piece sprite upright (matching how Lichess/Chess.com flip the board).
+#[allow(clippy::expect_used)] // Clippy knows only `#[test]` functions as tests.
 fn flip_board_perspective_rgba(img: &RgbaImage, rect: luft_vision::BoardRect) -> RgbaImage {
     let w = img.width() as usize;
     let src = img.as_rgba();
@@ -255,9 +268,12 @@ fn legality_repair_fixes_backrank_pawns_without_touching_valid_squares() {
 
     let res = postprocess_classification(&cls);
     assert!(res.is_legal());
-    assert_eq!(res.repaired_squares(), vec![Square::H1, Square::A8]);
+    assert_eq!(
+        squares_where(&res, |sq| sq.repaired),
+        vec![Square::H1, Square::A8]
+    );
 
-    let a8 = res.square(Square::A8);
+    let a8 = res.squares[Square::A8 as usize];
     assert_eq!(a8.raw_class, PieceClass::WhitePawn);
     assert_eq!(a8.final_class, PieceClass::WhiteBishop);
     assert!(a8.repaired);
@@ -265,7 +281,7 @@ fn legality_repair_fixes_backrank_pawns_without_touching_valid_squares() {
     assert!(a8.low_confidence);
     assert!(a8.needs_review());
 
-    let h1 = res.square(Square::H1);
+    let h1 = res.squares[Square::H1 as usize];
     assert_eq!(h1.raw_class, PieceClass::BlackPawn);
     assert_eq!(h1.final_class, PieceClass::Empty);
     assert!(h1.repaired);
@@ -302,21 +318,24 @@ fn legality_repair_restores_missing_kings_and_demotes_extra_kings_optimally() {
 
     let res_missing = postprocess_classification(&missing);
     assert!(res_missing.is_legal());
-    assert_eq!(res_missing.repaired_squares(), vec![Square::G1, Square::G8]);
     assert_eq!(
-        res_missing.square(Square::G1).final_class,
+        squares_where(&res_missing, |sq| sq.repaired),
+        vec![Square::G1, Square::G8]
+    );
+    assert_eq!(
+        res_missing.squares[Square::G1 as usize].final_class,
         PieceClass::WhiteKing
     );
     assert_eq!(
-        res_missing.square(Square::G1).repair_reason,
+        res_missing.squares[Square::G1 as usize].repair_reason,
         Some(RepairReason::MissingKingAdded)
     );
     assert_eq!(
-        res_missing.square(Square::G8).final_class,
+        res_missing.squares[Square::G8 as usize].final_class,
         PieceClass::BlackKing
     );
     assert_eq!(
-        res_missing.square(Square::G8).repair_reason,
+        res_missing.squares[Square::G8 as usize].repair_reason,
         Some(RepairReason::MissingKingAdded)
     );
 
@@ -338,18 +357,18 @@ fn legality_repair_restores_missing_kings_and_demotes_extra_kings_optimally() {
 
     let res_dup = postprocess_classification(&dup);
     assert!(res_dup.is_legal());
-    assert_eq!(res_dup.repaired_squares(), vec![Square::D1]);
+    assert_eq!(squares_where(&res_dup, |sq| sq.repaired), vec![Square::D1]);
     assert_eq!(
-        res_dup.square(Square::E1).final_class,
+        res_dup.squares[Square::E1 as usize].final_class,
         PieceClass::WhiteKing
     );
-    assert!(!res_dup.square(Square::E1).repaired);
+    assert!(!res_dup.squares[Square::E1 as usize].repaired);
     assert_eq!(
-        res_dup.square(Square::D1).final_class,
+        res_dup.squares[Square::D1 as usize].final_class,
         PieceClass::WhiteQueen
     );
     assert_eq!(
-        res_dup.square(Square::D1).repair_reason,
+        res_dup.squares[Square::D1 as usize].repair_reason,
         Some(RepairReason::ExtraKingRemoved)
     );
     assert_eq!(
@@ -388,23 +407,23 @@ fn legality_repair_resolves_adjacent_and_same_square_king_collisions_and_excess_
     let res_adj = postprocess_classification(&adj);
     assert!(res_adj.is_legal());
     assert_eq!(
-        res_adj.square(Square::E4).final_class,
+        res_adj.squares[Square::E4 as usize].final_class,
         PieceClass::WhiteKing
     );
     assert_eq!(
-        res_adj.square(Square::E5).final_class,
+        res_adj.squares[Square::E5 as usize].final_class,
         PieceClass::BlackQueen
     );
     assert_eq!(
-        res_adj.square(Square::E5).repair_reason,
+        res_adj.squares[Square::E5 as usize].repair_reason,
         Some(RepairReason::ExtraKingRemoved)
     );
     assert_eq!(
-        res_adj.square(Square::E8).final_class,
+        res_adj.squares[Square::E8 as usize].final_class,
         PieceClass::BlackKing
     );
     assert_eq!(
-        res_adj.square(Square::E8).repair_reason,
+        res_adj.squares[Square::E8 as usize].repair_reason,
         Some(RepairReason::MissingKingAdded)
     );
 
@@ -435,16 +454,16 @@ fn legality_repair_resolves_adjacent_and_same_square_king_collisions_and_excess_
     let res_same = postprocess_classification(&same_sq);
     assert!(res_same.is_legal());
     assert_eq!(
-        res_same.square(Square::D4).final_class,
+        res_same.squares[Square::D4 as usize].final_class,
         PieceClass::WhiteKing
     );
-    assert!(!res_same.square(Square::D4).repaired);
+    assert!(!res_same.squares[Square::D4 as usize].repaired);
     assert_eq!(
-        res_same.square(Square::G8).final_class,
+        res_same.squares[Square::G8 as usize].final_class,
         PieceClass::BlackKing
     );
     assert_eq!(
-        res_same.square(Square::G8).repair_reason,
+        res_same.squares[Square::G8 as usize].repair_reason,
         Some(RepairReason::MissingKingAdded)
     );
 
@@ -465,13 +484,16 @@ fn legality_repair_resolves_adjacent_and_same_square_king_collisions_and_excess_
     );
     let res_pawns = postprocess_classification(&extra_pawns);
     assert!(res_pawns.is_legal());
-    assert_eq!(res_pawns.repaired_squares(), vec![Square::C4]);
     assert_eq!(
-        res_pawns.square(Square::C4).final_class,
+        squares_where(&res_pawns, |sq| sq.repaired),
+        vec![Square::C4]
+    );
+    assert_eq!(
+        res_pawns.squares[Square::C4 as usize].final_class,
         PieceClass::WhiteBishop
     );
     assert_eq!(
-        res_pawns.square(Square::C4).repair_reason,
+        res_pawns.squares[Square::C4 as usize].repair_reason,
         Some(RepairReason::ExcessPawnRemoved)
     );
 
@@ -484,8 +506,8 @@ fn legality_repair_resolves_adjacent_and_same_square_king_collisions_and_excess_
     let res_empty = postprocess_classification(&empty_one_hot);
     assert!(res_empty.is_legal());
     assert!(res_empty.orientation.ambiguous);
-    assert_eq!(res_empty.repaired_squares().len(), 2);
-    assert_eq!(res_empty.low_confidence_squares().len(), 2);
+    assert_eq!(squares_where(&res_empty, |sq| sq.repaired).len(), 2);
+    assert_eq!(squares_where(&res_empty, |sq| sq.low_confidence).len(), 2);
     assert!(res_empty.overall_confidence.is_finite());
 }
 
@@ -514,10 +536,34 @@ fn check_based_side_to_move_deduction_and_castling_pruning() {
     assert_eq!(black_checked.draft.turn(), Color::Black);
     assert!(black_checked.is_legal());
     // White lost a1 rook -> only K; Black has both a8 & h8 -> kq.
-    assert!(black_checked.draft.has_castling_right(Square::H1));
-    assert!(!black_checked.draft.has_castling_right(Square::A1));
-    assert!(black_checked.draft.has_castling_right(Square::H8));
-    assert!(black_checked.draft.has_castling_right(Square::A8));
+    assert!(
+        black_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::H1)
+    );
+    assert!(
+        !black_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::A1)
+    );
+    assert!(
+        black_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::H8)
+    );
+    assert!(
+        black_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::A8)
+    );
     assert_eq!(
         black_checked.draft.to_fen(),
         "r3k2r/ppppQppp/8/8/8/8/PPPP1PPP/4K2R b Kkq - 0 1"
@@ -535,10 +581,34 @@ fn check_based_side_to_move_deduction_and_castling_pruning() {
     );
     assert_eq!(white_checked.draft.turn(), Color::White);
     assert!(white_checked.is_legal());
-    assert!(!white_checked.draft.has_castling_right(Square::H1));
-    assert!(white_checked.draft.has_castling_right(Square::A1));
-    assert!(!white_checked.draft.has_castling_right(Square::H8));
-    assert!(white_checked.draft.has_castling_right(Square::A8));
+    assert!(
+        !white_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::H1)
+    );
+    assert!(
+        white_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::A1)
+    );
+    assert!(
+        !white_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::H8)
+    );
+    assert!(
+        white_checked
+            .draft
+            .to_setup()
+            .castling_rights
+            .contains(Square::A8)
+    );
     assert_eq!(
         white_checked.draft.to_fen(),
         "r3k3/pppp1ppp/8/8/4r3/8/PPPP1PPP/R3K3 w Qq - 0 1"
@@ -603,17 +673,18 @@ fn per_square_confidence_threshold_and_flagged_squares_reporting() {
             low_confidence_threshold: 0.80,
         },
     );
-    assert!(res.repaired_squares().is_empty());
-    assert_eq!(res.low_confidence_squares(), vec![Square::E4]);
+    assert!(squares_where(&res, |sq| sq.repaired).is_empty());
+    assert_eq!(
+        squares_where(&res, |sq| sq.low_confidence),
+        vec![Square::E4]
+    );
     assert_eq!(res.flagged_squares(), vec![Square::E4]);
-    let e4 = res.square(Square::E4);
+    let e4 = res.squares[Square::E4 as usize];
     assert!((e4.confidence - 0.72).abs() < 1e-4);
     assert!((e4.margin - 0.49).abs() < 1e-4);
     assert!(e4.low_confidence);
     assert!(!e4.repaired);
     assert!(e4.needs_review());
-    assert!((res.min_square_confidence() - 0.72).abs() < 1e-4);
-    assert!(res.mean_square_confidence() > 0.95);
     assert!(res.overall_confidence > 0.70 && res.overall_confidence < 0.96);
 
     // Lowering the threshold below 0.70 clears the low_confidence flag.
@@ -624,7 +695,7 @@ fn per_square_confidence_threshold_and_flagged_squares_reporting() {
             low_confidence_threshold: 0.65,
         },
     );
-    assert!(permissive.low_confidence_squares().is_empty());
+    assert!(squares_where(&permissive, |sq| sq.low_confidence).is_empty());
     assert!(permissive.flagged_squares().is_empty());
 }
 
@@ -671,7 +742,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         assert_eq!(res.side_to_move, expected_stm);
         assert!(res.is_legal(), "{name} should produce a legal draft");
         assert!(
-            res.repaired_squares().is_empty(),
+            squares_where(&res, |sq| sq.repaired).is_empty(),
             "{name} should need zero legality repairs"
         );
         assert!(res.localization.is_some());
@@ -700,7 +771,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         );
         assert!(res_black.is_legal());
         assert!(
-            res_black.repaired_squares().is_empty(),
+            squares_where(&res_black, |sq| sq.repaired).is_empty(),
             "Black-POV {name} should need zero legality repairs"
         );
         assert!(
@@ -734,7 +805,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
     assert_eq!(lazy_res.draft, crop_res.draft);
 
     // Confirm PositionDraft::from_fen round-trip matches.
-    let parsed = PositionDraft::from_fen(&lazy_res.draft.to_fen(), CastlingMode::Standard)
+    let parsed = PositionDraft::from_fen_smart(&lazy_res.draft.to_fen(), CastlingMode::Standard)
         .expect("parse recognized FEN");
     assert_eq!(parsed, lazy_res.draft);
 
@@ -784,7 +855,7 @@ fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall
         ]),
     );
     let one_low_res = postprocess_classification(&one_low);
-    assert!(!one_low_res.low_confidence_squares().is_empty());
+    assert!(!squares_where(&one_low_res, |sq| sq.low_confidence).is_empty());
     assert!(!one_low_res.is_high_confidence());
 
     // 3. Legality-repaired square (e.g. back-rank pawn) fails fast-paste gate.
@@ -795,7 +866,7 @@ fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall
         make_pred(&[(PieceClass::BlackPawn, 0.90), (PieceClass::BlackRook, 0.10)]),
     );
     let repaired_res = postprocess_classification(&repaired);
-    assert!(!repaired_res.repaired_squares().is_empty());
+    assert!(!squares_where(&repaired_res, |sq| sq.repaired).is_empty());
     assert!(!repaired_res.is_high_confidence());
 
     // 4. Ambiguous orientation (symmetric pawnless endgame) fails fast-paste gate even at 0.99 conf.

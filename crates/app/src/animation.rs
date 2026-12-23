@@ -106,12 +106,6 @@ impl MoveTransition {
         }
     }
 
-    /// Number of moving sprites in this transition (`1` or `2`).
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.count as usize
-    }
-
     /// Always `false` for constructed transitions (empty transitions are represented by `None`).
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -122,11 +116,6 @@ impl MoveTransition {
     #[must_use]
     pub const fn slots(&self) -> [Option<AnimatedPiece>; MAX_ANIMATED_PIECES] {
         self.pieces
-    }
-
-    /// Iterate over active moving sprites in paint order.
-    pub fn iter(&self) -> impl Iterator<Item = AnimatedPiece> + '_ {
-        self.pieces.into_iter().flatten()
     }
 
     /// True if `square` is a landing square whose static piece should be hidden while in flight.
@@ -298,18 +287,6 @@ impl BoardAnimationState {
         self.active.is_some()
     }
 
-    /// Currently active transition, if any.
-    #[must_use]
-    pub fn active_transition(&self) -> Option<MoveTransition> {
-        self.active.map(|a| a.transition)
-    }
-
-    /// Linear progress in `[0.0, 1.0)` of the active animation, or `None` when idle.
-    #[must_use]
-    pub fn progress(&self) -> Option<f32> {
-        self.active.map(|a| a.progress)
-    }
-
     /// Start (or immediately preempt) an animation for `transition`.
     ///
     /// If `duration` is zero or `transition` is empty, clears any active animation and returns `false`.
@@ -449,7 +426,7 @@ mod tests {
     }
 
     fn collect_sprites(transition: MoveTransition) -> Vec<AnimatedPiece> {
-        transition.iter().collect()
+        transition.pieces.into_iter().flatten().collect()
     }
 
     #[test]
@@ -594,7 +571,7 @@ mod tests {
 
         // White kingside forward: rook h1->f1 first, king e1->g1 on top.
         let w_fwd = plan_node_transition(&tree, root, oo).expect("white O-O forward");
-        assert_eq!(w_fwd.len(), 2);
+        assert_eq!(w_fwd.count, 2);
         assert_eq!(
             collect_sprites(w_fwd),
             vec![
@@ -730,7 +707,7 @@ mod tests {
         let k_root = static_king_tree.root();
         let k_oo = play_uci(&mut static_king_tree, k_root, "g1h1");
         let k_fwd = plan_node_transition(&static_king_tree, k_root, k_oo).expect("960 rook-only");
-        assert_eq!(k_fwd.len(), 1);
+        assert_eq!(k_fwd.count, 1);
         assert_eq!(
             collect_sprites(k_fwd),
             vec![AnimatedPiece {
@@ -752,7 +729,7 @@ mod tests {
         let r_root = static_rook_tree.root();
         let r_ooo = play_uci(&mut static_rook_tree, r_root, "e1d1");
         let r_fwd = plan_node_transition(&static_rook_tree, r_root, r_ooo).expect("960 king-only");
-        assert_eq!(r_fwd.len(), 1);
+        assert_eq!(r_fwd.count, 1);
         assert_eq!(
             collect_sprites(r_fwd),
             vec![AnimatedPiece {
@@ -846,7 +823,7 @@ mod tests {
         );
         assert!(!anim.hides_square(Square::E4));
         assert!(anim.hides_square(Square::E5));
-        assert_eq!(anim.progress(), Some(0.0));
+        assert_eq!(anim.active.map(|a| a.progress), Some(0.0));
 
         // Multi-ply jump mid-flight cancels cleanly and snaps.
         assert_eq!(

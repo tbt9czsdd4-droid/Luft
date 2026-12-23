@@ -236,7 +236,6 @@ fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
                     show_hidden: false,
                     skipped_options: Vec::new(),
                 },
-                restarts: 0,
             })
             .into_iter()
             .find_map(|a| match a {
@@ -319,10 +318,7 @@ fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
     // 7. Promotion picker opens and chooses cleanly without lingering animation.
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "k7/4P3/8/8/8/8/8/4K3 w - - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        },
+        Action::ApplySmartPaste("k7/4P3/8/8/8/8/8/4K3 w - - 0 1".to_owned()),
     );
     assert!(!window.get_anim_0_active());
     let (e7x, e7y) = square_center(Square::E7, false);
@@ -370,7 +366,7 @@ fn headless_batch_analysis_follow_animates_single_ply_and_snaps_jumps() {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
 
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -458,7 +454,6 @@ fn headless_batch_analysis_follow_animates_single_ply_and_snaps_jumps() {
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("ready");
     controller.borrow_mut().poll_engine(&window);

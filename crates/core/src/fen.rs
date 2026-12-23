@@ -7,7 +7,8 @@ use std::collections::HashSet;
 
 use shakmaty::fen::{Fen, ParseFenError};
 use shakmaty::{
-    CastlingMode, Chess, Color, EnPassantMode, PositionErrorKinds, Rank, Setup, Square,
+    Bitboard, Board, CastlingMode, Chess, Color, EnPassantMode, PositionErrorKinds, Rank, Setup,
+    Square,
 };
 use thiserror::Error;
 
@@ -75,7 +76,6 @@ pub enum FenError {
 pub(crate) struct ParsedFenSetup {
     pub(crate) fen: Fen,
     pub(crate) castling_str: String,
-    pub(crate) ep_str: String,
 }
 
 impl ParsedFenSetup {
@@ -123,7 +123,6 @@ pub(crate) fn parse_fen_setup(fen: &str) -> Result<ParsedFenSetup, FenError> {
     Ok(ParsedFenSetup {
         fen: parsed,
         castling_str: castling_str.to_string(),
-        ep_str: ep_str.to_string(),
     })
 }
 
@@ -135,13 +134,8 @@ pub fn parse_fen(fen: &str, castling_mode: CastlingMode) -> Result<PositionState
     let parsed = parse_fen_setup(fen)?;
     let setup = parsed.fen.as_setup().clone();
     let chess: Chess = parsed.fen.into_position(castling_mode).map_err(|err| {
-        let reason = describe_position_error(
-            err.kinds(),
-            &setup,
-            &parsed.castling_str,
-            &parsed.ep_str,
-            castling_mode,
-        );
+        let reason =
+            describe_position_error(err.kinds(), &setup, &parsed.castling_str, castling_mode);
         FenError::IllegalPosition { reason }
     })?;
 
@@ -303,115 +297,130 @@ fn map_parse_fen_error(
     }
 }
 
-fn describe_position_error(
+/// Every reason why `setup` is not a legal position, for the user.
+///
+/// `castling` is the castling field as the user wrote it.
+pub(crate) fn describe_position_error(
     kinds: PositionErrorKinds,
     setup: &Setup,
-    castling_str: &str,
-    ep_str: &str,
+    castling: &str,
     castling_mode: CastlingMode,
 ) -> String {
-    let mut reasons = Vec::new();
+    let board = &setup.board;
+    let kings = |color| (board.kings() & board.by_color(color)).count();
+    let (white_kings, black_kings) = (kings(Color::White), kings(Color::Black));
+    let mut reasons: Vec<String> = Vec::new();
 
     if kinds.contains(PositionErrorKinds::EMPTY_BOARD) {
-        reasons.push("board has no pieces".to_string());
+        reasons.push("board has no pieces".to_owned());
     }
-
     if kinds.contains(PositionErrorKinds::MISSING_KING) {
-        let white_kings = (setup.board.kings() & setup.board.white()).count();
-        let black_kings = (setup.board.kings() & setup.board.black()).count();
-        match (white_kings == 0, black_kings == 0) {
-            (true, true) => reasons.push("both White and Black are missing a king".to_string()),
-            (true, false) => reasons.push("White is missing a king".to_string()),
-            (false, true) => reasons.push("Black is missing a king".to_string()),
-            (false, false) => reasons.push("a king is missing".to_string()),
-        }
-    }
-
-    if kinds.contains(PositionErrorKinds::TOO_MANY_KINGS) {
-        let white_kings = (setup.board.kings() & setup.board.white()).count();
-        let black_kings = (setup.board.kings() & setup.board.black()).count();
-        match (white_kings > 1, black_kings > 1) {
-            (true, true) => reasons.push(format!(
-                "both sides have too many kings (White: {white_kings}, Black: {black_kings})"
-            )),
-            (true, false) => {
-                reasons.push(format!(
-                    "White has {white_kings} kings (must have exactly 1)"
-                ));
-            }
-            (false, true) => {
-                reasons.push(format!(
-                    "Black has {black_kings} kings (must have exactly 1)"
-                ));
-            }
-            (false, false) => reasons.push("a player has too many kings".to_string()),
-        }
-    }
-
-    if kinds.contains(PositionErrorKinds::PAWNS_ON_BACKRANK) {
-        let backrank = shakmaty::Bitboard::BACKRANKS;
-        let bad_pawns = setup.board.pawns() & backrank;
-        let squares: Vec<String> = bad_pawns.into_iter().map(|sq| sq.to_string()).collect();
-        if squares.is_empty() {
-            reasons.push("pawns cannot be placed on rank 1 or rank 8".to_string());
-        } else {
-            reasons.push(format!(
-                "pawns cannot be placed on rank 1 or rank 8 (found on {})",
-                squares.join(", ")
-            ));
-        }
-    }
-
-    if kinds.contains(PositionErrorKinds::OPPOSITE_CHECK) {
-        let (in_check_side, turn_side) = match setup.turn {
-            Color::White => ("Black", "White"),
-            Color::Black => ("White", "Black"),
-        };
-        reasons.push(format!(
-            "{in_check_side} king is in check, but it is {turn_side}'s turn to move"
-        ));
-    }
-
-    if kinds.contains(PositionErrorKinds::INVALID_CASTLING_RIGHTS) {
-        let hint = if castling_mode == CastlingMode::Standard {
-            " (standard chess requires kings on e1/e8 and rooks on a1/h1/a8/h8)"
-        } else {
-            ""
-        };
-        reasons.push(format!(
-            "castling rights '{castling_str}' do not match the king and rook positions{hint}"
-        ));
-    }
-
-    if kinds.contains(PositionErrorKinds::INVALID_EP_SQUARE) {
-        reasons.push(format!(
-            "en passant square '{ep_str}' is invalid for this board (target and origin squares must be empty with a double-pushed pawn in front)"
-        ));
-    }
-
-    if kinds.contains(PositionErrorKinds::IMPOSSIBLE_CHECK) {
-        reasons.push("check configuration is impossible in a legal chess position".to_string());
-    }
-
-    if kinds.contains(PositionErrorKinds::TOO_MUCH_MATERIAL) {
         reasons.push(
-            "too much material on the board to be reachable from the starting position".to_string(),
+            match (white_kings, black_kings) {
+                (0, 0) => "both White and Black are missing a king",
+                (0, _) => "White is missing a king",
+                (_, 0) => "Black is missing a king",
+                _ => "a king is missing",
+            }
+            .to_owned(),
         );
     }
-
-    if kinds.contains(PositionErrorKinds::VARIANT) {
-        reasons.push("position violates standard chess rules".to_string());
+    if kinds.contains(PositionErrorKinds::TOO_MANY_KINGS) {
+        reasons.push(match (white_kings > 1, black_kings > 1) {
+            (true, true) => format!(
+                "both sides have too many kings (White: {white_kings}, Black: {black_kings})"
+            ),
+            (true, false) => format!("White has {white_kings} kings (must have exactly 1)"),
+            (false, true) => format!("Black has {black_kings} kings (must have exactly 1)"),
+            (false, false) => "a player has too many kings".to_owned(),
+        });
+    }
+    if kinds.contains(PositionErrorKinds::PAWNS_ON_BACKRANK) {
+        let squares: Vec<String> = (board.pawns() & Bitboard::BACKRANKS)
+            .into_iter()
+            .map(|square| square.to_string())
+            .collect();
+        reasons.push(format!(
+            "pawns cannot be placed on rank 1 or rank 8 (found on {})",
+            squares.join(", ")
+        ));
+    }
+    if kinds.contains(PositionErrorKinds::OPPOSITE_CHECK) {
+        reasons.push(if kings_are_adjacent(board) {
+            "kings cannot be on adjacent squares".to_owned()
+        } else {
+            format!(
+                "{} king is in check, but it is {}'s turn to move",
+                color_name(!setup.turn),
+                color_name(setup.turn)
+            )
+        });
+    }
+    if kinds.contains(PositionErrorKinds::INVALID_CASTLING_RIGHTS) {
+        let hint = match castling_mode {
+            CastlingMode::Standard => {
+                " (standard chess requires kings on e1/e8 and rooks on a1/h1/a8/h8)"
+            }
+            CastlingMode::Chess960 => "",
+        };
+        reasons.push(format!(
+            "castling rights '{castling}' do not match the king and rook positions{hint}"
+        ));
+    }
+    if kinds.contains(PositionErrorKinds::INVALID_EP_SQUARE) {
+        let square = setup.ep_square.map_or("-".to_owned(), |sq| sq.to_string());
+        reasons.push(format!(
+            "en passant square '{square}' is invalid for this board (target and origin squares must be empty with a double-pushed pawn in front)"
+        ));
+    }
+    if kinds.contains(PositionErrorKinds::IMPOSSIBLE_CHECK) {
+        reasons.push("check configuration is impossible in a legal chess position".to_owned());
+    }
+    if kinds.contains(PositionErrorKinds::TOO_MUCH_MATERIAL) {
+        reasons.push(describe_too_much_material(board));
     }
 
     if reasons.is_empty() {
-        "position is not legal".to_string()
+        "position is not legal".to_owned()
     } else {
         reasons.join("; ")
     }
 }
 
+const fn color_name(color: Color) -> &'static str {
+    match color {
+        Color::White => "White",
+        Color::Black => "Black",
+    }
+}
+
+fn kings_are_adjacent(board: &Board) -> bool {
+    match (board.king_of(Color::White), board.king_of(Color::Black)) {
+        (Some(white), Some(black)) => white.distance(black) <= 1,
+        _ => false,
+    }
+}
+
+fn describe_too_much_material(board: &Board) -> String {
+    for color in [Color::White, Color::Black] {
+        let pawns = (board.pawns() & board.by_color(color)).count();
+        if pawns > 8 {
+            return format!("{} has {pawns} pawns (maximum 8)", color_name(color));
+        }
+    }
+    for color in [Color::White, Color::Black] {
+        let total = board.by_color(color).count();
+        if total > 16 {
+            return format!("{} has {total} pieces (maximum 16)", color_name(color));
+        }
+    }
+    "too much material on the board to be reachable from the starting position".to_owned()
+}
+
 #[cfg(test)]
 mod tests {
+    use shakmaty::Position as _;
+
     use super::*;
 
     #[test]
@@ -429,13 +438,13 @@ mod tests {
             "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"
         );
         assert_eq!(ep_pos.fullmoves(), 3);
-        assert_eq!(ep_pos.halfmoves(), 0);
+        assert_eq!(ep_pos.as_chess().halfmoves(), 0);
 
         // 4-field FEN defaults move clocks to 0 and 1.
         let short_fen = "r3k2r/pppq1ppp/2npbn2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 b kq -";
         let short_pos = parse_fen(short_fen, CastlingMode::Standard).expect("4-field FEN");
         assert_eq!(short_pos.turn(), Color::Black);
-        assert_eq!(short_pos.halfmoves(), 0);
+        assert_eq!(short_pos.as_chess().halfmoves(), 0);
         assert_eq!(short_pos.fullmoves(), 1);
         assert_eq!(serialize_fen(&short_pos), format!("{short_fen} 0 1"));
 

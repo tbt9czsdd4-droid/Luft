@@ -162,13 +162,9 @@ impl GameTree {
     }
 
     /// Number of live (non-deleted) nodes in the tree, including the root.
+    #[allow(clippy::len_without_is_empty)] // The root is always there.
     pub const fn len(&self) -> usize {
         self.live_count
-    }
-
-    /// Always `false` since a `GameTree` always contains at least its root node.
-    pub const fn is_empty(&self) -> bool {
-        self.live_count == 0
     }
 
     /// PGN header tag pairs (e.g. `("White", "Carlsen")`).
@@ -347,17 +343,6 @@ impl GameTree {
     pub fn add_san_move(&mut self, parent: NodeId, san: &str) -> Result<NodeId, CoreError> {
         let mv = self.node_checked(parent)?.position.parse_san(san)?;
         self.add_move(parent, mv)
-    }
-
-    /// Return `(index, sibling_count)` of `id` within its parent's children, or `None` for root.
-    pub fn sibling_info(&self, id: NodeId) -> Result<Option<(usize, usize)>, CoreError> {
-        let node = self.node_checked(id)?;
-        let Some(parent_id) = node.parent else {
-            return Ok(None);
-        };
-        let parent = self.node_checked(parent_id)?;
-        let idx = parent.children.iter().position(|&c| c == id);
-        Ok(idx.map(|i| (i, parent.children.len())))
     }
 
     /// Returns true if every step from `root` to `id` follows `children[0]`.
@@ -610,19 +595,6 @@ impl GameTree {
             Ok(format!("{base} moves {}", moves.join(" ")))
         }
     }
-
-    /// Look up the deepest ECO opening matching `id` or any ancestor along its path to root.
-    ///
-    /// Preserves the last named opening once the game leaves book and returns `None` for
-    /// Chess960 games, unmatched custom positions, the initial position, or invalid `NodeId`s.
-    #[must_use]
-    pub fn opening<'a>(
-        &self,
-        id: NodeId,
-        index: &'a crate::openings::OpeningIndex,
-    ) -> Option<&'a crate::openings::OpeningInfo> {
-        index.lookup_tree(self, id)
-    }
 }
 
 #[cfg(test)]
@@ -652,9 +624,6 @@ mod tests {
         let e6 = tree.add_san_move(e4, "e6").expect("1... e6 variation");
 
         assert_eq!(tree.node(e4).expect("e4 node").children(), &[e5, c5, e6]);
-        assert_eq!(tree.sibling_info(e5).expect("sib"), Some((0, 3)));
-        assert_eq!(tree.sibling_info(c5).expect("sib"), Some((1, 3)));
-        assert_eq!(tree.sibling_info(e6).expect("sib"), Some((2, 3)));
         assert!(tree.is_on_main_line(e5).expect("main"));
         assert!(!tree.is_on_main_line(c5).expect("var"));
 

@@ -133,11 +133,6 @@ impl FileIoWorker {
         }
     }
 
-    /// True if a native Open/Save dialog is currently open on the worker thread.
-    pub const fn is_dialog_in_flight(&self) -> bool {
-        self.dialog_in_flight
-    }
-
     /// True while at least one request is in flight on the worker thread or an undrained event
     /// is queued locally.
     pub fn has_pending_work(&self) -> bool {
@@ -533,7 +528,7 @@ mod tests {
             contents: contents.clone(),
             token,
         });
-        assert!(!worker.is_dialog_in_flight());
+        assert!(!worker.dialog_in_flight);
         assert!(worker.has_pending_work() && worker.save_in_flight());
 
         let deadline = Instant::now() + Duration::from_secs(3);

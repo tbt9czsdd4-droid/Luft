@@ -452,38 +452,6 @@ pub enum MoveContextCommand {
 }
 
 impl MoveContextCommand {
-    /// Every move-list context-menu command in menu order.
-    pub const ALL: [Self; 11] = [
-        Self::PromoteVariation,
-        Self::PromoteToMainLine,
-        Self::EditComment,
-        Self::SetMoveNag(Some(Nag::GOOD)),
-        Self::SetMoveNag(Some(Nag::MISTAKE)),
-        Self::SetMoveNag(Some(Nag::BRILLIANT)),
-        Self::SetMoveNag(Some(Nag::BLUNDER)),
-        Self::SetMoveNag(Some(Nag::INTERESTING)),
-        Self::SetMoveNag(Some(Nag::DUBIOUS)),
-        Self::SetMoveNag(None),
-        Self::DeleteFromHere,
-    ];
-
-    /// Stable string identifier passed from Slint `ContextMenuArea` `MenuItem.activated` callbacks.
-    pub const fn as_id(self) -> &'static str {
-        match self {
-            Self::PromoteVariation => "promote-variation",
-            Self::PromoteToMainLine => "promote-to-main-line",
-            Self::DeleteFromHere => "delete-from-here",
-            Self::EditComment => "edit-comment",
-            Self::SetMoveNag(Some(Nag::GOOD)) => "nag-1",
-            Self::SetMoveNag(Some(Nag::MISTAKE)) => "nag-2",
-            Self::SetMoveNag(Some(Nag::BRILLIANT)) => "nag-3",
-            Self::SetMoveNag(Some(Nag::BLUNDER)) => "nag-4",
-            Self::SetMoveNag(Some(Nag::INTERESTING)) => "nag-5",
-            Self::SetMoveNag(Some(Nag::DUBIOUS)) => "nag-6",
-            Self::SetMoveNag(_) => "nag-clear",
-        }
-    }
-
     /// Resolve a Slint context-menu command identifier back into a [`MoveContextCommand`].
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
@@ -511,17 +479,6 @@ impl MoveContextCommand {
             Self::DeleteFromHere => Some(Action::DeleteFromHere),
             Self::EditComment => None,
             Self::SetMoveNag(nag) => Some(Action::SetMoveNag(nag)),
-        }
-    }
-
-    /// Whether this command is enabled for `state`.
-    pub const fn is_enabled(self, state: &MoveContextMenuState) -> bool {
-        match self {
-            Self::PromoteVariation | Self::PromoteToMainLine => state.can_promote,
-            Self::DeleteFromHere => state.can_delete,
-            Self::EditComment => true,
-            Self::SetMoveNag(Some(_)) => state.can_set_nag,
-            Self::SetMoveNag(None) => state.can_set_nag && state.move_nag.is_some(),
         }
     }
 }
@@ -563,24 +520,6 @@ pub enum AnalysisContextCommand {
 }
 
 impl AnalysisContextCommand {
-    /// Every analysis-row context-menu command in menu order.
-    pub const ALL: [Self; 4] = [
-        Self::FocusMove,
-        Self::ExcludeMove,
-        Self::PlayMove,
-        Self::ClearFilter,
-    ];
-
-    /// Stable string identifier passed from Slint `ContextMenuArea` `MenuItem.activated` callbacks.
-    pub const fn as_id(self) -> &'static str {
-        match self {
-            Self::FocusMove => "focus",
-            Self::ExcludeMove => "exclude",
-            Self::PlayMove => "play",
-            Self::ClearFilter => "clear-filter",
-        }
-    }
-
     /// Resolve a Slint context-menu command identifier back into an [`AnalysisContextCommand`].
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
@@ -830,14 +769,12 @@ mod tests {
     }
 
     #[test]
-    fn move_context_commands_round_trip_and_project_target_node_state() {
-        let mut seen_ids = HashSet::new();
-        for cmd in MoveContextCommand::ALL {
-            let id = cmd.as_id();
-            assert!(seen_ids.insert(id), "duplicate context command id: {id}");
-            assert_eq!(MoveContextCommand::from_id(id), Some(cmd));
-        }
+    fn move_context_commands_resolve_and_project_target_node_state() {
         assert_eq!(MoveContextCommand::from_id("unknown-context-cmd"), None);
+        assert_eq!(
+            MoveContextCommand::from_id("nag-6"),
+            Some(MoveContextCommand::SetMoveNag(Some(Nag::DUBIOUS)))
+        );
         assert_eq!(MoveContextCommand::EditComment.to_action(), None);
         assert_eq!(
             MoveContextCommand::SetMoveNag(Some(Nag::DUBIOUS)).to_action(),
@@ -861,41 +798,24 @@ mod tests {
         assert!(!root_ctx.can_delete);
         assert!(!root_ctx.can_set_nag);
         assert_eq!(root_ctx.move_nag, None);
-        assert!(MoveContextCommand::EditComment.is_enabled(&root_ctx));
-        assert!(!MoveContextCommand::DeleteFromHere.is_enabled(&root_ctx));
-        assert!(!MoveContextCommand::SetMoveNag(Some(Nag::GOOD)).is_enabled(&root_ctx));
 
         let main_ctx = project_move_context_menu(state.tree(), e4).expect("main-line ctx");
         assert!(!main_ctx.can_promote);
         assert!(main_ctx.can_delete);
         assert!(main_ctx.can_set_nag);
         assert_eq!(main_ctx.move_nag, Some(Nag::GOOD));
-        assert!(!MoveContextCommand::PromoteVariation.is_enabled(&main_ctx));
-        assert!(!MoveContextCommand::PromoteToMainLine.is_enabled(&main_ctx));
-        assert!(MoveContextCommand::DeleteFromHere.is_enabled(&main_ctx));
-        assert!(MoveContextCommand::SetMoveNag(None).is_enabled(&main_ctx));
 
         let var_ctx = project_move_context_menu(state.tree(), nf3).expect("variation ctx");
         assert!(var_ctx.can_promote);
         assert!(var_ctx.can_delete);
         assert!(var_ctx.can_set_nag);
         assert_eq!(var_ctx.move_nag, None);
-        assert!(MoveContextCommand::PromoteVariation.is_enabled(&var_ctx));
-        assert!(MoveContextCommand::PromoteToMainLine.is_enabled(&var_ctx));
-        assert!(!MoveContextCommand::SetMoveNag(None).is_enabled(&var_ctx));
-        assert!(MoveContextCommand::SetMoveNag(Some(Nag::BLUNDER)).is_enabled(&var_ctx));
 
         let _ = c5;
     }
 
     #[test]
-    fn analysis_context_commands_round_trip() {
-        let mut seen = HashSet::new();
-        for cmd in AnalysisContextCommand::ALL {
-            let id = cmd.as_id();
-            assert!(seen.insert(id), "duplicate analysis context id: {id}");
-            assert_eq!(AnalysisContextCommand::from_id(id), Some(cmd));
-        }
+    fn analysis_context_commands_become_actions() {
         assert_eq!(AnalysisContextCommand::from_id("unknown"), None);
         assert_eq!(
             AnalysisContextCommand::FocusMove.to_action("e2e4".to_owned()),

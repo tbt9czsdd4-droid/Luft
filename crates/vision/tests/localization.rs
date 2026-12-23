@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use luft_vision::{
-    BoardRect, CheckerboardPolarity, RgbaImage, VisionError, extract_64_tiles, localize_board,
+    BoardRect, CheckerboardPolarity, RgbTile, RgbaImage, VisionError, extract_64_tiles,
+    localize_board,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -12,12 +13,30 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Shared area of two rectangles as a fraction of the area they cover together.
+fn overlap(a: BoardRect, b: BoardRect) -> f32 {
+    let width = a.right().min(b.right()).saturating_sub(a.x.max(b.x));
+    let height = a.bottom().min(b.bottom()).saturating_sub(a.y.max(b.y));
+    let shared = width * height;
+    let covered = a.width * a.height + b.width * b.height - shared;
+    shared as f32 / covered as f32
+}
+
+/// Mean brightness from 0 to 255 (Rec. 601).
+fn mean_luma(tile: &RgbTile) -> f32 {
+    let pixels = tile.as_rgb().as_chunks::<3>().0;
+    let count = pixels.len() as f32;
+    let luma =
+        |[r, g, b]: &[u8; 3]| 0.299 * f32::from(*r) + 0.587 * f32::from(*g) + 0.114 * f32::from(*b);
+    pixels.iter().map(luma).sum::<f32>() / count
+}
+
 fn assert_localizes_fixture(name: &str, expected: BoardRect, min_iou: f32) {
     let img = RgbaImage::from_file(fixture_path(name))
         .unwrap_or_else(|err| panic!("failed to load fixture {name}: {err}"));
     let result =
         localize_board(&img).unwrap_or_else(|err| panic!("localization failed on {name}: {err}"));
-    let iou = result.rect.iou(expected);
+    let iou = overlap(result.rect, expected);
     assert!(
         iou >= min_iou,
         "fixture {name}: expected {expected:?}, got {:?} (IoU = {iou:.3}, conf = {:.3}, polarity = {:?}, alternates = {:?})",
@@ -181,7 +200,7 @@ fn localizes_large_hidpi_image_by_downscaling_and_mapping_back() {
         width: sq * 8,
         height: sq * 8,
     };
-    let iou = res.rect.iou(expected);
+    let iou = overlap(res.rect, expected);
     assert!(
         iou >= 0.95,
         "HiDPI board IoU too low: expected {expected:?}, got {:?} (IoU = {iou:.3})",
@@ -228,7 +247,7 @@ fn extract_64_tiles_preserves_square_ordering_and_resamples_both_directions() {
                 let tile = &tiles[r * 8 + c];
                 assert_eq!(tile.size(), tile_size);
                 assert_eq!(tile.as_rgb().len(), (tile_size * tile_size * 3) as usize);
-                let luma = tile.mean_luma();
+                let luma = mean_luma(tile);
                 if (r + c) % 2 == 0 {
                     assert!(
                         luma > 200.0,
@@ -297,7 +316,7 @@ fn localizes_asymmetric_snip_low_contrast_and_slightly_stretched_boards() {
         width: 320,
         height: 320,
     };
-    let iou = res.rect.iou(expected);
+    let iou = overlap(res.rect, expected);
     assert!(
         iou >= 0.94,
         "asymmetric low-contrast snip IoU too low: expected {expected:?}, got {:?} (IoU = {iou:.3})",
@@ -341,7 +360,7 @@ fn localizes_asymmetric_snip_low_contrast_and_slightly_stretched_boards() {
         width: (sq_w * 8) as u32,
         height: (sq_h * 8) as u32,
     };
-    let viou = vres.rect.iou(vexpected);
+    let viou = overlap(vres.rect, vexpected);
     assert!(
         viou >= 0.94,
         "stretched board IoU too low: expected {vexpected:?}, got {:?} (IoU = {viou:.3})",
@@ -404,9 +423,8 @@ fn board_rect_geometry_helpers_are_exact() {
     };
     assert_eq!(a.right(), 90);
     assert_eq!(a.bottom(), 100);
-    assert_eq!(a.square_size(), (10.0, 10.0));
     assert!((a.aspect_ratio() - 1.0).abs() < 1e-6);
-    assert!((a.iou(a) - 1.0).abs() < 1e-6);
+    assert!((overlap(a, a) - 1.0).abs() < 1e-6);
     // Overlap is 40x80 = 3200; union is 6400 + 6400 - 3200 = 9600 => 1/3.
-    assert!((a.iou(b) - (1.0 / 3.0)).abs() < 1e-5);
+    assert!((overlap(a, b) - (1.0 / 3.0)).abs() < 1e-5);
 }

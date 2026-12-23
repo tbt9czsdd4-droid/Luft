@@ -187,12 +187,6 @@ impl RetrySession {
         })
     }
 
-    /// The side whose mistakes are retried.
-    #[must_use]
-    pub const fn side(&self) -> Color {
-        self.side
-    }
-
     /// The open mistake, or `None` once the round is finished.
     #[must_use]
     pub fn mistake(&self) -> Option<&RetryMistake> {
@@ -312,7 +306,6 @@ impl RetrySession {
             | Action::ClearDrawings
             | Action::PlayEngineLine(_)
             | Action::FocusSearchMove(_)
-            | Action::AddFocusSearchMove(_)
             | Action::ExcludeSearchMove(_)
             | Action::ExcludeTopSearchMove
             | Action::ClearSearchFocus
@@ -734,7 +727,7 @@ mod tests {
         let tree = parse_pgn(GAME).expect("valid PGN");
         let line = tree.main_line();
         let mut session = without_engine(&tree, Color::Black);
-        assert_eq!((session.side(), session.total()), (Color::Black, 2));
+        assert_eq!((session.side, session.total()), (Color::Black, 2));
 
         // 4... g6?, not 3... Bg4?!: a wrong answer can be repeated and still be found.
         let mistake = session.mistake().expect("first mistake").clone();

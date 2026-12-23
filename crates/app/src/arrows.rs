@@ -257,15 +257,6 @@ pub enum KnightArrowStyle {
 impl KnightArrowStyle {
     /// Every knight-arrow style in Preferences order (default on the left).
     pub const ALL: [Self; 2] = [Self::Straight, Self::Elbow];
-
-    /// Human-readable Preferences label.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Elbow => "L-Elbow",
-            Self::Straight => "Straight",
-        }
-    }
 }
 
 /// Colour class of an engine arrow.
@@ -522,24 +513,6 @@ fn arrow(
     }
 }
 
-impl EngineArrow {
-    /// Shaft width in viewbox units: the best arrow is widest, others thin with their loss.
-    #[must_use]
-    pub fn width(&self) -> f32 {
-        if matches!(self.class, ArrowClass::Best | ArrowClass::Threat) {
-            return ARROW_BEST_WIDTH;
-        }
-        match self.loss {
-            #[allow(clippy::cast_possible_truncation)] // fraction in 0..=1
-            Some(loss) => {
-                let t = (loss / ARROW_WIDTH_LOSS_RANGE).clamp(0.0, 1.0) as f32;
-                ARROW_MAX_WIDTH - (ARROW_MAX_WIDTH - ARROW_MIN_WIDTH) * t
-            }
-            None => ARROW_UNKNOWN_LOSS_WIDTH,
-        }
-    }
-}
-
 /// Drawn endpoints: castling runs king -> king destination (the rook square if the king stays,
 /// which only happens in Chess960).
 fn endpoints(mv: Move) -> (Square, Square) {
@@ -565,18 +538,6 @@ pub struct ArrowShape {
     pub path: String,
     /// Centre of the label anchor in viewbox units (head base, pin centre, or target corner).
     pub head_base: (f32, f32),
-}
-
-/// Geometry of `arrow` in [`ArrowStyle::Classic`] with straight knight routing; `None` if it
-/// starts and ends on the same square.
-#[must_use]
-pub fn arrow_shape(arrow: &EngineArrow, flipped: bool) -> Option<ArrowShape> {
-    arrow_shape_styled(
-        arrow,
-        ArrowStyle::Classic,
-        KnightArrowStyle::Straight,
-        flipped,
-    )
 }
 
 /// Geometry of `arrow` rendered with `style` and `knight_style` for `flipped` orientation;
@@ -1028,28 +989,6 @@ pub struct ArrowLayer {
     pub head_moves: Vec<(Square, String)>,
 }
 
-/// Arrows of `analysis` for the board in [`ArrowStyle::Classic`] with straight knight arrows.
-#[must_use]
-pub fn arrow_layer(
-    analysis: &NodeAnalysis,
-    position: &PositionState,
-    options: &ArrowOptions,
-    label: ArrowLabel,
-    pov: Color,
-    flipped: bool,
-) -> ArrowLayer {
-    arrow_layer_styled(
-        analysis,
-        position,
-        options,
-        label,
-        ArrowStyle::Classic,
-        KnightArrowStyle::Straight,
-        pov,
-        flipped,
-    )
-}
-
 /// Arrows of `analysis` for the board rendered with `style` and `knight_style`, head labels
 /// formatted from `pov`'s point of view, and one-click target-square moves.
 #[must_use]
@@ -1323,6 +1262,31 @@ mod tests {
     use super::*;
     use luft_core::{CastlingMode, Eval, GameTree, Score};
     use luft_engine::{VerboseMoveStats, VerboseTarget};
+
+    /// Outline in [`ArrowStyle::Classic`] with straight knight arrows.
+    fn arrow_shape(arrow: &EngineArrow, flipped: bool) -> Option<ArrowShape> {
+        let knight_style = KnightArrowStyle::Straight;
+        arrow_shape_styled(arrow, ArrowStyle::Classic, knight_style, flipped)
+    }
+
+    /// Arrows in [`ArrowStyle::Classic`] for White at the bottom.
+    fn arrow_layer(
+        analysis: &NodeAnalysis,
+        position: &PositionState,
+        label: ArrowLabel,
+        pov: Color,
+    ) -> ArrowLayer {
+        arrow_layer_styled(
+            analysis,
+            position,
+            &ArrowOptions::default(),
+            label,
+            ArrowStyle::Classic,
+            KnightArrowStyle::Straight,
+            pov,
+            false,
+        )
+    }
 
     fn line(uci: &str, multipv: u32, cp: Option<i32>, visits: Option<u64>) -> AnalysisLine {
         AnalysisLine {
@@ -1649,7 +1613,7 @@ mod tests {
             arrows
                 .iter()
                 .find(|a| a.uci == uci)
-                .map(EngineArrow::width)
+                .map(|arrow| ArrowStyle::Classic.shaft_width(arrow))
                 .expect("arrow")
         };
         assert!((width("e2e4") - ARROW_BEST_WIDTH).abs() < 1e-6);
@@ -1719,16 +1683,7 @@ mod tests {
         let mut node = analysis(EngineKind::Mcts, lines);
         node.root_visits = Some(1000);
         let root = PositionState::initial();
-        let layer = |label| {
-            arrow_layer(
-                &node,
-                &root,
-                &ArrowOptions::default(),
-                label,
-                Color::White,
-                false,
-            )
-        };
+        let layer = |label| arrow_layer(&node, &root, label, Color::White);
 
         let score = layer(ArrowLabel::Score);
         // One translucent outline per arrow, in draw order.
@@ -1785,34 +1740,13 @@ mod tests {
 
         // Alpha-beta has no visits: the visit label falls back to the score.
         let ab = analysis(EngineKind::AlphaBeta, vec![line("e2e4", 1, Some(25), None)]);
-        let ab_layer = arrow_layer(
-            &ab,
-            &root,
-            &ArrowOptions::default(),
-            ArrowLabel::Visits,
-            Color::White,
-            false,
-        );
+        let ab_layer = arrow_layer(&ab, &root, ArrowLabel::Visits, Color::White);
         assert_eq!(texts(&ab_layer), ["+0.3"]);
 
         // Black POV flips score and winrate labels.
-        let black_score = arrow_layer(
-            &node,
-            &root,
-            &ArrowOptions::default(),
-            ArrowLabel::Score,
-            Color::Black,
-            false,
-        );
+        let black_score = arrow_layer(&node, &root, ArrowLabel::Score, Color::Black);
         assert_eq!(texts(&black_score), ["-0.3", "0.0"]);
-        let black_wr = arrow_layer(
-            &node,
-            &root,
-            &ArrowOptions::default(),
-            ArrowLabel::Winrate,
-            Color::Black,
-            false,
-        );
+        let black_wr = arrow_layer(&node, &root, ArrowLabel::Winrate, Color::Black);
         assert_eq!(texts(&black_wr), ["47", "50"]);
     }
 
@@ -2097,7 +2031,7 @@ mod tests {
             None,
         );
         probe.has_head = true;
-        assert!((probe.width() - ARROW_BEST_WIDTH).abs() < 1e-6);
+        assert!((ArrowStyle::Classic.shaft_width(&probe) - ARROW_BEST_WIDTH).abs() < 1e-6);
 
         // No lines, or an illegal top move (stale output), draws nothing.
         let empty = analysis(EngineKind::AlphaBeta, Vec::new());

@@ -27,7 +27,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     let controller = Rc::new(RefCell::new(
         UiController::with_sinks(
             pieces,
-            ConfigStore::in_memory(PathBuf::from("test-link-import.toml")),
+            ConfigStore::load_from_path(PathBuf::from("test-link-import.toml")),
             Box::new(RecordingClipboard {
                 writes: Rc::new(RefCell::new(Vec::new())),
                 next_read: Rc::clone(&clipboard_content),
@@ -171,7 +171,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     controller.borrow_mut().poll_link_import(&window);
     assert!(!window.get_link_import_running());
     assert!(!window.get_game_picker_open());
-    assert_eq!(controller.borrow().state.active_game_index(), 1);
+    assert_eq!(controller.borrow().state.store().active_index(), 1);
     assert_eq!(window.get_game_badge_label().as_str(), "Game 2/2");
     assert_eq!(
         window.get_status_banner_text().as_str(),
@@ -275,7 +275,7 @@ fn headless_multi_game_picker_and_incremental_move_list_stay_consistent() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(config_path.clone()),
+        ConfigStore::load_from_path(config_path.clone()),
         Box::new(RecordingClipboard {
             writes: Rc::new(RefCell::new(Vec::new())),
             next_read: Rc::new(RefCell::new(None)),
@@ -575,10 +575,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
     // 6. Chess960 and unmatched custom FEN hide the opening strip cleanly.
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_owned(),
-            castling_mode: CastlingMode::Chess960,
-        },
+        Action::ApplySmartPaste("rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_owned()),
     );
     controller
         .borrow_mut()
@@ -588,10 +585,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
 
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "8/8/4k3/8/8/4K3/3P4/8 w - - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        },
+        Action::ApplySmartPaste("8/8/4k3/8/8/4K3/3P4/8 w - - 0 1".to_owned()),
     );
     assert_eq!(window.get_opening_eco().as_str(), "");
     assert_eq!(window.get_opening_name().as_str(), "");
@@ -711,7 +705,7 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
 
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+        ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),
@@ -754,7 +748,7 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
             press(ch.into());
         }
     };
-    let active_game = || controller.borrow().state.active_game_index();
+    let active_game = || controller.borrow().state.store().active_index();
     let numbers = || -> Vec<String> {
         window
             .get_game_picker_items()

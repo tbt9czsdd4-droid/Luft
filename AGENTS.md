@@ -24,7 +24,7 @@ One milestone at a time, one task per session, one commit per task.
 3. **Implement:** Make the smallest clean change that satisfies the task. No drive-by refactors; do not add a crate without logging it in `DECISIONS.md`.
 4. **Verify:** Run:
    - `cargo fmt --all -- --check` (run `cargo fmt --all` to format)
-   - `cargo clippy --all-targets -- -D warnings`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
    For UI or visual tasks, write down the concrete manual check (exact command, what to click/press, and expected result), inspect via Slint's debug MCP server where possible, and explicitly prompt the user to visually verify/test it at the end of the subtask (or at the start if visual confirmation is needed before proceeding).
 5. **Close:** Tick `- [x]` in `ROADMAP.md`, rewrite `HANDOFF.md` (never append; keep under 500 words via `wc -w HANDOFF.md`), commit as `M<n>.<k>: <summary>`, and end your final reply with a short copy-pasteable one-line prompt (under ~20 words) pointing to `AGENTS.md`, `HANDOFF.md`, and `ROADMAP.md` and naming only the next task ID (or open user decision)—keep all context in `HANDOFF.md`, not the prompt (e.g. `Read AGENTS.md, HANDOFF.md, and ROADMAP.md, then start M0.4.`).
@@ -51,7 +51,7 @@ After completing a milestone's final task:
 - **Stable IDs & 960-ready moves:** Game-tree node IDs stay stable across edits so caches and UI selections remain valid. Keep the move representation Chess960-ready.
 - **Undoable edits:** Every game edit in `AppState` takes `edit_snapshot()` first and ends with `record_edit(...)`, so undo and the unsaved marker stay correct. Every game replacement goes through `install_store`, which makes it undoable.
 - **Errors:** Use `thiserror` in library crates (`core`, `engine`) and `anyhow` in `app`. No `.unwrap()` or `.expect()` outside tests except for documented invariants (`// INVARIANT: ...`). Broken config files fall back to defaults with a warning, never a crash.
-- **Engine invariants:** Always send `position startpos|fen <root> moves ...` with full move history. Store scores in White POV inside a unified `Eval` (`cp`/`mate`, bound, optional WDL permille, optional Q, derived expected score `E`). Log raw UCI traffic at `debug` level.
+- **Engine invariants:** Always send `position startpos|fen <root> moves ...` with full move history. Store scores in White POV inside a unified `Eval` (`cp`/`mate`, bound, optional WDL permille, optional Q, derived expected score `E`). The Engine I/O Log (`EngineEvent::IoLog`) is the only log of the raw UCI traffic.
 
 ## Testing rules
 

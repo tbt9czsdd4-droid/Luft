@@ -766,10 +766,7 @@ mod tests {
             skipped_options: Vec::new(),
         };
         machine
-            .handle_event(&EngineEvent::Ready {
-                identity,
-                restarts: 0,
-            })
+            .handle_event(&EngineEvent::Ready { identity })
             .into_iter()
             .find_map(|a| match a {
                 SearchAction::Started { search, .. } => Some(search),

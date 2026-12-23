@@ -191,33 +191,6 @@ impl MoveRange {
         }
     }
 
-    /// Analyse fullmoves `start..=end` (inclusive, 1-based).
-    #[must_use]
-    pub const fn between(start: u32, end: u32) -> Self {
-        Self {
-            start_move: Some(start),
-            end_move: Some(end),
-        }
-    }
-
-    /// Analyse from fullmove `start` through the end of the game.
-    #[must_use]
-    pub const fn from(start: u32) -> Self {
-        Self {
-            start_move: Some(start),
-            end_move: None,
-        }
-    }
-
-    /// Analyse from the start of the game through fullmove `end` (inclusive).
-    #[must_use]
-    pub const fn through(end: u32) -> Self {
-        Self {
-            start_move: None,
-            end_move: Some(end),
-        }
-    }
-
     /// Validates that explicit bounds are `>= 1` and `start <= end`.
     pub fn validate(self) -> Result<(), BatchError> {
         if let Some(0) = self.start_move {
@@ -348,18 +321,6 @@ impl BatchPlan {
     #[must_use]
     pub fn total_steps(&self) -> usize {
         self.steps.len()
-    }
-
-    /// Returns true if no engine searches are required.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
-    }
-
-    /// Chronological list of selected move `NodeId`s (for [`luft_core::annotate_nodes`]).
-    #[must_use]
-    pub fn target_move_ids(&self) -> Vec<NodeId> {
-        self.target_moves.iter().map(|m| m.node).collect()
     }
 }
 
@@ -862,11 +823,6 @@ impl BatchCoordinator {
     }
 
     #[must_use]
-    pub fn outcome(&self) -> Option<&BatchOutcome> {
-        self.outcome.as_ref()
-    }
-
-    #[must_use]
     pub fn progress(&self) -> BatchProgress {
         let total = self.plan.as_ref().map_or(0, BatchPlan::total_steps);
         let (current_index, current_node) = if self.state == BatchState::Running {
@@ -946,7 +902,7 @@ impl BatchCoordinator {
             EngineEvent::Error(err) => {
                 self.finish_failed(machine, format!("engine error: {err}"), &mut out);
             }
-            EngineEvent::Exited(_) => {
+            EngineEvent::Exited => {
                 if self.state == BatchState::Cancelling {
                     self.finish_cancelled(&mut out);
                 } else {
@@ -1353,7 +1309,6 @@ fn run_batch_worker(
         if let Some(deadline) = cancel_deadline
             && Instant::now() >= deadline
         {
-            log::warn!("batch cancel timed out waiting for bestmove; forcing shutdown");
             let total = coordinator.plan().map_or(0, BatchPlan::total_steps);
             let completed = coordinator.progress().completed;
             event_tx.send(BatchEvent::Finished(BatchOutcome::Cancelled {
@@ -1483,7 +1438,7 @@ mod tests {
     use super::*;
     use crate::parse::{EngineLine, parse_line};
     use luft_core::{
-        AutoAnnotateOptions, CastlingMode, MoveClassification, Score, Wdl, annotate_nodes,
+        AutoAnnotateOptions, CastlingMode, MoveClassification, Score, Wdl, annotate_move,
     };
 
     const SF_MULTIPV: &str = include_str!("../../../tests/fixtures/uci/stockfish19_multipv.txt");
@@ -1528,6 +1483,17 @@ mod tests {
         tree
     }
 
+    const fn range(start_move: Option<u32>, end_move: Option<u32>) -> MoveRange {
+        MoveRange {
+            start_move,
+            end_move,
+        }
+    }
+
+    fn target_ids(plan: &BatchPlan) -> Vec<NodeId> {
+        plan.target_moves.iter().map(|m| m.node).collect()
+    }
+
     fn sent_commands(actions: &[SearchAction]) -> Vec<String> {
         actions
             .iter()
@@ -1568,7 +1534,7 @@ mod tests {
                 .expect("ab plan");
         assert_eq!(ab_plan.direction, ResolvedDirection::Backwards);
         assert_eq!(
-            ab_plan.target_move_ids(),
+            target_ids(&ab_plan),
             vec![line[1], line[2], line[3], line[4]]
         );
         let ab_nodes: Vec<NodeId> = ab_plan.steps.iter().map(|s| s.node).collect();
@@ -1611,14 +1577,14 @@ mod tests {
 
         // White only, move 2 only -> only Nf3; needs only e5 (before) and Nf3 (after).
         let white_m2 = BatchOptions {
-            range: MoveRange::between(2, 2),
+            range: range(Some(2), Some(2)),
             sides: BatchSides::White,
             direction: BatchDirection::Forwards,
             limit: BatchLimit::Depth(12),
             send_new_game: false,
         };
         let plan = BatchPlan::for_main_line(&tree, &white_m2, EngineKind::AlphaBeta).expect("plan");
-        assert_eq!(plan.target_move_ids(), vec![line[3]]);
+        assert_eq!(target_ids(&plan), vec![line[3]]);
         assert_eq!(plan.target_moves[0].move_number, 2);
         assert_eq!(plan.target_moves[0].mover, Color::White);
         assert_eq!(
@@ -1628,14 +1594,14 @@ mod tests {
 
         // Black only, moves 1..=2 -> e5 and Nc6; skips root (line[0]) and move 3 (line[5], line[6]).
         let black_1_2 = BatchOptions {
-            range: MoveRange::through(2),
+            range: range(None, Some(2)),
             sides: BatchSides::Black,
             direction: BatchDirection::Forwards,
             limit: BatchLimit::Nodes(2_000),
             send_new_game: false,
         };
         let plan = BatchPlan::for_main_line(&tree, &black_1_2, EngineKind::Mcts).expect("plan");
-        assert_eq!(plan.target_move_ids(), vec![line[2], line[4]]);
+        assert_eq!(target_ids(&plan), vec![line[2], line[4]]);
         assert_eq!(
             plan.steps.iter().map(|s| s.node).collect::<Vec<_>>(),
             vec![line[1], line[2], line[3], line[4]]
@@ -1649,7 +1615,7 @@ mod tests {
         };
         let plan =
             BatchPlan::for_main_line(&tree, &white_all, EngineKind::AlphaBeta).expect("plan");
-        assert_eq!(plan.target_move_ids(), vec![line[1], line[3], line[5]]);
+        assert_eq!(target_ids(&plan), vec![line[1], line[3], line[5]]);
         assert_eq!(
             plan.steps.iter().map(|s| s.node).collect::<Vec<_>>(),
             vec![line[0], line[1], line[2], line[3], line[4], line[5]]
@@ -1666,13 +1632,13 @@ mod tests {
         let n3 = tree.add_san_move(n2, "Nc6").expect("11... Nc6");
 
         let opts = BatchOptions {
-            range: MoveRange::between(10, 10),
+            range: range(Some(10), Some(10)),
             sides: BatchSides::Both,
             direction: BatchDirection::Forwards,
             ..BatchOptions::default()
         };
         let plan = BatchPlan::for_main_line(&tree, &opts, EngineKind::AlphaBeta).expect("plan");
-        assert_eq!(plan.target_move_ids(), vec![n1]);
+        assert_eq!(target_ids(&plan), vec![n1]);
         assert_eq!(plan.target_moves[0].move_number, 10);
         assert_eq!(plan.target_moves[0].mover, Color::Black);
         assert_eq!(
@@ -1681,13 +1647,13 @@ mod tests {
         );
 
         let from_11 = BatchOptions {
-            range: MoveRange::from(11),
+            range: range(Some(11), None),
             sides: BatchSides::Both,
             direction: BatchDirection::Forwards,
             ..BatchOptions::default()
         };
         let plan = BatchPlan::for_main_line(&tree, &from_11, EngineKind::AlphaBeta).expect("plan");
-        assert_eq!(plan.target_move_ids(), vec![n2, n3]);
+        assert_eq!(target_ids(&plan), vec![n2, n3]);
         assert_eq!(
             plan.steps.iter().map(|s| s.node).collect::<Vec<_>>(),
             vec![n1, n2, n3]
@@ -1718,15 +1684,15 @@ mod tests {
         let line = tree.main_line();
 
         assert!(matches!(
-            MoveRange::between(5, 3).validate(),
+            range(Some(5), Some(3)).validate(),
             Err(BatchError::InvalidMoveRange { start: 5, end: 3 })
         ));
         assert!(matches!(
-            MoveRange::from(0).validate(),
+            range(Some(0), None).validate(),
             Err(BatchError::InvalidMoveRange { .. })
         ));
         assert!(matches!(
-            MoveRange::through(0).validate(),
+            range(None, Some(0)).validate(),
             Err(BatchError::InvalidMoveRange { .. })
         ));
 
@@ -1776,7 +1742,7 @@ mod tests {
         let line = tree.main_line();
 
         let opts = BatchOptions {
-            range: MoveRange::between(2, 2),
+            range: range(Some(2), Some(2)),
             sides: BatchSides::Black,
             direction: BatchDirection::Auto,
             limit: BatchLimit::Depth(12),
@@ -1791,7 +1757,6 @@ mod tests {
             &mut coordinator,
             EngineEvent::Ready {
                 identity: stockfish_identity(),
-                restarts: 0,
             },
         );
         let cmds = sent_commands(&actions);
@@ -1866,8 +1831,8 @@ mod tests {
         analyses.insert(completed_1.node, analysis_1);
 
         assert_eq!(
-            coordinator.outcome(),
-            Some(&BatchOutcome::Completed {
+            coordinator.outcome,
+            Some(BatchOutcome::Completed {
                 completed: 2,
                 total: 2,
             })
@@ -1881,16 +1846,16 @@ mod tests {
         )));
 
         // Feed collected analyses into M7.1's auto-annotator: 2... Ke7 must be flagged as Blunder.
-        let target_ids = coordinator.plan().expect("plan").target_move_ids();
-        let summary = annotate_nodes(
+        assert_eq!(target_ids(coordinator.plan().expect("plan")), [line[4]]);
+        let outcome = annotate_move(
             &mut tree,
-            &target_ids,
-            &analyses,
+            line[4],
+            analyses.get(&line[3]),
+            analyses.get(&line[4]),
             &AutoAnnotateOptions::default(),
         )
         .expect("annotate");
-        assert_eq!(summary.blunders, 1);
-        assert_eq!(summary.variations_added, 1);
+        assert!(outcome.variation_root.is_some());
         let ke7_ann = tree.annotations(line[4]).expect("ann");
         assert_eq!(ke7_ann.move_nag(), MoveClassification::Blunder.nag());
         assert_eq!(ke7_ann.eval.as_deref(), Some("4.00"));
@@ -1916,7 +1881,6 @@ mod tests {
             &mut coordinator,
             EngineEvent::Ready {
                 identity: lc0_identity(),
-                restarts: 0,
             },
         );
         let cmds = sent_commands(&actions);
@@ -2015,8 +1979,8 @@ mod tests {
         let out = waiting.cancel(&mut machine);
         assert!(waiting.is_finished());
         assert_eq!(
-            waiting.outcome(),
-            Some(&BatchOutcome::Cancelled {
+            waiting.outcome,
+            Some(BatchOutcome::Cancelled {
                 completed: 0,
                 total: 0,
             })
@@ -2038,7 +2002,6 @@ mod tests {
             &mut coord,
             EngineEvent::Ready {
                 identity: stockfish_identity(),
-                restarts: 0,
             },
         );
         // Complete position 0.
@@ -2075,8 +2038,8 @@ mod tests {
                 .any(|e| matches!(e, BatchEvent::PositionCompleted(_)))
         );
         assert_eq!(
-            coord.outcome(),
-            Some(&BatchOutcome::Cancelled {
+            coord.outcome,
+            Some(BatchOutcome::Cancelled {
                 completed: 1,
                 total: 3,
             })
@@ -2092,7 +2055,6 @@ mod tests {
         let mut machine = SearchMachine::new(SearchConfig::default());
         let _ = machine.handle_event(&EngineEvent::Ready {
             identity: stockfish_identity(),
-            restarts: 0,
         });
 
         // Interactive search is ALREADY running on `line[1]` (which will be step 0 for AlphaBeta
@@ -2132,8 +2094,8 @@ mod tests {
         feed_line(&mut machine, &mut coord, "bestmove e2e4");
 
         assert_eq!(
-            coord.outcome(),
-            Some(&BatchOutcome::Completed {
+            coord.outcome,
+            Some(BatchOutcome::Completed {
                 completed: 2,
                 total: 2,
             })
@@ -2152,7 +2114,6 @@ mod tests {
             &mut coord,
             EngineEvent::Ready {
                 identity: stockfish_identity(),
-                restarts: 0,
             },
         );
         // Partial info before crash must be discarded.
@@ -2178,7 +2139,6 @@ mod tests {
             &mut coord,
             EngineEvent::Ready {
                 identity: stockfish_identity(),
-                restarts: 1,
             },
         );
         assert!(sent_commands(&actions).contains(&"position startpos moves e2e4".to_owned()));
@@ -2237,7 +2197,6 @@ mod tests {
             &mut coord,
             EngineEvent::Ready {
                 identity: lc0_identity(),
-                restarts: 0,
             },
         );
         assert!(coord.is_finished());
@@ -2260,13 +2219,12 @@ mod tests {
             &mut coord,
             EngineEvent::Ready {
                 identity: stockfish_identity(),
-                restarts: 0,
             },
         );
         assert!(!sent_commands(&actions).iter().any(|c| c.starts_with("go ")));
         assert_eq!(
-            coord.outcome(),
-            Some(&BatchOutcome::Completed {
+            coord.outcome,
+            Some(BatchOutcome::Completed {
                 completed: 0,
                 total: 0,
             })
@@ -2447,7 +2405,6 @@ mod tests {
         });
         machine.handle_event(&EngineEvent::Ready {
             identity: stockfish_identity(),
-            restarts: 0,
         });
 
         let mut coord = BatchCoordinator::for_main_line(&tree, opts).expect("batch coord");

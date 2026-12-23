@@ -605,11 +605,6 @@ impl BoardEditorState {
         self.vision_busy.is_some()
     }
 
-    /// True if an offline image recognition review context is attached to the editor.
-    pub const fn has_vision_review(&self) -> bool {
-        self.vision_review.is_some()
-    }
-
     /// True if the interactive **Adjust Crop** overlay is currently active.
     pub const fn is_crop_overlay_open(&self) -> bool {
         self.crop_overlay_open && self.vision_review.is_some()
@@ -658,10 +653,6 @@ impl BoardEditorState {
 
     pub const fn draft(&self) -> &PositionDraft {
         &self.draft
-    }
-
-    pub const fn draft_mut(&mut self) -> &mut PositionDraft {
-        &mut self.draft
     }
 
     pub const fn flipped(&self) -> bool {
@@ -2167,7 +2158,7 @@ mod tests {
     ) -> RecognitionResult {
         use luft_vision::{OrientationEstimate, PieceClass, RepairReason, SquareRecognition};
 
-        let draft = PositionDraft::from_fen(fen, CastlingMode::Standard).expect("sample fen");
+        let draft = PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("sample fen");
         let squares = Box::new(std::array::from_fn(|i| {
             let sq = Square::ALL[i];
             let cls = PieceClass::from_piece(draft.piece_at(sq));
@@ -2225,7 +2216,7 @@ mod tests {
 
         let mut editor =
             BoardEditorState::from_recognition(VisionImageSource::Clipboard, image, &result);
-        assert!(editor.has_vision_review());
+        assert!(editor.vision_review.is_some());
         assert!(!editor.flipped());
         assert!(!editor.is_crop_overlay_open());
 
@@ -2290,7 +2281,7 @@ mod tests {
 
         // Standalone Rotate 180° (without vision review) keeps `flipped` unchanged.
         let mut manual = BoardEditorState::from_draft(
-            PositionDraft::from_fen(fen, CastlingMode::Standard).expect("fen"),
+            PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("fen"),
             false,
         );
         manual.rotate_180();

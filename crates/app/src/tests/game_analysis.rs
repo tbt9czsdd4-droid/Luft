@@ -27,7 +27,7 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
         std::env::temp_dir().join(format!("luft_m73_batch_{}.toml", std::process::id()));
     let _ = std::fs::remove_file(&config_path);
 
-    let mut cfg_store = ConfigStore::in_memory(config_path.clone());
+    let mut cfg_store = ConfigStore::load_from_path(config_path.clone());
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -172,7 +172,6 @@ fn headless_whole_game_analysis_dialog_streaming_follow_cancel_and_strip() {
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("ready");
     controller.borrow_mut().poll_engine(&window);
@@ -380,7 +379,7 @@ fn headless_eval_graph_updates_live_hovers_and_clicks_to_navigate() {
     let config_path =
         std::env::temp_dir().join(format!("luft_m74_graph_{}.toml", std::process::id()));
     let _ = std::fs::remove_file(&config_path);
-    let cfg_store = ConfigStore::in_memory(config_path.clone());
+    let cfg_store = ConfigStore::load_from_path(config_path.clone());
 
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
@@ -535,7 +534,7 @@ fn headless_report_strip_follows_annotations_undo_and_game_switches() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(config_dir.join("config.toml")),
+        ConfigStore::load_from_path(config_dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),
@@ -592,7 +591,7 @@ fn headless_report_strip_stays_up_while_a_new_last_move_awaits_the_engine() {
 
     init_headless_slint_platform();
     let config_dir = make_temp_test_dir("m192_live");
-    let mut cfg_store = ConfigStore::in_memory(config_dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(config_dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -652,7 +651,6 @@ fn headless_report_strip_stays_up_while_a_new_last_move_awaits_the_engine() {
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     });
     send(EngineEvent::Line(parse_line(
         "info depth 10 multipv 1 score cp 20 pv g1f3",

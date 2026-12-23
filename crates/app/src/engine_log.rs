@@ -169,28 +169,10 @@ impl EngineIoLog {
         }
     }
 
-    /// Number of entries currently stored in the ring buffer.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// True if no log entries are currently stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    /// Capacity of this ring buffer.
-    #[must_use]
-    pub const fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// Number of oldest entries evicted since the last [`Self::clear`].
-    #[must_use]
-    pub const fn dropped_count(&self) -> u64 {
-        self.dropped_count
     }
 
     /// Append one raw UCI log entry tagged with `source` (engine display name).
@@ -395,8 +377,8 @@ mod tests {
             Duration::from_millis(25),
         );
 
-        assert_eq!(log.len(), 3);
-        assert_eq!(log.dropped_count(), 1);
+        assert_eq!(log.entries.len(), 3);
+        assert_eq!(log.dropped_count, 1);
         let rows = log.project_rows(10);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].text, "id name Stockfish");
@@ -405,7 +387,7 @@ mod tests {
 
         log.clear();
         assert!(log.is_empty());
-        assert_eq!(log.dropped_count(), 0);
+        assert_eq!(log.dropped_count, 0);
     }
 
     #[test]

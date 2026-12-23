@@ -607,14 +607,6 @@ fn map_ureq_error(err: ureq::Error, site: &'static str) -> LinkFetchError {
     }
 }
 
-/// Blocking fetch and parse for a classified [`ChessLink`] using `ureq` + `rustls`.
-///
-/// Prefer [`LinkImportWorker`] from UI code so network I/O stays off the UI thread.
-pub fn fetch_chess_link(link: &ChessLink) -> Result<FetchedLink, LinkFetchError> {
-    let transport = UreqTransport::new();
-    fetch_chess_link_with(&transport, link, |_| {})
-}
-
 fn fetch_chess_link_with<T, F>(
     transport: &T,
     link: &ChessLink,
@@ -873,16 +865,6 @@ impl LinkImportWorker {
             custom_fetcher: Some(fetcher),
             ..Self::new()
         }
-    }
-
-    /// True if the most recently submitted link import request has not yet completed.
-    pub const fn is_in_flight(&self) -> bool {
-        self.active_request_id.is_some()
-    }
-
-    /// ID of the most recently submitted in-flight request, if any.
-    pub const fn active_request_id(&self) -> Option<u64> {
-        self.active_request_id
     }
 
     /// Queue a non-blocking link import on the background thread and return its `request_id`.
@@ -1392,24 +1374,24 @@ mod tests {
             }
         }));
 
-        assert!(!worker.is_in_flight());
+        assert!(worker.active_request_id.is_none());
         let req1 = worker.submit(ChessLink::LichessGame {
             id: "AbCdEfGh".to_string(),
         });
-        assert!(worker.is_in_flight());
-        assert_eq!(worker.active_request_id(), Some(req1));
+        assert!(worker.active_request_id.is_some());
+        assert_eq!(worker.active_request_id, Some(req1));
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut events = Vec::new();
-        while Instant::now() < deadline && worker.is_in_flight() {
+        while Instant::now() < deadline && worker.active_request_id.is_some() {
             events.extend(worker.drain_events());
-            if worker.is_in_flight() {
+            if worker.active_request_id.is_some() {
                 thread::sleep(Duration::from_millis(10));
             }
         }
         events.extend(worker.drain_events());
 
-        assert!(!worker.is_in_flight());
+        assert!(worker.active_request_id.is_none());
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0],
@@ -1430,9 +1412,9 @@ mod tests {
         });
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut err_events = Vec::new();
-        while Instant::now() < deadline && worker.is_in_flight() {
+        while Instant::now() < deadline && worker.active_request_id.is_some() {
             err_events.extend(worker.drain_events());
-            if worker.is_in_flight() {
+            if worker.active_request_id.is_some() {
                 thread::sleep(Duration::from_millis(10));
             }
         }
@@ -1499,7 +1481,8 @@ mod tests {
     #[ignore = "requires live network access to lichess.org"]
     fn live_smoke_fetches_public_lichess_game() {
         let link = parse_chess_url("https://lichess.org/q7ZvsdUF").expect("valid lichess link");
-        let fetched = fetch_chess_link(&link).expect("live Lichess game fetch must succeed");
+        let fetched = fetch_chess_link_with(&UreqTransport::new(), &link, |_| {})
+            .expect("live Lichess game fetch must succeed");
         assert_eq!(fetched.games.len(), 1);
         assert!(!fetched.games[0].main_line().is_empty());
     }
@@ -1509,7 +1492,8 @@ mod tests {
     fn live_smoke_fetches_public_chesscom_game() {
         let link = parse_chess_url("https://www.chess.com/game/live/68978881803")
             .expect("valid chess.com link");
-        let fetched = fetch_chess_link(&link).expect("live Chess.com game fetch must succeed");
+        let fetched = fetch_chess_link_with(&UreqTransport::new(), &link, |_| {})
+            .expect("live Chess.com game fetch must succeed");
         assert_eq!(fetched.games.len(), 1);
         assert!(!fetched.games[0].main_line().is_empty());
     }

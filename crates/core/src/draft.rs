@@ -1,24 +1,20 @@
 //! Pure, UI-free mutable position builder, Chess960 Scharnagl generator,
 //! live FEN serializer, and legality validator for the Board Editor.
 
-use std::fmt;
 use std::num::NonZeroU32;
 
 use shakmaty::fen::Fen;
 use shakmaty::{
     Bitboard, Board, CastlingMode, CastlingSide, Chess, Color, EnPassantMode, File, FromSetup,
-    Piece, Position, PositionErrorKinds, Rank, Role, Setup, Square,
+    Piece, Position, Rank, Role, Setup, Square,
 };
 use thiserror::Error;
 
 use crate::chess::PositionState;
-use crate::fen::{FenError, parse_fen_setup};
+use crate::fen::{FenError, describe_position_error, parse_fen_setup};
 
 /// Total number of Chess960 (Fischer Random) starting positions.
 pub const CHESS960_POSITION_COUNT: u16 = 960;
-
-/// Scharnagl starting position index of standard chess (`RNBQKBNR`).
-pub const STANDARD_CHESS960_SP: u16 = 518;
 
 /// Scharnagl knight placement table for the 10 combinations `C(5, 2)`.
 const KNIGHT_PAIRS: [(usize, usize); 10] = [
@@ -44,128 +40,10 @@ pub enum DraftError {
     InvalidFen(#[from] FenError),
 }
 
-/// Specific chess-rule violation detected when validating a [`PositionDraft`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PositionIssue {
-    EmptyBoard,
-    MissingKing { white: bool, black: bool },
-    TooManyKings { white: u32, black: u32 },
-    PawnsOnBackrank { squares: Vec<Square> },
-    AdjacentKings,
-    OppositeCheck { in_check: Color, turn: Color },
-    InvalidCastlingRights { mode: CastlingMode },
-    InvalidEnPassant { square: Square },
-    ImpossibleCheck,
-    TooMuchMaterial { detail: String },
-    Other(String),
-}
-
-impl fmt::Display for PositionIssue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyBoard => f.write_str("board has no pieces"),
-            Self::MissingKing {
-                white: true,
-                black: true,
-            } => f.write_str("both White and Black are missing a king"),
-            Self::MissingKing {
-                white: true,
-                black: false,
-            } => f.write_str("White is missing a king"),
-            Self::MissingKing {
-                white: false,
-                black: true,
-            } => f.write_str("Black is missing a king"),
-            Self::MissingKing {
-                white: false,
-                black: false,
-            } => f.write_str("a king is missing"),
-            Self::TooManyKings { white, black } => match (*white > 1, *black > 1) {
-                (true, true) => write!(
-                    f,
-                    "both sides have too many kings (White: {white}, Black: {black})"
-                ),
-                (true, false) => write!(f, "White has {white} kings (must have exactly 1)"),
-                (false, true) => write!(f, "Black has {black} kings (must have exactly 1)"),
-                (false, false) => f.write_str("a player has too many kings"),
-            },
-            Self::PawnsOnBackrank { squares } => {
-                if squares.is_empty() {
-                    f.write_str("pawns cannot be placed on rank 1 or rank 8")
-                } else {
-                    let list: Vec<String> = squares.iter().map(ToString::to_string).collect();
-                    write!(
-                        f,
-                        "pawns cannot be placed on rank 1 or rank 8 (found on {})",
-                        list.join(", ")
-                    )
-                }
-            }
-            Self::AdjacentKings => f.write_str("kings cannot be on adjacent squares"),
-            Self::OppositeCheck { in_check, turn } => write!(
-                f,
-                "{} king is in check, but it is {}'s turn to move",
-                color_name(*in_check),
-                color_name(*turn)
-            ),
-            Self::InvalidCastlingRights { mode } => {
-                if *mode == CastlingMode::Standard {
-                    f.write_str(
-                        "castling rights do not match the king and rook positions \
-                         (standard chess requires kings on e1/e8 and rooks on a1/h1/a8/h8)",
-                    )
-                } else {
-                    f.write_str("castling rights do not match the king and rook positions")
-                }
-            }
-            Self::InvalidEnPassant { square } => write!(
-                f,
-                "en passant square '{square}' is invalid for this position"
-            ),
-            Self::ImpossibleCheck => {
-                f.write_str("check configuration is impossible in a legal chess position")
-            }
-            Self::TooMuchMaterial { detail } => f.write_str(detail),
-            Self::Other(msg) => f.write_str(msg),
-        }
-    }
-}
-
-/// Legality validation failure for a [`PositionDraft`], containing one or more specific issues.
+/// Why a [`PositionDraft`] is not a legal chess position, for the user.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub struct DraftValidationError {
-    issues: Vec<PositionIssue>,
-}
-
-impl DraftValidationError {
-    /// All specific issues preventing this draft from being a legal chess position.
-    pub fn issues(&self) -> &[PositionIssue] {
-        &self.issues
-    }
-
-    /// The primary (first) human-readable issue message, suited for single-line UI banners.
-    pub fn primary_message(&self) -> String {
-        self.issues
-            .first()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "position is not legal".to_string())
-    }
-}
-
-impl fmt::Display for DraftValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.issues.is_empty() {
-            return f.write_str("position is not legal");
-        }
-        for (idx, issue) in self.issues.iter().enumerate() {
-            if idx > 0 {
-                f.write_str("; ")?;
-            }
-            write!(f, "{issue}")?;
-        }
-        Ok(())
-    }
-}
+#[error("{0}")]
+pub struct DraftValidationError(String);
 
 /// A castling right option exposed by [`PositionDraft::castling_options`] for editor UI checkboxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -464,22 +342,6 @@ impl PositionDraft {
         })
     }
 
-    /// Parse any syntactically valid 4-field or 6-field FEN into a `PositionDraft`
-    /// using the requested [`CastlingMode`].
-    ///
-    /// Unlike [`PositionState::from_fen`], chess-illegal positions (such as a missing king
-    /// or opposite check) are accepted so the user can edit them live; call [`Self::validate`]
-    /// to inspect legality errors. Castling rights and en passant are normalized and pruned
-    /// to stay consistent with the parsed board, turn, and `castling_mode`.
-    pub fn from_fen(fen: &str, castling_mode: CastlingMode) -> Result<Self, FenError> {
-        let parsed = parse_fen_setup(fen)?;
-        Ok(Self::from_parsed_fen(
-            parsed.fen.into_setup(),
-            &parsed.castling_str,
-            castling_mode,
-        ))
-    }
-
     /// Parse a syntactically valid FEN into a `PositionDraft`, automatically upgrading
     /// `preferred_mode` from [`CastlingMode::Standard`] to [`CastlingMode::Chess960`]
     /// when the FEN uses Shredder castling letters (`A`–`H`/`a`–`h`) or X-FEN castling
@@ -620,11 +482,6 @@ impl PositionDraft {
         }
     }
 
-    /// Flip the side to move (`White <-> Black`).
-    pub fn toggle_turn(&mut self) {
-        self.set_turn(!self.turn);
-    }
-
     pub const fn castling_mode(&self) -> CastlingMode {
         self.castling_mode
     }
@@ -636,16 +493,6 @@ impl PositionDraft {
             self.castling_mode = mode;
             self.prune_castling_rights();
         }
-    }
-
-    /// Bitboard of rook squares currently holding castling rights.
-    pub const fn castling_rights(&self) -> Bitboard {
-        self.castling_rights
-    }
-
-    /// True if castling with the rook on `rook_square` is currently enabled.
-    pub const fn has_castling_right(&self, rook_square: Square) -> bool {
-        self.castling_rights.contains(rook_square)
     }
 
     /// Castling checkboxes to display for the current board and [`CastlingMode`].
@@ -905,9 +752,16 @@ impl PositionDraft {
         let setup = self.to_setup();
         match Chess::from_setup(setup.clone(), self.castling_mode) {
             Ok(chess) => Ok(PositionState::from_chess(chess, self.castling_mode)),
-            Err(err) => Err(DraftValidationError {
-                issues: collect_position_issues(err.kinds(), &setup, self.castling_mode),
-            }),
+            Err(err) => {
+                let fen = self.to_fen();
+                let castling = fen.split(' ').nth(2).unwrap_or("-");
+                Err(DraftValidationError(describe_position_error(
+                    err.kinds(),
+                    &setup,
+                    castling,
+                    self.castling_mode,
+                )))
+            }
         }
     }
 
@@ -922,13 +776,6 @@ impl PositionDraft {
         {
             self.ep_square = None;
         }
-    }
-}
-
-fn color_name(color: Color) -> &'static str {
-    match color {
-        Color::White => "White",
-        Color::Black => "Black",
     }
 }
 
@@ -1168,116 +1015,6 @@ fn has_adjacent_capturing_pawn(board: &Board, turn: Color, ep_file: File) -> boo
         .any(|adj_file| board.piece_at(Square::from_coords(adj_file, rank)) == Some(friendly_pawn))
 }
 
-fn kings_are_adjacent(board: &Board) -> bool {
-    let (Some(wk), Some(bk)) = (
-        unique_king(board, Color::White),
-        unique_king(board, Color::Black),
-    ) else {
-        return false;
-    };
-    let df = (wk.file() as u8).abs_diff(bk.file() as u8);
-    let dr = (wk.rank() as u8).abs_diff(bk.rank() as u8);
-    df <= 1 && dr <= 1 && (df != 0 || dr != 0)
-}
-
-fn describe_too_much_material(board: &Board) -> String {
-    for color in [Color::White, Color::Black] {
-        let pawns = (board.pawns() & board.by_color(color)).count();
-        if pawns > 8 {
-            return format!("{} has {pawns} pawns (maximum 8)", color_name(color));
-        }
-    }
-    for color in [Color::White, Color::Black] {
-        let total = board.by_color(color).count();
-        if total > 16 {
-            return format!("{} has {total} pieces (maximum 16)", color_name(color));
-        }
-    }
-    "too much material on the board to be reachable from the starting position".to_string()
-}
-
-fn collect_position_issues(
-    kinds: PositionErrorKinds,
-    setup: &Setup,
-    castling_mode: CastlingMode,
-) -> Vec<PositionIssue> {
-    let mut issues = Vec::new();
-
-    if kinds.contains(PositionErrorKinds::EMPTY_BOARD) {
-        issues.push(PositionIssue::EmptyBoard);
-    }
-
-    if kinds.contains(PositionErrorKinds::MISSING_KING) {
-        let white_missing = (setup.board.kings() & setup.board.white()).is_empty();
-        let black_missing = (setup.board.kings() & setup.board.black()).is_empty();
-        issues.push(PositionIssue::MissingKing {
-            white: white_missing,
-            black: black_missing,
-        });
-    }
-
-    if kinds.contains(PositionErrorKinds::TOO_MANY_KINGS) {
-        let white = (setup.board.kings() & setup.board.white()).count() as u32;
-        let black = (setup.board.kings() & setup.board.black()).count() as u32;
-        issues.push(PositionIssue::TooManyKings { white, black });
-    }
-
-    if kinds.contains(PositionErrorKinds::PAWNS_ON_BACKRANK) {
-        let bad_pawns = setup.board.pawns() & Bitboard::BACKRANKS;
-        let squares: Vec<Square> = bad_pawns.into_iter().collect();
-        issues.push(PositionIssue::PawnsOnBackrank { squares });
-    }
-
-    if kinds.contains(PositionErrorKinds::OPPOSITE_CHECK) {
-        if kings_are_adjacent(&setup.board) {
-            issues.push(PositionIssue::AdjacentKings);
-        } else {
-            issues.push(PositionIssue::OppositeCheck {
-                in_check: !setup.turn,
-                turn: setup.turn,
-            });
-        }
-    }
-
-    if kinds.contains(PositionErrorKinds::INVALID_CASTLING_RIGHTS) {
-        issues.push(PositionIssue::InvalidCastlingRights {
-            mode: castling_mode,
-        });
-    }
-
-    if kinds.contains(PositionErrorKinds::INVALID_EP_SQUARE) {
-        if let Some(square) = setup.ep_square {
-            issues.push(PositionIssue::InvalidEnPassant { square });
-        } else {
-            issues.push(PositionIssue::Other(
-                "en passant square is invalid for this position".to_string(),
-            ));
-        }
-    }
-
-    if kinds.contains(PositionErrorKinds::IMPOSSIBLE_CHECK) {
-        issues.push(PositionIssue::ImpossibleCheck);
-    }
-
-    if kinds.contains(PositionErrorKinds::TOO_MUCH_MATERIAL) {
-        issues.push(PositionIssue::TooMuchMaterial {
-            detail: describe_too_much_material(&setup.board),
-        });
-    }
-
-    if kinds.contains(PositionErrorKinds::VARIANT) {
-        issues.push(PositionIssue::Other(
-            "position violates chess rules".to_string(),
-        ));
-    }
-
-    if issues.is_empty() {
-        issues.push(PositionIssue::Other("position is not legal".to_string()));
-    }
-
-    issues
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -1302,7 +1039,7 @@ mod tests {
         assert_eq!(start.halfmoves(), 0);
         assert_eq!(start.fullmoves(), 1);
         assert_eq!(start.ep_square(), None);
-        assert_eq!(start.chess960_sp(), Some(STANDARD_CHESS960_SP));
+        assert_eq!(start.chess960_sp(), Some(518));
         assert_eq!(
             start.to_fen(),
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1312,14 +1049,13 @@ mod tests {
 
         let empty = PositionDraft::empty();
         assert_eq!(empty.to_fen(), "8/8/8/8/8/8/8/8 w - - 0 1");
-        assert_eq!(empty.castling_rights(), Bitboard::EMPTY);
+        assert_eq!(empty.castling_rights, Bitboard::EMPTY);
         assert_eq!(empty.chess960_sp(), None);
         let empty_err = empty.validate().expect_err("empty board is illegal");
-        assert!(empty_err.issues().contains(&PositionIssue::EmptyBoard));
-        assert!(empty_err.issues().contains(&PositionIssue::MissingKing {
-            white: true,
-            black: true,
-        }));
+        assert_eq!(
+            empty_err.to_string(),
+            "board has no pieces; both White and Black are missing a king"
+        );
 
         // Round-trip a middlegame position with legal EP, partial castling, and clocks.
         let ep_fen = "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3";
@@ -1392,7 +1128,7 @@ mod tests {
         assert_eq!(draft.halfmoves(), 0);
         assert_eq!(draft.fullmoves(), 1);
 
-        draft.toggle_turn();
+        draft.set_turn(!draft.turn());
         assert_eq!(draft.turn(), Color::White);
 
         draft.reset_to_startpos();
@@ -1413,10 +1149,10 @@ mod tests {
 
         // Removing h1 rook prunes K only.
         draft.remove_piece(Square::H1);
-        assert!(!draft.has_castling_right(Square::H1));
-        assert!(draft.has_castling_right(Square::A1));
-        assert!(draft.has_castling_right(Square::H8));
-        assert!(draft.has_castling_right(Square::A8));
+        assert!(!draft.castling_rights.contains(Square::H1));
+        assert!(draft.castling_rights.contains(Square::A1));
+        assert!(draft.castling_rights.contains(Square::H8));
+        assert!(draft.castling_rights.contains(Square::A8));
         assert!(!draft.set_standard_castling(Color::White, CastlingSide::KingSide, true));
 
         // Restoring h1 rook makes K available again without auto-enabling it.
@@ -1425,20 +1161,20 @@ mod tests {
         assert!(k_opt.available);
         assert!(!k_opt.enabled);
         assert!(draft.set_standard_castling(Color::White, CastlingSide::KingSide, true));
-        assert!(draft.has_castling_right(Square::H1));
+        assert!(draft.castling_rights.contains(Square::H1));
 
         // Moving White king off e1 prunes both K and Q.
         assert!(draft.move_piece(Square::E1, Square::E2));
-        assert!(!draft.has_castling_right(Square::H1));
-        assert!(!draft.has_castling_right(Square::A1));
-        assert!(draft.has_castling_right(Square::H8));
-        assert!(draft.has_castling_right(Square::A8));
+        assert!(!draft.castling_rights.contains(Square::H1));
+        assert!(!draft.castling_rights.contains(Square::A1));
+        assert!(draft.castling_rights.contains(Square::H8));
+        assert!(draft.castling_rights.contains(Square::A8));
 
         // Adding a second White king while one is on e1 also invalidates Standard White castling.
         assert!(draft.move_piece(Square::E2, Square::E1));
         assert!(draft.set_standard_castling(Color::White, CastlingSide::KingSide, true));
         draft.place_piece(Square::D4, piece(Color::White, Role::King));
-        assert!(!draft.has_castling_right(Square::H1));
+        assert!(!draft.castling_rights.contains(Square::H1));
         assert!(!draft.castling_options()[0].available);
     }
 
@@ -1476,28 +1212,28 @@ mod tests {
 
         assert!(inner.set_castling_right(Color::White, Square::A1, true));
         assert!(inner.set_castling_right(Color::White, Square::H1, true));
-        assert!(inner.has_castling_right(Square::H1));
+        assert!(inner.castling_rights.contains(Square::H1));
 
         // Enabling inner kingside rook f1 must automatically disable h1 while keeping a1.
         assert!(inner.set_castling_right(Color::White, Square::F1, true));
-        assert!(inner.has_castling_right(Square::A1));
-        assert!(inner.has_castling_right(Square::F1));
-        assert!(!inner.has_castling_right(Square::H1));
+        assert!(inner.castling_rights.contains(Square::A1));
+        assert!(inner.castling_rights.contains(Square::F1));
+        assert!(!inner.castling_rights.contains(Square::H1));
 
         // Round-trip through FEN preserves inner rook f1 (Shredder letter 'F').
         let inner_fen = inner.to_fen();
         assert!(inner_fen.contains(" QF ") || inner_fen.contains(" FQ "));
-        let reparsed = PositionDraft::from_fen(&inner_fen, CastlingMode::Chess960)
+        let reparsed = PositionDraft::from_fen_smart(&inner_fen, CastlingMode::Chess960)
             .expect("reparse inner rook fen");
-        assert!(reparsed.has_castling_right(Square::A1));
-        assert!(reparsed.has_castling_right(Square::F1));
-        assert!(!reparsed.has_castling_right(Square::H1));
+        assert!(reparsed.castling_rights.contains(Square::A1));
+        assert!(reparsed.castling_rights.contains(Square::F1));
+        assert!(!reparsed.castling_rights.contains(Square::H1));
         assert!(reparsed.validate().is_ok());
 
         // Switching to Standard prunes f1 (non-standard) while preserving a1 (standard).
         inner.set_castling_mode(CastlingMode::Standard);
-        assert!(inner.has_castling_right(Square::A1));
-        assert!(!inner.has_castling_right(Square::F1));
+        assert!(inner.castling_rights.contains(Square::A1));
+        assert!(!inner.castling_rights.contains(Square::F1));
 
         // King move putting two enabled rooks on the same side auto-prunes the inner conflict.
         let mut shift = PositionDraft::empty();
@@ -1510,8 +1246,8 @@ mod tests {
         assert!(shift.set_castling_right(Color::White, Square::E1, true));
         assert!(shift.move_piece(Square::C1, Square::G1));
         // Both a1 and e1 are now queenside of g1; outermost a1 is kept and e1 is pruned.
-        assert!(shift.has_castling_right(Square::A1));
-        assert!(!shift.has_castling_right(Square::E1));
+        assert!(shift.castling_rights.contains(Square::A1));
+        assert!(!shift.castling_rights.contains(Square::E1));
         assert!(shift.validate().is_ok());
     }
 
@@ -1551,11 +1287,11 @@ mod tests {
 
         // Re-setting f6 and then flipping turn prunes f6 (wrong rank for Black).
         assert!(draft.set_ep_square(Some(Square::F6)));
-        draft.toggle_turn();
+        draft.set_turn(!draft.turn());
         assert_eq!(draft.ep_square(), None);
 
         // Removing the pushed pawn prunes EP as well.
-        draft.toggle_turn();
+        draft.set_turn(!draft.turn());
         assert!(draft.set_ep_square(Some(Square::F6)));
         draft.remove_piece(Square::F5);
         assert_eq!(draft.ep_square(), None);
@@ -1572,7 +1308,7 @@ mod tests {
             "BQNBNRKR"
         );
         assert_eq!(
-            backrank_string(&scharnagl_backrank(STANDARD_CHESS960_SP).expect("sp 518")),
+            backrank_string(&scharnagl_backrank(518).expect("sp 518")),
             "RNBQKBNR"
         );
         assert_eq!(
@@ -1621,11 +1357,11 @@ mod tests {
             let draft = PositionDraft::chess960(sp).expect("draft 960");
             assert_eq!(draft.castling_mode(), CastlingMode::Chess960);
             assert_eq!(draft.chess960_sp(), Some(sp));
-            assert_eq!(draft.castling_rights().count(), 4);
+            assert_eq!(draft.castling_rights.count(), 4);
 
             let pos = draft.validate().expect("all 960 starts are legal");
             let fen = draft.to_fen();
-            let reparsed = PositionDraft::from_fen(&fen, CastlingMode::Chess960)
+            let reparsed = PositionDraft::from_fen_smart(&fen, CastlingMode::Chess960)
                 .expect("reparse 960 fen")
                 .validate()
                 .expect("validate reparsed 960");
@@ -1671,29 +1407,25 @@ mod tests {
     fn fen_parsing_supports_illegal_drafts_short_fens_and_smart_mode_detection() {
         // Illegal position (missing Black king) still parses into PositionDraft for live editing.
         let missing_k =
-            PositionDraft::from_fen("8/8/8/8/8/8/8/4K3 w - - 0 1", CastlingMode::Standard)
+            PositionDraft::from_fen_smart("8/8/8/8/8/8/8/4K3 w - - 0 1", CastlingMode::Standard)
                 .expect("syntactically valid FEN");
         assert_eq!(missing_k.to_fen(), "8/8/8/8/8/8/8/4K3 w - - 0 1");
         let err = missing_k.validate().expect_err("missing king");
-        assert_eq!(
-            err.issues(),
-            &[PositionIssue::MissingKing {
-                white: false,
-                black: true
-            }]
-        );
+        assert_eq!(err.to_string(), "Black is missing a king");
 
         // 4-field FEN defaults halfmoves=0, fullmoves=1.
-        let short =
-            PositionDraft::from_fen("r3k2r/8/8/8/8/8/8/R3K2R b KQkq -", CastlingMode::Standard)
-                .expect("4-field fen");
+        let short = PositionDraft::from_fen_smart(
+            "r3k2r/8/8/8/8/8/8/R3K2R b KQkq -",
+            CastlingMode::Standard,
+        )
+        .expect("4-field fen");
         assert_eq!(short.halfmoves(), 0);
         assert_eq!(short.fullmoves(), 1);
         assert_eq!(short.to_fen(), "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1");
 
         // Syntax errors return specific FenError variants.
         assert_eq!(
-            PositionDraft::from_fen("bad fen", CastlingMode::Standard),
+            PositionDraft::from_fen_smart("bad fen", CastlingMode::Standard),
             Err(FenError::WrongFieldCount { found: 2 })
         );
 
@@ -1704,8 +1436,8 @@ mod tests {
         )
         .expect("shredder smart");
         assert_eq!(shredder.castling_mode(), CastlingMode::Chess960);
-        assert!(shredder.has_castling_right(Square::A1));
-        assert!(shredder.has_castling_right(Square::E1));
+        assert!(shredder.castling_rights.contains(Square::A1));
+        assert!(shredder.castling_rights.contains(Square::E1));
         assert!(shredder.validate().is_ok());
 
         // from_fen_smart detects X-FEN SP 0 (`KQkq` on non-standard king/rook layout).
@@ -1715,10 +1447,10 @@ mod tests {
         )
         .expect("xfen sp0 smart");
         assert_eq!(xfen_sp0.castling_mode(), CastlingMode::Chess960);
-        assert!(xfen_sp0.has_castling_right(Square::F1));
-        assert!(xfen_sp0.has_castling_right(Square::H1));
-        assert!(xfen_sp0.has_castling_right(Square::F8));
-        assert!(xfen_sp0.has_castling_right(Square::H8));
+        assert!(xfen_sp0.castling_rights.contains(Square::F1));
+        assert!(xfen_sp0.castling_rights.contains(Square::H1));
+        assert!(xfen_sp0.castling_rights.contains(Square::F8));
+        assert!(xfen_sp0.castling_rights.contains(Square::H8));
         assert!(xfen_sp0.validate().is_ok());
 
         // Standard FEN with a missing rook stays Standard and prunes the missing rook's right.
@@ -1728,8 +1460,8 @@ mod tests {
         )
         .expect("standard missing rook");
         assert_eq!(missing_rook.castling_mode(), CastlingMode::Standard);
-        assert!(!missing_rook.has_castling_right(Square::H1));
-        assert!(missing_rook.has_castling_right(Square::A1));
+        assert!(!missing_rook.castling_rights.contains(Square::H1));
+        assert!(missing_rook.castling_rights.contains(Square::A1));
         assert!(missing_rook.validate().is_ok());
     }
 
@@ -1741,77 +1473,76 @@ mod tests {
             "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",                                // Stalemate
             "4k3/8/8/8/8/8/8/4K3 w - - 0 1",                                 // K vs K
         ] {
-            let draft = PositionDraft::from_fen(fen, CastlingMode::Standard).expect("parse");
+            let draft = PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("parse");
             assert!(draft.validate().is_ok(), "expected legal: {fen}");
         }
 
         // Missing White king
-        let err = PositionDraft::from_fen("4k3/8/8/8/8/8/8/8 w - - 0 1", CastlingMode::Standard)
-            .expect("parse")
-            .validate()
-            .expect_err("missing white king");
-        assert_eq!(err.primary_message(), "White is missing a king");
-
-        // Too many kings (White: 2, Black: 2)
         let err =
-            PositionDraft::from_fen("3kk3/8/8/8/8/8/8/3KK3 w - - 0 1", CastlingMode::Standard)
+            PositionDraft::from_fen_smart("4k3/8/8/8/8/8/8/8 w - - 0 1", CastlingMode::Standard)
                 .expect("parse")
                 .validate()
-                .expect_err("too many kings");
+                .expect_err("missing white king");
+        assert_eq!(err.to_string(), "White is missing a king");
+
+        // Too many kings (White: 2, Black: 2)
+        let err = PositionDraft::from_fen_smart(
+            "3kk3/8/8/8/8/8/8/3KK3 w - - 0 1",
+            CastlingMode::Standard,
+        )
+        .expect("parse")
+        .validate()
+        .expect_err("too many kings");
         assert!(
             err.to_string()
                 .contains("both sides have too many kings (White: 2, Black: 2)")
         );
 
         // Pawns on rank 1 and rank 8
-        let err =
-            PositionDraft::from_fen("4k2P/8/8/8/8/8/8/p3K3 w - - 0 1", CastlingMode::Standard)
-                .expect("parse")
-                .validate()
-                .expect_err("backrank pawns");
-        assert!(err.primary_message().contains("rank 1 or rank 8"));
-        assert!(err.primary_message().contains("a1"));
-        assert!(err.primary_message().contains("h8"));
+        let err = PositionDraft::from_fen_smart(
+            "4k2P/8/8/8/8/8/8/p3K3 w - - 0 1",
+            CastlingMode::Standard,
+        )
+        .expect("parse")
+        .validate()
+        .expect_err("backrank pawns");
+        assert!(err.to_string().contains("rank 1 or rank 8"));
+        assert!(err.to_string().contains("a1"));
+        assert!(err.to_string().contains("h8"));
 
         // Adjacent kings
-        let err = PositionDraft::from_fen("8/8/8/3kK3/8/8/8/8 w - - 0 1", CastlingMode::Standard)
-            .expect("parse")
-            .validate()
-            .expect_err("adjacent kings");
-        assert_eq!(err.issues(), &[PositionIssue::AdjacentKings]);
-        assert_eq!(err.primary_message(), "kings cannot be on adjacent squares");
-
-        // Opposite check (Black king in check on White's turn)
         let err =
-            PositionDraft::from_fen("4k3/4Q3/8/8/8/8/8/4K3 w - - 0 1", CastlingMode::Standard)
+            PositionDraft::from_fen_smart("8/8/8/3kK3/8/8/8/8 w - - 0 1", CastlingMode::Standard)
                 .expect("parse")
                 .validate()
-                .expect_err("opposite check");
+                .expect_err("adjacent kings");
+        assert_eq!(err.to_string(), "kings cannot be on adjacent squares");
+
+        // Opposite check (Black king in check on White's turn)
+        let err = PositionDraft::from_fen_smart(
+            "4k3/4Q3/8/8/8/8/8/4K3 w - - 0 1",
+            CastlingMode::Standard,
+        )
+        .expect("parse")
+        .validate()
+        .expect_err("opposite check");
         assert_eq!(
-            err.issues(),
-            &[PositionIssue::OppositeCheck {
-                in_check: Color::Black,
-                turn: Color::White,
-            }]
-        );
-        assert_eq!(
-            err.primary_message(),
+            err.to_string(),
             "Black king is in check, but it is White's turn to move"
         );
 
         // Impossible check (triple check)
-        let err = PositionDraft::from_fen(
+        let err = PositionDraft::from_fen_smart(
             "4k3/3P4/5N2/8/4R3/8/8/4K3 b - - 0 1",
             CastlingMode::Standard,
         )
         .expect("parse")
         .validate()
         .expect_err("triple check");
-        assert!(err.issues().contains(&PositionIssue::ImpossibleCheck));
         assert!(err.to_string().contains("impossible"));
 
         // Too many pawns (> 8)
-        let err = PositionDraft::from_fen(
+        let err = PositionDraft::from_fen_smart(
             "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1",
             CastlingMode::Standard,
         )
@@ -1821,7 +1552,7 @@ mod tests {
         assert!(err.to_string().contains("White has 9 pawns (maximum 8)"));
 
         // Too many pieces (> 16)
-        let err = PositionDraft::from_fen(
+        let err = PositionDraft::from_fen_smart(
             "4k3/pppppppp/nnnnnnnn/r7/8/8/8/4K3 w - - 0 1",
             CastlingMode::Standard,
         )
@@ -1831,7 +1562,7 @@ mod tests {
         assert!(err.to_string().contains("Black has 18 pieces (maximum 16)"));
 
         // Too much promoted material (10 White queens, <= 16 pieces, 0 pawns)
-        let err = PositionDraft::from_fen(
+        let err = PositionDraft::from_fen_smart(
             "4k3/8/8/8/QQQQQQQQ/QQ6/8/4K3 w - - 0 1",
             CastlingMode::Standard,
         )
@@ -1844,7 +1575,7 @@ mod tests {
     #[test]
     fn rotate_180_maps_all_squares_preserves_colors_and_prunes_stale_state() {
         // Start from a position after 1. e4 with castling rights, EP square, and counters.
-        let mut draft = PositionDraft::from_fen(
+        let mut draft = PositionDraft::from_fen_smart(
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 3 7",
             CastlingMode::Standard,
         )
@@ -1880,13 +1611,13 @@ mod tests {
         assert_eq!(draft.castling_mode(), CastlingMode::Standard);
         assert_eq!(draft.halfmoves(), 3);
         assert_eq!(draft.fullmoves(), 7);
-        assert_eq!(draft.castling_rights(), Bitboard::EMPTY);
+        assert_eq!(draft.castling_rights, Bitboard::EMPTY);
         assert_eq!(draft.ep_square(), None);
 
         // Rotating a second time is an involution on piece placement.
         draft.rotate_180();
         assert_eq!(draft.board(), &original_board);
-        assert_eq!(draft.castling_rights(), Bitboard::EMPTY);
+        assert_eq!(draft.castling_rights, Bitboard::EMPTY);
         assert!(draft.castling_options().iter().all(|opt| opt.available));
     }
 }

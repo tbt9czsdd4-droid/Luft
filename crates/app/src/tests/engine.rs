@@ -19,13 +19,16 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
 
     let config_path =
         std::env::temp_dir().join(format!("luft_m36_engine_{}.toml", std::process::id()));
-    let mut config = ConfigStore::in_memory(config_path.clone());
-    config.config_mut().engines.push(EngineProfile {
-        id: "sf".to_owned(),
-        name: "Stockfish".to_owned(),
-        path: "/opt/stockfish".into(),
-        ..EngineProfile::default()
-    });
+    let without_engines = ConfigStore::load_from_path(config_path.clone());
+    let mut config = without_engines.clone();
+    config
+        .upsert_engine_profile(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: "/opt/stockfish".into(),
+            ..EngineProfile::default()
+        })
+        .expect("add engine");
 
     // Each launch records the profile and keeps the event sender for the test to script.
     let link = RecordingLink::default();
@@ -48,7 +51,7 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
     let controller = Rc::new(RefCell::new(
         UiController::with_sinks(
             load_piece_images(&dir).expect("cburnett SVGs must load"),
-            ConfigStore::in_memory(config_path.clone()),
+            without_engines,
             Box::new(RecordingClipboard {
                 writes: Rc::default(),
                 next_read: Rc::default(),
@@ -133,10 +136,7 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
         show_hidden: false,
         skipped_options: Vec::new(),
     };
-    send(EngineEvent::Ready {
-        identity,
-        restarts: 0,
-    });
+    send(EngineEvent::Ready { identity });
     assert_eq!(link.take(), ["position startpos", "go infinite"]);
     assert!(rows().is_empty());
     send(line(
@@ -376,21 +376,20 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
     // A new game sends `ucinewgame` and forgets cached analysis.
     controller.borrow_mut().dispatch(&window, Action::NewGame);
     assert_eq!(link.take(), ["ucinewgame"]);
-    assert!(controller.borrow().analysis.is_empty());
+    assert!(controller.borrow().analysis.get(e4_node).is_none());
 
     // Switching profile from the Engine menu persists it and relaunches on the next Space.
     controller
         .borrow_mut()
         .config
-        .config_mut()
-        .engines
-        .push(EngineProfile {
+        .upsert_engine_profile(EngineProfile {
             id: "lc0".to_owned(),
             name: "Lc0".to_owned(),
             path: "/opt/lc0".into(),
             node_limit: Some(10_000),
             ..EngineProfile::default()
-        });
+        })
+        .expect("add engine");
     controller.borrow_mut().sync_engine_menu(&window);
     window.invoke_menu_action(SharedString::from("engine:lc0"));
     assert_eq!(
@@ -421,10 +420,7 @@ fn space_launches_engine_lazily_follows_navigation_and_switches_profiles() {
         show_hidden: true,
         skipped_options: Vec::new(),
     };
-    send(EngineEvent::Ready {
-        identity,
-        restarts: 0,
-    });
+    send(EngineEvent::Ready { identity });
     assert_eq!(link.take(), ["position startpos", "go nodes 10000"]);
 
     // MCTS rows rank by visits and show the visit share; stats appear on request.
@@ -496,13 +492,17 @@ fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
         requests: Rc::new(RefCell::new(Vec::new())),
         events: Rc::new(RefCell::new(Vec::new())),
     };
-    let mut config = ConfigStore::in_memory(PathBuf::from("/tmp/luft-m92-config.toml"));
-    config.config_mut().engines.push(EngineProfile {
-        id: "sf".to_owned(),
-        name: "Stockfish".to_owned(),
-        path: PathBuf::from("/usr/bin/stockfish"),
-        ..EngineProfile::default()
-    });
+    let dir = make_temp_test_dir("m92_engine");
+    let config_path = dir.join("config.toml");
+    let mut config = ConfigStore::load_from_path(config_path.clone());
+    config
+        .upsert_engine_profile(EngineProfile {
+            id: "sf".to_owned(),
+            name: "Stockfish".to_owned(),
+            path: PathBuf::from("/usr/bin/stockfish"),
+            ..EngineProfile::default()
+        })
+        .expect("add engine");
 
     let (tx, rx) = std::sync::mpsc::channel();
     let rx_slot = Rc::new(RefCell::new(Some(rx)));
@@ -549,7 +549,7 @@ fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
     );
     assert_eq!(
         window.get_about_config_path().as_str(),
-        "/tmp/luft-m92-config.toml"
+        config_path.to_string_lossy()
     );
     window.invoke_about_copy_repository();
     assert_eq!(
@@ -559,7 +559,7 @@ fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
     window.invoke_about_copy_config_path();
     assert_eq!(
         clip_writes.borrow().last().map(String::as_str),
-        Some("/tmp/luft-m92-config.toml")
+        config_path.to_str()
     );
     assert!(window.invoke_key_pressed_event(
         SharedString::from(char::from(SlintKey::Escape).to_string()),
@@ -669,6 +669,7 @@ fn headless_engine_io_log_viewer_banner_actions_and_about_dialog() {
     // Clicking the "Engine Log" banner action reopens the viewer.
     window.invoke_status_banner_action_clicked();
     assert!(controller.borrow().engine_log_visible);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -799,7 +800,6 @@ fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         },
     );
     let _ = link.take();
@@ -893,7 +893,6 @@ fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and
                 show_hidden: true,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         },
     );
     assert!(!window.get_engine_multipv_visible());
@@ -1050,7 +1049,7 @@ fn headless_engine_wakeups_drive_search_and_throttled_repaints() {
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("on_demand_engine_timer");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -1149,7 +1148,6 @@ fn headless_engine_wakeups_drive_search_and_throttled_repaints() {
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     })
     .expect("send Ready");
     waker.wake(WakePriority::Urgent);
@@ -1251,7 +1249,7 @@ fn headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_u
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("revisited_node_keeps_analysis");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -1314,7 +1312,6 @@ fn headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_u
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     })
     .expect("send Ready");
     send(&[

@@ -118,12 +118,6 @@ pub fn locate_vision_model() -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-/// Locate the bundled offline ECO openings directory (`assets/openings/`) without reading it.
-pub fn locate_openings_dir() -> Option<PathBuf> {
-    let candidate = locate_bundled_assets()?.join("openings");
-    candidate.is_dir().then_some(candidate)
-}
-
 /// Find the bundled `assets/` folder across portable, installed, macOS `.app`, and source
 /// checkout layouts.
 ///
@@ -928,7 +922,9 @@ mod tests {
 
     #[test]
     fn openings_dir_locates_bundled_dataset_supports_override_and_package_layouts() {
-        let bundled_dir = locate_openings_dir().expect("bundled assets/openings should exist");
+        let bundled_dir = locate_bundled_assets()
+            .expect("bundled assets")
+            .join("openings");
         for vol in ["a.tsv", "b.tsv", "c.tsv", "d.tsv", "e.tsv", "LICENSE"] {
             assert!(
                 bundled_dir.join(vol).is_file(),

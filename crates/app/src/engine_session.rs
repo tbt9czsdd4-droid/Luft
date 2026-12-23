@@ -78,11 +78,6 @@ pub struct EngineSession {
 }
 
 impl EngineSession {
-    /// Launches `profile` with raw I/O logging disabled (returns at once; handshake runs in background).
-    pub fn spawn(profile: &EngineProfile) -> Result<Self> {
-        Self::spawn_with(profile, false, None)
-    }
-
     /// Launches `profile` with optional raw UCI I/O capture (`io_logging`), poking `waker`
     /// whenever [`Self::drain`] has something to do.
     pub fn spawn_with(
@@ -162,15 +157,6 @@ impl EngineSession {
 
     pub fn is_ready(&self) -> bool {
         self.machine.is_ready()
-    }
-
-    pub fn state(&self) -> SearchState {
-        self.machine.state()
-    }
-
-    /// True while a whole-game [`BatchCoordinator`] is attached to this session.
-    pub fn is_batch_active(&self) -> bool {
-        self.batch.is_some()
     }
 
     /// Short state text: `starting`, `analysing`, `analysing game`, `cancelling`, `stopping`,
@@ -374,7 +360,7 @@ impl EngineSession {
                 };
                 self.fail(message, report);
             }
-            EngineEvent::Exited(_) => report.status_changed = true,
+            EngineEvent::Exited => report.status_changed = true,
             EngineEvent::Line(_) | EngineEvent::IoLog(_) => {}
         }
     }
@@ -610,7 +596,9 @@ mod tests {
             name: "Empty".to_owned(),
             ..EngineProfile::default()
         };
-        let err = EngineSession::spawn(&profile).err().expect("no path");
+        let err = EngineSession::spawn_with(&profile, false, None)
+            .err()
+            .expect("no path");
         assert!(err.to_string().contains("has no path"), "{err}");
     }
 
@@ -628,7 +616,6 @@ mod tests {
 
         tx.send(EngineEvent::Ready {
             identity: identity(),
-            restarts: 0,
         })
         .expect("send");
         tx.send(EngineEvent::Line(parse_line(
@@ -710,14 +697,13 @@ mod tests {
         };
         let coord = BatchCoordinator::for_main_line(&tree, opts).expect("coord");
         let start_report = session.start_batch(coord, &mut cache);
-        assert!(session.is_batch_active());
+        assert!(session.batch.is_some());
         assert_eq!(session.state_label(), "starting");
         assert!(start_report.batch_events.is_empty());
 
         // Engine becomes ready: sends analysis defaults, ucinewgame, and first backwards step (e5).
         tx.send(EngineEvent::Ready {
             identity: identity(),
-            restarts: 0,
         })
         .expect("ready");
         let r1 = session.drain(&mut cache);
@@ -758,7 +744,7 @@ mod tests {
 
         // Cancel during step 1: sends `stop`, waits for `bestmove`, emits `Cancelled`.
         let c1 = session.cancel_batch(&mut cache);
-        assert!(session.is_batch_active());
+        assert!(session.batch.is_some());
         assert_eq!(session.state_label(), "cancelling");
         assert_eq!(link.take(), ["stop"]);
         assert!(c1.batch_events.is_empty());
@@ -766,7 +752,7 @@ mod tests {
         tx.send(EngineEvent::Line(parse_line("bestmove e7e5")))
             .expect("bestmove");
         let c2 = session.drain(&mut cache);
-        assert!(!session.is_batch_active());
+        assert!(session.batch.is_none());
         assert_eq!(session.state_label(), "idle");
         assert!(c2.batch_events.iter().any(|e| matches!(
             e,
@@ -814,7 +800,6 @@ mod tests {
 
         tx.send(EngineEvent::Ready {
             identity: identity(),
-            restarts: 0,
         })
         .expect("ready");
         session.drain(&mut cache);
@@ -916,7 +901,7 @@ mod tests {
             path: path.into(),
             ..EngineProfile::default()
         };
-        let mut session = EngineSession::spawn(&profile).expect("spawn");
+        let mut session = EngineSession::spawn_with(&profile, false, None).expect("spawn");
         let mut cache = AnalysisCache::new();
         let mut tree = GameTree::new();
         let e4 = tree.add_uci_move(tree.root(), "e2e4").expect("e4");
@@ -952,6 +937,6 @@ mod tests {
         }
         session.set_desired(None, &mut cache);
         pump(&mut session, &mut cache, 200);
-        assert_eq!(session.state(), SearchState::Idle);
+        assert_eq!(session.machine.state(), SearchState::Idle);
     }
 }

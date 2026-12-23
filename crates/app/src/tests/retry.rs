@@ -8,7 +8,7 @@ fn headless_retry_takes_best_moves_from_the_analysis_cache() {
 
     init_headless_slint_platform();
     let config_dir = make_temp_test_dir("m193_retry");
-    let mut cfg_store = ConfigStore::in_memory(config_dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(config_dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -75,7 +75,6 @@ fn headless_retry_takes_best_moves_from_the_analysis_cache() {
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         },
         EngineEvent::Line(parse_line(
             "info depth 10 multipv 1 score cp -60 pv b1c3 g8f6",
@@ -120,7 +119,7 @@ fn headless_retry_round_with_board_and_keyboard() {
 
     init_headless_slint_platform();
     let config_dir = make_temp_test_dir("m194_retry");
-    let mut cfg_store = ConfigStore::in_memory(config_dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(config_dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -205,7 +204,6 @@ fn headless_retry_round_with_board_and_keyboard() {
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("send");
     controller.borrow_mut().poll_engine(&window);
@@ -216,7 +214,7 @@ fn headless_retry_round_with_board_and_keyboard() {
     assert_eq!(window.get_analysis_rows().row_count(), 1);
     assert!(controller.borrow().engine_arrows_model.row_count() > 0);
     let pgn = controller.borrow().state.tree().to_pgn();
-    let revision = controller.borrow().state.edit_revision();
+    assert!(!controller.borrow().state.is_dirty());
     let config = controller.borrow().config.config().clone();
     link.take();
 
@@ -335,7 +333,7 @@ fn headless_retry_round_with_board_and_keyboard() {
         assert!(ctrl.state.analysis_enabled());
         assert!(ctrl.state.search_focus().is_active());
         assert_eq!(ctrl.state.tree().to_pgn(), pgn);
-        assert_eq!(ctrl.state.edit_revision(), revision);
+        assert!(!ctrl.state.is_dirty());
         assert_eq!(ctrl.config.config(), &config);
     }
     assert!(window.get_engine_visible());
@@ -368,7 +366,7 @@ fn headless_retry_keeps_the_move_list_scroll_position() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(config_dir.join("config.toml")),
+        ConfigStore::load_from_path(config_dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),

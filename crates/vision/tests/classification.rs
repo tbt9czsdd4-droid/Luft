@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use luft_core::{Piece, PositionDraft, Square};
 use luft_vision::{
-    DEFAULT_MODEL_REL_PATH, LazyPieceClassifier, LvisModel, NUM_PIECE_CLASSES, PieceClass,
-    PieceClassifier, RgbTile, RgbaImage, VisionError, extract_64_tiles, localize_board, softmax_13,
+    BoardClassification, LazyPieceClassifier, LvisModel, NUM_PIECE_CLASSES, PieceClass,
+    PieceClassifier, RgbaImage, VisionError, extract_64_tiles, localize_board, softmax_13,
 };
 
 fn workspace_root() -> PathBuf {
@@ -14,11 +15,20 @@ fn workspace_root() -> PathBuf {
 }
 
 fn bundled_model_path() -> PathBuf {
-    workspace_root().join("assets").join(DEFAULT_MODEL_REL_PATH)
+    workspace_root().join("assets/models/chess_piece_cnn_v1.lvis")
 }
 
 fn fixture_path(name: &str) -> PathBuf {
     workspace_root().join("tests/fixtures/vision").join(name)
+}
+
+/// Piece placement field of the most likely classes, seen from White's side.
+fn piece_placement(board: &BoardClassification) -> String {
+    let mut draft = PositionDraft::empty();
+    for (sq, predictions) in Square::ALL.into_iter().zip(board.squares.iter()) {
+        draft.set_piece(sq.flip_vertical(), predictions.top_class().to_piece());
+    }
+    draft.board().to_string()
 }
 
 fn crc32_ieee(bytes: &[u8]) -> u32 {
@@ -43,70 +53,22 @@ fn patch_crc(buf: &mut [u8]) {
 }
 
 #[test]
-fn loads_bundled_lvis_model_and_validates_metadata() {
+fn loads_bundled_lvis_model() {
     let model = LvisModel::from_file(bundled_model_path()).expect("load bundled model");
     assert_eq!(model.tile_size(), 48);
-    assert_eq!(model.in_channels(), 3);
-    assert_eq!(model.num_classes(), NUM_PIECE_CLASSES);
-    assert_eq!(model.layer_count(), 24);
-    assert!(model.metadata_json().contains("luft-chess-piece-cnn-v1"));
-    assert!(model.metadata_json().contains(".PNBRQKpnbrqk"));
-}
-
-#[test]
-fn pure_rust_forward_pass_matches_python_reference_logits() {
-    let model = LvisModel::from_file(bundled_model_path()).expect("load bundled model");
-    let mut rgb = Vec::with_capacity(48 * 48 * 3);
-    for y in 0..48_u32 {
-        for x in 0..48_u32 {
-            rgb.push(((x * 5) % 256) as u8);
-            rgb.push(((y * 5) % 256) as u8);
-            rgb.push((((x + y) * 3) % 256) as u8);
-        }
-    }
-    let tile = RgbTile::from_rgb(48, rgb).expect("valid tile");
-    let logits = model.predict_tile_logits(&tile).expect("forward pass");
-
-    // Reference logits computed by `tools/train_vision/format_lvis.py::run_lvis_numpy`.
-    let expected = [
-        5.22688_f32,
-        -0.80297,
-        -1.06394,
-        -1.00168,
-        -0.99139,
-        -0.90043,
-        -0.93485,
-        -0.96603,
-        -0.88686,
-        -1.00667,
-        -1.04566,
-        -0.95787,
-        -0.91008,
-    ];
-    for (i, (&got, &exp)) in logits.iter().zip(expected.iter()).enumerate() {
-        assert!(
-            (got - exp).abs() < 1e-4,
-            "class {i}: rust logit {got} differed from python reference {exp}"
-        );
-    }
 }
 
 #[test]
 fn piece_class_conversions_and_softmax_stability() {
     for (idx, &cls) in PieceClass::ALL.iter().enumerate() {
         assert_eq!(cls.index(), idx);
-        assert_eq!(PieceClass::from_index(idx), Some(cls));
-        assert_eq!(PieceClass::from_fen_char(cls.fen_char()), Some(cls));
-        if idx == 0 {
-            assert!(cls.is_empty() && !cls.is_white() && !cls.is_black());
-        } else if idx <= 6 {
-            assert!(cls.is_white() && !cls.is_black() && !cls.is_empty());
-        } else {
-            assert!(cls.is_black() && !cls.is_white() && !cls.is_empty());
-        }
+        // The order the model was trained with.
+        let piece = Piece::from_char(char::from(b".PNBRQKpnbrqk"[idx]));
+        assert_eq!(cls.to_piece(), piece);
+        assert_eq!(PieceClass::from_piece(piece), cls);
+        assert_eq!(cls.is_empty(), piece.is_none());
+        assert_eq!(cls.is_white(), piece.is_some_and(|p| p.color.is_white()));
     }
-    assert_eq!(PieceClass::from_index(13), None);
-    assert_eq!(PieceClass::from_fen_char('x'), None);
 
     let mut huge = [-1000.0_f32; NUM_PIECE_CLASSES];
     huge[6] = 1000.0;
@@ -114,15 +76,6 @@ fn piece_class_conversions_and_softmax_stability() {
     assert!((probs[6] - 1.0).abs() < 1e-6);
     let sum: f32 = probs.iter().sum();
     assert!((sum - 1.0).abs() < 1e-6);
-
-    // Horizontal tile flip mirrors columns cleanly and is an involution.
-    let tiny = RgbTile::from_rgb(2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).expect("2x2 tile");
-    let mirrored = tiny.flipped_horizontal();
-    assert_eq!(mirrored.pixel_clamped(0, 0), [4, 5, 6]);
-    assert_eq!(mirrored.pixel_clamped(1, 0), [1, 2, 3]);
-    assert_eq!(mirrored.pixel_clamped(0, 1), [10, 11, 12]);
-    assert_eq!(mirrored.pixel_clamped(1, 1), [7, 8, 9]);
-    assert_eq!(mirrored.flipped_horizontal(), tiny);
 }
 
 #[test]
@@ -169,16 +122,17 @@ fn end_to_end_stage1_localization_and_stage2_cnn_recognize_all_five_vision_fixtu
             );
             let (second_cls, second_p) = sq.second_best();
             assert_ne!(second_cls, sq.top_class());
-            assert!(sq.top_prob() >= second_p);
+            let top_prob = sq.prob(sq.top_class());
+            assert!(top_prob >= second_p);
             assert!(
-                sq.top_prob() >= 0.90,
+                top_prob >= 0.90,
                 "{name} square {idx}: low confidence {:.3} for {:?}",
-                sq.top_prob(),
+                top_prob,
                 sq.top_class()
             );
         }
 
-        let got_fen = board.naive_piece_placement_fen();
+        let got_fen = piece_placement(&board);
         assert_eq!(
             got_fen, expected_fen,
             "fixture {name}: expected {expected_fen}, got {got_fen} (rect={:?})",
@@ -192,7 +146,6 @@ fn lazy_classifier_defers_disk_io_and_handles_missing_weights_gracefully() {
     let missing_path = workspace_root().join("assets/models/does_not_exist.lvis");
     let mut missing = LazyPieceClassifier::new(&missing_path);
     assert!(!missing.is_loaded());
-    assert_eq!(missing.model_path(), missing_path.as_path());
     assert!(matches!(
         missing.ensure_loaded(),
         Err(VisionError::ModelIo { .. })
@@ -205,17 +158,19 @@ fn lazy_classifier_defers_disk_io_and_handles_missing_weights_gracefully() {
     let img = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("fixture");
     let loc = localize_board(&img).expect("localize");
     let board = lazy
-        .classify_board(&img, loc.rect)
+        .ensure_loaded()
+        .and_then(|classifier| classifier.classify_board(&img, loc.rect))
         .expect("lazy classify first call");
     assert!(lazy.is_loaded());
     assert_eq!(
-        board.naive_piece_placement_fen(),
+        piece_placement(&board),
         "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"
     );
 
     // Second call reuses the already-loaded model.
     let board2 = lazy
-        .classify_board(&img, loc.rect)
+        .ensure_loaded()
+        .and_then(|classifier| classifier.classify_board(&img, loc.rect))
         .expect("lazy classify second call");
     assert_eq!(board, board2);
 }

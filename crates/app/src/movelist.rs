@@ -480,7 +480,7 @@ fn flush_wrapped_variation_tokens(
 mod tests {
     use std::collections::HashSet;
 
-    use luft_core::{CastlingMode, Nag};
+    use luft_core::Nag;
 
     use super::*;
     use crate::action::Action;
@@ -713,10 +713,9 @@ mod tests {
         }
 
         // Custom FEN with Black to move on move 17.
-        state.apply(Action::LoadFen {
-            fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 17".to_string(),
-            castling_mode: CastlingMode::Standard,
-        });
+        state.apply(Action::ApplySmartPaste(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 17".to_string(),
+        ));
         state.apply(Action::PlaySanMove("c5".to_string()));
         state.apply(Action::PlaySanMove("Nf3".to_string()));
 

@@ -133,7 +133,7 @@ pub enum Effect {
     SyncWindowTitle,
     /// Active position changed to `NodeId`; downstream observers (e.g. engine search in M3+) should follow.
     PositionChanged(NodeId),
-    /// The entire game tree was replaced (e.g. `NewGame`, `LoadFen`, `PgnFileLoaded`, or `SelectGame`);
+    /// The entire game tree was replaced (e.g. `NewGame`, `ApplySmartPaste`, `PgnFileLoaded`, or `SelectGame`);
     /// external per-node caches must clear.
     GameReplaced,
     /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
@@ -368,16 +368,6 @@ impl AppState {
         self.store.len()
     }
 
-    /// 0-based index of the active game inside [`Self::store`].
-    pub const fn active_game_index(&self) -> usize {
-        self.store.active_index()
-    }
-
-    /// Currently associated PGN file path, if any.
-    pub fn current_file_path(&self) -> Option<&Path> {
-        self.store.file_path()
-    }
-
     /// True if the multi-game picker dialog is currently open.
     pub const fn game_picker_open(&self) -> bool {
         self.game_picker_open
@@ -517,11 +507,6 @@ impl AppState {
         true
     }
 
-    /// Identifier of the current content: new after every edit, restored by undo and redo.
-    pub const fn edit_revision(&self) -> u64 {
-        self.edit_revision
-    }
-
     /// Formatted window title reflecting the current file, game index, and dirty marker.
     pub fn window_title(&self) -> String {
         self.store.window_title(self.is_dirty())
@@ -658,11 +643,6 @@ impl AppState {
             .map(|rec| (rec.from_square(), rec.highlight_to_square(mode)))
     }
 
-    /// Checked king's square in the current position, if the side to move is in check.
-    pub fn checked_king_square(&self) -> Option<Square> {
-        self.current_position().checked_king_square()
-    }
-
     /// Apply a single [`Action`] to `self` and return the resulting ordered [`Effect`]s.
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
         let action = match self.retry() {
@@ -773,7 +753,6 @@ impl AppState {
             Action::SelectGame(index) => self.select_game(index),
             Action::PrevGame => self.step_to_game(StepDirection::Previous),
             Action::NextGame => self.step_to_game(StepDirection::Next),
-            Action::LoadFen { fen, castling_mode } => self.load_fen(&fen, castling_mode),
             Action::LoadSetupPosition {
                 position,
                 analyze,
@@ -1137,14 +1116,6 @@ impl AppState {
             Action::FocusSearchMove(uci) => {
                 let pos = self.current_position().clone();
                 if self.search_focus.focus_only(&pos, &uci) == Some(true) {
-                    vec![Effect::SyncSearchFocus]
-                } else {
-                    Vec::new()
-                }
-            }
-            Action::AddFocusSearchMove(uci) => {
-                let pos = self.current_position().clone();
-                if self.search_focus.add_focus(&pos, &uci) == Some(true) {
                     vec![Effect::SyncSearchFocus]
                 } else {
                     Vec::new()
@@ -1784,13 +1755,6 @@ impl AppState {
             FIRST_GAME_NOTE
         };
         vec![Effect::ShowStatus(note.to_owned())]
-    }
-
-    fn load_fen(&mut self, fen: &str, castling_mode: CastlingMode) -> Vec<Effect> {
-        match GameTree::from_fen(fen, castling_mode) {
-            Ok(tree) => self.replace_game(tree),
-            Err(err) => vec![Effect::ShowError(err.to_string())],
-        }
     }
 
     fn load_setup_position(
@@ -2754,16 +2718,16 @@ mod tests {
         for expected in [1, 2] {
             let effects = state.apply(Action::NextGame);
             assert!(effects.contains(&Effect::GameReplaced));
-            assert_eq!(state.active_game_index(), expected);
+            assert_eq!(state.store().active_index(), expected);
             assert_eq!(state.current_node_id(), state.tree().root());
         }
         assert_eq!(state.apply(Action::NextGame), note(LAST_GAME_NOTE));
-        assert_eq!(state.active_game_index(), 2);
+        assert_eq!(state.store().active_index(), 2);
 
         // The edit of the first game survives the round trip.
         state.apply(Action::PrevGame);
         state.apply(Action::PrevGame);
-        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.store().active_index(), 0);
         assert_eq!(state.tree().main_line().len(), 3);
         assert!(state.is_dirty());
         for text in [SINGLE_GAME_NOTE, LAST_GAME_NOTE, FIRST_GAME_NOTE] {
@@ -2862,10 +2826,9 @@ mod tests {
 
         // Standard castling via click-click: king onto rook (e1 -> h1) castles rather than reselecting h1.
         let mut castle_state = AppState::new();
-        castle_state.apply(Action::LoadFen {
-            fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".to_string(),
-            castling_mode: CastlingMode::Standard,
-        });
+        castle_state.apply(Action::ApplySmartPaste(
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".to_string(),
+        ));
         castle_state.apply(Action::ClickSquare(Square::E1));
         let effects = castle_state.apply(Action::ClickSquare(Square::H1));
         assert!(matches!(effects.first(), Some(Effect::PositionChanged(_))));
@@ -2882,10 +2845,9 @@ mod tests {
         );
 
         // Chess960 castling via click-click (b1 -> a1).
-        castle_state.apply(Action::LoadFen {
-            fen: "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_string(),
-            castling_mode: CastlingMode::Chess960,
-        });
+        castle_state.apply(Action::ApplySmartPaste(
+            "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1".to_string(),
+        ));
         castle_state.apply(Action::ClickSquare(Square::B1));
         castle_state.apply(Action::ClickSquare(Square::A1));
         assert_eq!(
@@ -2904,10 +2866,9 @@ mod tests {
     #[test]
     fn promotion_flow_via_click_play_move_and_cancel() {
         let mut state = AppState::new();
-        let effects = state.apply(Action::LoadFen {
-            fen: "7k/P7/8/8/8/8/8/7K w - - 0 1".to_string(),
-            castling_mode: CastlingMode::Standard,
-        });
+        let effects = state.apply(Action::ApplySmartPaste(
+            "7k/P7/8/8/8/8/8/7K w - - 0 1".to_string(),
+        ));
         assert_eq!(effects.first(), Some(&Effect::GameReplaced));
         let root = state.current_node_id();
 
@@ -2958,7 +2919,10 @@ mod tests {
             state.current_node().incoming().map(|m| m.san.as_str()),
             Some("a8=Q+")
         );
-        assert_eq!(state.checked_king_square(), Some(Square::H8));
+        assert_eq!(
+            state.current_position().checked_king_square(),
+            Some(Square::H8)
+        );
 
         // Direct underpromotion via PlayMove creates a sibling variation without opening picker.
         state.apply(Action::PrevMove);
@@ -3212,17 +3176,7 @@ mod tests {
                 .is_empty()
         );
 
-        // Invalid FEN leaves existing game untouched and emits a clear, specific ShowError.
         let before_id = state.current_node_id();
-        let err = state.apply(Action::LoadFen {
-            fen: "not a valid fen".to_string(),
-            castling_mode: CastlingMode::Standard,
-        });
-        assert!(matches!(
-            err.as_slice(),
-            [Effect::ShowError(msg)] if msg.contains("invalid FEN:") && msg.contains("8 ranks")
-        ));
-        assert_eq!(state.current_node_id(), before_id);
 
         // CopyFen emits CopyToClipboard with the current position's FEN without mutating state.
         let expected_fen = state.current_position().to_fen();
@@ -3266,8 +3220,8 @@ mod tests {
 
         let mut state = AppState::new();
         assert_eq!(state.game_count(), 1);
-        assert_eq!(state.active_game_index(), 0);
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().active_index(), 0);
+        assert_eq!(state.store().file_path(), None);
         assert!(!state.game_picker_open());
 
         // OpenPgn emits OpenPgnDialog with no initial dir when no file is loaded.
@@ -3280,7 +3234,7 @@ mod tests {
             state.apply(Action::OpenPgnFile(path.clone())),
             vec![Effect::ReadPgnFile(path)]
         );
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().file_path(), None);
 
         // SavePgn on an unsaved game emits SavePgnDialog with suggested filename.
         let save_effects = state.apply(Action::SavePgn);
@@ -3305,7 +3259,7 @@ mod tests {
             skipped: None,
         });
         assert!(matches!(empty_err.as_slice(), [Effect::ShowError(_)]));
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().file_path(), None);
 
         // Load a 2-game PGN file -> opens game picker automatically and tracks file path.
         let pgn = "\
@@ -3337,8 +3291,8 @@ mod tests {
             "Opened event.pgn (2 games)".to_string()
         )));
         assert_eq!(state.game_count(), 2);
-        assert_eq!(state.active_game_index(), 0);
-        assert_eq!(state.current_file_path(), Some(path.as_path()));
+        assert_eq!(state.store().active_index(), 0);
+        assert_eq!(state.store().file_path(), Some(path.as_path()));
         assert!(state.game_picker_open());
         assert!(!state.is_dirty());
 
@@ -3359,7 +3313,7 @@ mod tests {
         assert!(select_effects.contains(&Effect::GameReplaced));
         assert!(select_effects.contains(&Effect::SyncGamePicker));
         assert!(!state.game_picker_open());
-        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.store().active_index(), 1);
         assert_eq!(state.tree().header("White"), Some("Gamma"));
 
         // Out-of-bounds game selection fails gracefully.
@@ -3437,8 +3391,8 @@ mod tests {
         // NewGame resets store to a single untitled clean game.
         state.apply(Action::NewGame);
         assert_eq!(state.game_count(), 1);
-        assert_eq!(state.active_game_index(), 0);
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().active_index(), 0);
+        assert_eq!(state.store().file_path(), None);
         assert!(!state.game_picker_open());
         assert!(!state.is_dirty());
     }
@@ -3473,7 +3427,7 @@ mod tests {
         assert!(effects.contains(&Effect::ShowError(format!(
             "Opened round 1.pgn — {SKIP_NOTE}"
         ))));
-        assert_eq!(state.current_file_path(), Some(original.as_path()));
+        assert_eq!(state.store().file_path(), Some(original.as_path()));
 
         let asks_for_new_file = |state: &mut AppState, action: Action| {
             let effects = state.apply(action);
@@ -3635,12 +3589,12 @@ mod tests {
             state.apply(Action::Undo);
         }
         assert_eq!(state.tree().len(), 1);
-        assert_eq!(state.current_file_path(), Some(Path::new("/tmp/old.pgn")));
+        assert_eq!(state.store().file_path(), Some(Path::new("/tmp/old.pgn")));
         assert!(state.is_dirty());
 
         // The very first step was opening the file.
         state.apply(Action::Undo);
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().file_path(), None);
         assert!(!state.is_dirty());
         assert_eq!(
             state.apply(Action::Undo),
@@ -3729,12 +3683,12 @@ mod tests {
         state.apply(Action::PlaySanMove("d4".into()));
 
         let effects = state.apply(Action::Undo);
-        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.store().active_index(), 1);
         assert!(!effects.contains(&Effect::GameReplaced));
 
         // `NodeId`s are per game, so switching games must clear the analysis cache.
         let effects = state.apply(Action::Undo);
-        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.store().active_index(), 0);
         assert_eq!(state.tree().len(), 1);
         assert_eq!(effects.first(), Some(&Effect::GameReplaced));
         assert!(effects.contains(&Effect::ShowStatus("Undid move in game 1".into())));
@@ -3742,7 +3696,7 @@ mod tests {
 
         state.apply(Action::Redo);
         state.apply(Action::Redo);
-        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.store().active_index(), 1);
         assert_eq!(state.tree().len(), 2);
     }
 
@@ -3795,10 +3749,6 @@ mod tests {
             },
             Action::ApplySmartPaste("1. d4 d5 *".to_owned()),
             Action::ApplySmartPaste("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1".to_owned()),
-            Action::LoadFen {
-                fen: "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1".to_owned(),
-                castling_mode: CastlingMode::Standard,
-            },
             Action::LoadSetupPosition {
                 position: PositionState::from_fen(
                     "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1",
@@ -3864,7 +3814,7 @@ mod tests {
             for _ in 0..3 {
                 state.apply(Action::Undo);
             }
-            assert_eq!(state.active_game_index(), 1);
+            assert_eq!(state.store().active_index(), 1);
             assert_eq!(state.tree().len(), 1);
             assert!(!state.is_dirty(), "{replace:?}");
         }
@@ -3879,10 +3829,6 @@ mod tests {
             skipped: None,
         });
         state.apply(Action::ApplySmartPaste("not chess".into()));
-        state.apply(Action::LoadFen {
-            fen: "nonsense".into(),
-            castling_mode: CastlingMode::Standard,
-        });
         assert!(!state.can_undo());
     }
 
@@ -3905,10 +3851,10 @@ mod tests {
                     token,
                 });
                 if !undo_first {
-                    assert_eq!(state.current_file_path(), None);
+                    assert_eq!(state.store().file_path(), None);
                     state.apply(Action::Undo);
                 }
-                assert_eq!(state.current_file_path(), Some(Path::new(saved_path)));
+                assert_eq!(state.store().file_path(), Some(Path::new(saved_path)));
                 assert!(!state.is_dirty(), "{save:?}, undo first: {undo_first}");
                 state.apply(Action::Undo);
                 assert!(state.is_dirty(), "the undone move is still in the file");
@@ -3935,7 +3881,7 @@ mod tests {
 
         assert_eq!(state.unsaved_replaced_count(), 1);
         let mut steps = 0;
-        while state.current_file_path() != Some(Path::new("/tmp/old.pgn")) {
+        while state.store().file_path() != Some(Path::new("/tmp/old.pgn")) {
             assert!(state.can_undo(), "the unsaved game must stay reachable");
             state.apply(Action::Undo);
             steps += 1;
@@ -4116,7 +4062,7 @@ mod tests {
         );
         state.apply(Action::ReturnToUnsavedGame);
         assert_eq!(state.tree().to_pgn(), "1. e4 *");
-        assert_eq!(state.current_file_path(), Some(Path::new("/tmp/old.pgn")));
+        assert_eq!(state.store().file_path(), Some(Path::new("/tmp/old.pgn")));
 
         // Discarding covers every unsaved game.
         state.apply(Action::NewGame);
@@ -4172,7 +4118,7 @@ mod tests {
                     ))],
                     "{context}"
                 );
-                assert_eq!(state.current_file_path(), *expected_path, "{context}");
+                assert_eq!(state.store().file_path(), *expected_path, "{context}");
                 assert!(state.is_dirty(), "{context}");
 
                 // The next Ctrl+S targets the new game's own file, or asks for one.
@@ -4201,7 +4147,7 @@ mod tests {
                 path: PathBuf::from(saved_path),
                 token,
             });
-            assert_eq!(state.current_file_path(), Some(Path::new(saved_path)));
+            assert_eq!(state.store().file_path(), Some(Path::new(saved_path)));
             assert!(state.is_dirty(), "{save:?}: the later edit is not on disk");
 
             // Saving again writes the newer revision to the same file and clears `dirty`.
@@ -4281,7 +4227,7 @@ mod tests {
         assert!(pgn_effects.contains(&Effect::GameReplaced));
         assert!(pgn_effects.contains(&Effect::ShowStatus("Pasted PGN (2 games)".to_string())));
         assert_eq!(state.game_count(), 2);
-        assert_eq!(state.current_file_path(), None);
+        assert_eq!(state.store().file_path(), None);
         assert!(state.game_picker_open());
     }
 
@@ -4355,7 +4301,7 @@ mod tests {
             "Imported Lichess study XyZ98765 (chapter 2/2)".to_string()
         )));
         assert_eq!(state.game_count(), 2);
-        assert_eq!(state.active_game_index(), 1);
+        assert_eq!(state.store().active_index(), 1);
         assert!(!state.game_picker_open());
 
         // Whole study without chapter ID opens the game picker so the user can pick a chapter.
@@ -4373,7 +4319,7 @@ mod tests {
         assert!(study_effects.contains(&Effect::ShowStatus(
             "Imported Lichess study XyZ98765 (2 chapters)".to_string()
         )));
-        assert_eq!(state.active_game_index(), 0);
+        assert_eq!(state.store().active_index(), 0);
         assert!(state.game_picker_open());
 
         // Failed import reports error without altering the active game.
@@ -4691,7 +4637,6 @@ mod tests {
                     show_hidden: false,
                     skipped_options: Vec::new(),
                 },
-                restarts: 0,
             })
             .into_iter()
             .find_map(|a| match a {
@@ -4976,7 +4921,8 @@ mod tests {
                            ambiguous: bool,
                            sq_conf: f32,
                            low_sq: Option<Square>| {
-            let draft = PositionDraft::from_fen(fen, CastlingMode::Standard).expect("valid fen");
+            let draft =
+                PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("valid fen");
             let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
                 let sq = Square::ALL[i];
                 let cls = PieceClass::from_piece(draft.piece_at(sq));
@@ -5130,7 +5076,7 @@ mod tests {
             state.apply(Action::FocusSearchMove("e2e4".to_owned())),
             vec![Effect::SyncSearchFocus]
         );
-        assert!(state.search_focus().is_focus());
+        assert!(matches!(state.search_focus(), SearchFocus::Focus(_)));
         assert!(
             state
                 .apply(Action::FocusSearchMove("e2e4".to_owned()))
@@ -5142,21 +5088,6 @@ mod tests {
                 .apply(Action::FocusSearchMove("e2e5".to_owned()))
                 .is_empty()
         );
-
-        // Add another move to focus, then exclude one, then clear with Esc.
-        assert_eq!(
-            state.apply(Action::AddFocusSearchMove("d2d4".to_owned())),
-            vec![Effect::SyncSearchFocus]
-        );
-        assert_eq!(
-            state.search_focus().moves(),
-            &["e2e4".to_owned(), "d2d4".to_owned()]
-        );
-        assert_eq!(
-            state.apply(Action::ExcludeSearchMove("e2e4".to_owned())),
-            vec![Effect::SyncSearchFocus]
-        );
-        assert_eq!(state.search_focus().moves(), &["d2d4".to_owned()]);
 
         // Esc cancels square selection first before clearing search focus.
         state.apply(Action::ClickSquare(Square::E2));
@@ -5183,19 +5114,19 @@ mod tests {
 
         // Playing a move auto-resets search focus.
         state.apply(Action::ExcludeSearchMove("e2e4".to_owned()));
-        assert!(state.search_focus().is_exclude());
+        assert!(matches!(state.search_focus(), SearchFocus::Exclude(_)));
         state.apply(Action::PlaySanMove("d4".to_owned()));
         assert!(!state.search_focus().is_active());
 
         // Stepping back auto-resets search focus.
         state.apply(Action::ExcludeSearchMove("d7d5".to_owned()));
-        assert!(state.search_focus().is_exclude());
+        assert!(matches!(state.search_focus(), SearchFocus::Exclude(_)));
         state.apply(Action::PrevMove);
         assert!(!state.search_focus().is_active());
 
         // Game replacement (`NewGame`) auto-resets search focus.
         state.apply(Action::FocusSearchMove("g1f3".to_owned()));
-        assert!(state.search_focus().is_focus());
+        assert!(matches!(state.search_focus(), SearchFocus::Focus(_)));
         state.apply(Action::NewGame);
         assert!(!state.search_focus().is_active());
     }
@@ -5265,10 +5196,9 @@ mod tests {
 
         // Game replacement (board editor / FEN load) clears it.
         state.apply(Action::ToggleThreat);
-        state.apply(Action::LoadFen {
-            fen: "4k3/8/8/8/8/8/8/4K2R w K - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        });
+        state.apply(Action::ApplySmartPaste(
+            "4k3/8/8/8/8/8/8/4K2R w K - 0 1".to_owned(),
+        ));
         assert!(!state.show_threat());
 
         // In check, checkmate, and opponent-stalemated positions emit a non-fatal status note.
@@ -5286,10 +5216,7 @@ mod tests {
                 "Show Threat is unavailable: the opponent has no legal moves.",
             ),
         ] {
-            state.apply(Action::LoadFen {
-                fen: fen.to_owned(),
-                castling_mode: CastlingMode::Standard,
-            });
+            state.apply(Action::ApplySmartPaste(fen.to_owned()));
             assert_eq!(
                 state.apply(Action::ToggleThreat),
                 vec![Effect::ShowStatus(note.to_owned())],

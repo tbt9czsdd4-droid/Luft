@@ -71,9 +71,9 @@ pub struct SkippedGames {
 
 /// Parse the first game from a PGN string into a [`GameTree`].
 ///
-/// Use [`parse_pgn_games`] to parse all games in a multi-game PGN.
+/// For tests, like [`parse_pgn_games`]: the app reads files with [`parse_pgn_bytes`].
 pub fn parse_pgn(input: &str) -> Result<GameTree, PgnError> {
-    parse_pgn_first_bytes(input.as_bytes())
+    parse_pgn_games(input).map(|mut games| games.swap_remove(0))
 }
 
 /// Parse all games from a single- or multi-game PGN string, failing if any of them is unreadable.
@@ -172,16 +172,6 @@ fn next_game_headers(input: &[u8], game_start: u64) -> u64 {
         offset += line.len();
     }
     offset as u64
-}
-
-fn parse_pgn_first_bytes(input: &[u8]) -> Result<GameTree, PgnError> {
-    let mut reader = make_reader(input);
-    let mut visitor = GameTreeVisitor::new(1);
-    match reader.read_game(&mut visitor) {
-        Ok(Some(result)) => result,
-        Ok(None) => Err(PgnError::EmptyInput),
-        Err(io_err) => Err(reader_error(1, &io_err)),
-    }
 }
 
 fn make_reader(input: &[u8]) -> Reader<Cursor<&[u8]>> {
@@ -1276,7 +1266,7 @@ mod tests {
 
         // Sibling variation 1... e6
         let e6_ann = tree.annotations(e6).expect("e6 ann");
-        assert_eq!(e6_ann.nags, vec![Nag::WHITE_SLIGHT]);
+        assert_eq!(e6_ann.nags, vec![Nag(14)]);
         assert_eq!(e6_ann.comment, "French Defense");
 
         // Pre-comment after variations attaches to 2. Nf3 on the main line
@@ -1582,7 +1572,7 @@ mod tests {
             let e4_ann = tree.annotations_mut(e4).expect("e4 ann");
             e4_ann.add_nag(Nag::GOOD);
             e4_ann.set_eval(Some("0.20".to_string()));
-            e4_ann.set_clock(Some("0:10:00".to_string()));
+            e4_ann.clock = Some("0:10:00".to_string());
             e4_ann.toggle_drawing(BoardDrawing::Arrow {
                 color: DrawingColor::Green,
                 from: Square::E2,
@@ -1591,12 +1581,8 @@ mod tests {
             e4_ann.push_extra_command("emt", "0:00:02");
             e4_ann.set_comment("Best by test } safe");
         }
-        tree.annotations_mut(c5)
-            .expect("c5 ann")
-            .set_pre_comment("Sharp counter");
-        tree.annotations_mut(nf3)
-            .expect("nf3 ann")
-            .add_nag(Nag::WHITE_SLIGHT);
+        tree.annotations_mut(c5).expect("c5 ann").pre_comment = "Sharp counter".to_owned();
+        tree.annotations_mut(nf3).expect("nf3 ann").add_nag(Nag(14));
 
         let pgn = tree.to_pgn();
         assert!(pgn.contains("[Event \"Test \\\"Match\\\" \\\\ 2026\"]"));
@@ -1704,7 +1690,7 @@ mod tests {
         {
             let e4_ann = tree.annotations_mut(e4).expect("e4 ann");
             e4_ann.set_eval(Some("0.22".to_string()));
-            e4_ann.set_clock(Some("0:09:58".to_string()));
+            e4_ann.clock = Some("0:09:58".to_string());
             e4_ann.push_extra_command("emt", "0:00:02");
             e4_ann.push_extra_command("wdl", "320,560,120");
             e4_ann.toggle_drawing(BoardDrawing::Arrow {
@@ -1736,7 +1722,7 @@ mod tests {
                 from: Square::D4,
                 to: Square::D4,
             });
-            c5_ann.set_pre_comment("Sicilian alternative");
+            c5_ann.pre_comment = "Sicilian alternative".to_owned();
             c5_ann.set_comment("Fights for d4.");
         }
 

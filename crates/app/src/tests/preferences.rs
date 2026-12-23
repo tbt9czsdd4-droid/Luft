@@ -102,7 +102,6 @@ fn preferences_window_persists_general_and_analysis_settings_and_updates_live_vi
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     });
     assert_eq!(link.take(), ["position startpos moves e2e4", "go infinite"]);
     // Black to move: UCI score cp -30 => White +0.30, Black -0.30.
@@ -544,7 +543,6 @@ fn engines_preferences_manage_profiles_send_live_options_and_invalidate_cache() 
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         },
     );
     let _ = link.take();
@@ -842,7 +840,6 @@ fn dynamic_uci_options_probe_widgets_filter_reset_and_direct_keyboard_entry() {
         .1
         .send(EngineEvent::Ready {
             identity: sf_identity,
-            restarts: 0,
         })
         .expect("send ready");
     controller.borrow_mut().poll_engine(&window);

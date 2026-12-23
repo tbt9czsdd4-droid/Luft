@@ -3,6 +3,7 @@ use luft_core::{
     Outcome, Square, parse_pgn, parse_pgn_games, serialize_pgn, serialize_pgn_games,
 };
 
+#[allow(clippy::expect_used)] // Clippy knows only `#[test]` functions as tests.
 fn main_line_sans(tree: &GameTree) -> Vec<String> {
     tree.main_line()
         .into_iter()
@@ -18,6 +19,7 @@ fn main_line_sans(tree: &GameTree) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::expect_used)]
 fn find_child_by_san(tree: &GameTree, parent: NodeId, san: &str) -> NodeId {
     tree.node(parent)
         .expect("parent exists")
@@ -227,10 +229,7 @@ fn parses_lichess_multi_chapter_study_fixture() {
     let kan_cxd4 = find_child_by_san(ch1, kan_d4, "cxd4");
     let kan_nxd4 = find_child_by_san(ch1, kan_cxd4, "Nxd4");
     let kan_a6 = find_child_by_san(ch1, kan_nxd4, "a6");
-    assert_eq!(
-        ch1.annotations(kan_a6).expect("a6").nags,
-        vec![Nag::WHITE_SLIGHT]
-    );
+    assert_eq!(ch1.annotations(kan_a6).expect("a6").nags, vec![Nag(14)]);
 
     // Pre-comment after variations attaches to 3. d4 on main line
     assert_eq!(

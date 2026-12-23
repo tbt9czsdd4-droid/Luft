@@ -49,24 +49,6 @@ pub enum ChessLink {
 }
 
 impl ChessLink {
-    /// Canonical HTTPS web URL for this link.
-    pub fn canonical_url(&self) -> String {
-        match self {
-            Self::LichessGame { id } => format!("https://lichess.org/{id}"),
-            Self::LichessStudy {
-                study_id,
-                chapter_id: Some(chapter_id),
-            } => format!("https://lichess.org/study/{study_id}/{chapter_id}"),
-            Self::LichessStudy {
-                study_id,
-                chapter_id: None,
-            } => format!("https://lichess.org/study/{study_id}"),
-            Self::ChessComGame { kind, id } => {
-                format!("https://www.chess.com/game/{}/{id}", kind.as_str())
-            }
-        }
-    }
-
     /// Human-readable site name (`"Lichess"` or `"Chess.com"`).
     pub const fn site_name(&self) -> &'static str {
         match self {
@@ -784,10 +766,6 @@ mod tests {
                 "mismatch for {raw:?}"
             );
             assert_eq!(parsed.site_name(), "Lichess");
-            assert_eq!(
-                parsed.canonical_url(),
-                format!("https://lichess.org/{expected_id}")
-            );
         }
     }
 
@@ -844,23 +822,6 @@ mod tests {
             );
             assert_eq!(parsed.site_name(), "Lichess");
         }
-
-        assert_eq!(
-            ChessLink::LichessStudy {
-                study_id: "XyZ98765".to_string(),
-                chapter_id: None,
-            }
-            .canonical_url(),
-            "https://lichess.org/study/XyZ98765"
-        );
-        assert_eq!(
-            ChessLink::LichessStudy {
-                study_id: "XyZ98765".to_string(),
-                chapter_id: Some("ChApTeR1".to_string()),
-            }
-            .canonical_url(),
-            "https://lichess.org/study/XyZ98765/ChApTeR1"
-        );
     }
 
     #[test]
@@ -966,13 +927,6 @@ mod tests {
                 "mismatch for {raw:?}"
             );
             assert_eq!(parsed.site_name(), "Chess.com");
-            assert_eq!(
-                parsed.canonical_url(),
-                format!(
-                    "https://www.chess.com/game/{}/{expected_id}",
-                    expected_kind.as_str()
-                )
-            );
         }
     }
 

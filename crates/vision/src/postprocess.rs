@@ -177,32 +177,6 @@ pub struct RecognitionResult {
 }
 
 impl RecognitionResult {
-    /// Look up the [`SquareRecognition`] for chess `square`.
-    #[must_use]
-    pub fn square(&self, square: Square) -> &SquareRecognition {
-        &self.squares[square as usize]
-    }
-
-    /// All squares flagged as low-confidence, sorted in `Square::ALL` order.
-    #[must_use]
-    pub fn low_confidence_squares(&self) -> Vec<Square> {
-        self.squares
-            .iter()
-            .filter(|sq| sq.low_confidence)
-            .map(|sq| sq.square)
-            .collect()
-    }
-
-    /// All squares modified by constrained legality repair, sorted in `Square::ALL` order.
-    #[must_use]
-    pub fn repaired_squares(&self) -> Vec<Square> {
-        self.squares
-            .iter()
-            .filter(|sq| sq.repaired)
-            .map(|sq| sq.square)
-            .collect()
-    }
-
     /// All squares that need user review (`low_confidence || repaired`), sorted in `Square::ALL` order.
     #[must_use]
     pub fn flagged_squares(&self) -> Vec<Square> {
@@ -211,22 +185,6 @@ impl RecognitionResult {
             .filter(|sq| sq.needs_review())
             .map(|sq| sq.square)
             .collect()
-    }
-
-    /// Minimum final-class probability across all 64 squares.
-    #[must_use]
-    pub fn min_square_confidence(&self) -> f32 {
-        self.squares
-            .iter()
-            .map(|sq| sq.confidence)
-            .fold(1.0_f32, f32::min)
-    }
-
-    /// Arithmetic mean of final-class probabilities across all 64 squares.
-    #[must_use]
-    pub fn mean_square_confidence(&self) -> f32 {
-        let sum: f32 = self.squares.iter().map(|sq| sq.confidence).sum();
-        sum / 64.0
     }
 
     /// True if `self.draft` passes full chess legality validation.
@@ -248,12 +206,6 @@ impl RecognitionResult {
             && self.side_to_move != SideToMoveInference::BothKingsInCheck
             && self.overall_confidence >= FAST_PASTE_MIN_OVERALL_CONFIDENCE
     }
-}
-
-/// Run Stage 3 post-processing with default options on a Stage 2 [`BoardClassification`].
-#[must_use]
-pub fn postprocess_classification(classification: &BoardClassification) -> RecognitionResult {
-    postprocess_classification_with_options(classification, PostprocessOptions::default())
 }
 
 /// Run Stage 3 post-processing with explicit [`PostprocessOptions`].

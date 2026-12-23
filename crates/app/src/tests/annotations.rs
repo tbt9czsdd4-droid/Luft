@@ -28,7 +28,7 @@ fn headless_user_board_drawings_follow_right_drag_flip_navigation_and_clear() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(config_path.clone()),
+        ConfigStore::load_from_path(config_path.clone()),
         Box::new(RecordingClipboard {
             writes: Rc::new(RefCell::new(Vec::new())),
             next_read: Rc::new(RefCell::new(None)),
@@ -164,7 +164,7 @@ fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() 
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(config_path.clone()),
+        ConfigStore::load_from_path(config_path.clone()),
         Box::new(RecordingClipboard {
             writes: Rc::clone(&clipboard_writes),
             next_read: Rc::new(RefCell::new(None)),

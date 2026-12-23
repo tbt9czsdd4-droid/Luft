@@ -28,7 +28,7 @@ use crate::wake::{EngineWaker, EventSender, WakeEvent, WakePriority};
 pub const DEFAULT_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Time allowed for each handshake step (`uci` -> `uciok`, `isready` -> `readyok`).
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Automatic restarts allowed after crashes before giving up (manual restart resets it).
+/// Automatic restarts allowed after crashes before giving up.
 pub const DEFAULT_MAX_AUTO_RESTARTS: u32 = 2;
 /// Uptime after `readyok` after which earlier crashes no longer count towards the limit.
 pub const CRASH_COUNTER_RESET: Duration = Duration::from_secs(60);
@@ -191,11 +191,8 @@ fn format_exited_before_uciok(stderr: Option<&str>) -> String {
 /// Events delivered to the owner of an [`EngineProcess`].
 #[derive(Debug)]
 pub enum EngineEvent {
-    /// Handshake finished (`readyok`); `restarts` counts restarts before this one.
-    Ready {
-        identity: EngineIdentity,
-        restarts: u32,
-    },
+    /// Handshake finished (`readyok`).
+    Ready { identity: EngineIdentity },
     /// Any engine stdout line not consumed by the handshake (info, bestmove, ...).
     Line(EngineLine),
     /// A non-empty engine stderr line.
@@ -210,7 +207,7 @@ pub enum EngineEvent {
     /// Startup or handshake failure; the engine is not running afterwards.
     Error(EngineError),
     /// Final event after [`EngineProcess::shutdown`].
-    Exited(ShutdownReport),
+    Exited,
 }
 
 impl WakeEvent for EngineEvent {
@@ -221,7 +218,7 @@ impl WakeEvent for EngineEvent {
             | Self::Line(EngineLine::BestMove { .. })
             | Self::Crashed { .. }
             | Self::Error(_)
-            | Self::Exited(_) => WakePriority::Urgent,
+            | Self::Exited => WakePriority::Urgent,
             Self::Line(_) | Self::Stderr(_) | Self::IoLog(_) => WakePriority::Routine,
         }
     }
@@ -229,7 +226,6 @@ impl WakeEvent for EngineEvent {
 
 enum ControlCommand {
     Send(String),
-    Restart,
     Shutdown,
 }
 
@@ -284,25 +280,9 @@ impl EngineProcess {
         self.io_logging.store(enabled, Ordering::Relaxed);
     }
 
-    /// Whether raw [`EngineEvent::IoLog`] capture is currently enabled.
-    #[must_use]
-    pub fn io_logging(&self) -> bool {
-        self.io_logging.load(Ordering::Relaxed)
-    }
-
     /// Sends a raw UCI command. Commands sent before `readyok` are queued until then.
     pub fn send_line(&self, line: impl Into<String>) -> Result<(), EngineError> {
         self.control(ControlCommand::Send(line.into()))
-    }
-
-    /// Sends `setoption name <name> [value <value>]` (see [`setoption_command`]).
-    pub fn set_option(&self, name: &str, value: &str) -> Result<(), EngineError> {
-        self.send_line(setoption_command(name, value))
-    }
-
-    /// Stops the current process (if any) and starts a fresh one, resetting the crash counter.
-    pub fn restart(&self) -> Result<(), EngineError> {
-        self.control(ControlCommand::Restart)
     }
 
     /// Quits the engine (`stop`, `quit`, kill after the quit timeout) and joins the worker.
@@ -349,7 +329,6 @@ pub fn probe_engine(spec: &EngineSpec) -> Result<EngineIdentity, EngineError> {
         spec.args.iter().any(|a| a == SHOW_HIDDEN_FLAG) || program_looks_like_lc0(&spec.program);
     let identity = probe_once(spec, show_hidden)?;
     if !show_hidden && identity.name.as_deref().is_some_and(is_lc0_name) {
-        log::debug!("Lc0 detected during probe; re-probing with {SHOW_HIDDEN_FLAG}");
         show_hidden = true;
         return probe_once(spec, show_hidden);
     }
@@ -361,10 +340,6 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
     if show_hidden && !args.iter().any(|a| a == SHOW_HIDDEN_FLAG) {
         args.push(SHOW_HIDDEN_FLAG.to_owned());
     }
-    log::debug!(
-        "probing engine `{}` with args {args:?}",
-        spec.program.display()
-    );
     let mut child = spawn_engine(&spec.program, &args)?;
     let pid = child.id();
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
@@ -379,10 +354,8 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
     let readers = spawn_readers(stdout, stderr, &tx, 0);
     drop(tx);
 
-    if let Err(err) = write_line(&mut stdin, "uci") {
-        // The process already died; the stdout EOF below reports it together with its stderr.
-        log::debug!("{err}");
-    }
+    // If the process already died, the stdout EOF below reports it together with its stderr.
+    let _ = write_line(&mut stdin, "uci");
 
     let deadline = Instant::now() + spec.handshake_timeout;
     let mut name = None;
@@ -392,33 +365,29 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
     let result = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
-            Ok(WorkerMsg::Stdout { line, .. }) => {
-                log::debug!("uci probe << {line}");
-                match parse_line(&line) {
-                    EngineLine::IdName(n) => name = Some(n),
-                    EngineLine::IdAuthor(a) => author = Some(a),
-                    EngineLine::Option(opt) => options.push(opt),
-                    EngineLine::UciOk => {
-                        break Ok(EngineIdentity {
-                            pid,
-                            name: name.clone(),
-                            author: author.clone(),
-                            kind: detect_engine_kind(
-                                name.as_deref().unwrap_or_default(),
-                                spec.kind_override,
-                            ),
-                            options,
-                            show_hidden,
-                            skipped_options: Vec::new(),
-                        });
-                    }
-                    _ => {}
+            Ok(WorkerMsg::Stdout { line, .. }) => match parse_line(&line) {
+                EngineLine::IdName(n) => name = Some(n),
+                EngineLine::IdAuthor(a) => author = Some(a),
+                EngineLine::Option(opt) => options.push(opt),
+                EngineLine::UciOk => {
+                    break Ok(EngineIdentity {
+                        pid,
+                        name: name.clone(),
+                        author: author.clone(),
+                        kind: detect_engine_kind(
+                            name.as_deref().unwrap_or_default(),
+                            spec.kind_override,
+                        ),
+                        options,
+                        show_hidden,
+                        skipped_options: Vec::new(),
+                    });
                 }
-            }
+                _ => {}
+            },
             Ok(WorkerMsg::Stderr { line, .. }) => {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
-                    log::debug!("uci probe stderr << {trimmed}");
                     last_stderr = Some(trimmed.to_owned());
                 }
             }
@@ -525,7 +494,6 @@ struct Worker {
     generation: u64,
     show_hidden: bool,
     crashes: u32,
-    restarts: u32,
     pending: Vec<String>,
     /// Options skipped at `uciok`, reported in the following `Ready` event.
     skipped_cache: Vec<String>,
@@ -549,7 +517,6 @@ impl Worker {
             generation: 0,
             show_hidden,
             crashes: 0,
-            restarts: 0,
             pending: Vec::new(),
             skipped_cache: Vec::new(),
             session: None,
@@ -609,21 +576,12 @@ impl Worker {
         let current = self.session.as_ref().map(|s| s.generation);
         match msg {
             WorkerMsg::Control(ControlCommand::Shutdown) => return Flow::Stop(self.shutdown()),
-            WorkerMsg::Control(ControlCommand::Restart) => {
-                self.stop_session();
-                self.crashes = 0;
-                self.restarts += 1;
-                self.pending.clear();
-                self.start_session();
-            }
             WorkerMsg::Control(ControlCommand::Send(line)) => self.send_command(line),
             WorkerMsg::Stdout { generation, line } if Some(generation) == current => {
-                log::debug!("uci << {line}");
                 self.emit_log(UciLogDirection::FromEngine, line.as_str());
                 self.handle_stdout(&line);
             }
             WorkerMsg::Stderr { generation, line } if Some(generation) == current => {
-                log::debug!("uci stderr << {line}");
                 if !line.trim().is_empty() {
                     self.emit_log(UciLogDirection::Stderr, line.as_str());
                     self.emit(EngineEvent::Stderr(line));
@@ -642,15 +600,14 @@ impl Worker {
         let line = line.replace(['\r', '\n'], " ");
         match self.session.as_mut() {
             Some(session) if session.phase == Phase::Ready => {
-                if let Err(err) = write_line(&mut session.stdin, &line) {
-                    // A broken pipe means the process died; the stdout EOF triggers crash handling.
-                    log::warn!("{err}");
-                } else {
+                // A broken pipe means the process died; the stdout EOF triggers crash handling.
+                if write_line(&mut session.stdin, &line).is_ok() {
                     self.emit_log(UciLogDirection::ToEngine, line);
                 }
             }
             Some(_) => self.pending.push(line),
-            None => log::warn!("engine not running; dropped `{line}`"),
+            // Not running: the engine failed to start or gave up after crashing.
+            None => {}
         }
     }
 
@@ -670,10 +627,6 @@ impl Worker {
         if self.show_hidden && !args.iter().any(|a| a == SHOW_HIDDEN_FLAG) {
             args.push(SHOW_HIDDEN_FLAG.to_owned());
         }
-        log::debug!(
-            "spawning engine `{}` with args {args:?}",
-            self.spec.program.display()
-        );
         if self.io_logging.load(Ordering::Relaxed) {
             let cmd = if args.is_empty() {
                 format!("spawning {}", self.spec.program.display())
@@ -699,10 +652,8 @@ impl Worker {
         let readers = spawn_readers(stdout, stderr, &self.tx, generation);
 
         let session_deadline = Instant::now() + self.spec.handshake_timeout;
-        if let Err(err) = self.write_logged(&mut stdin, "uci") {
-            // The process already died; the stdout EOF triggers crash handling with its stderr.
-            log::warn!("{err}");
-        }
+        // If the process already died, the stdout EOF triggers crash handling with its stderr.
+        let _ = self.write_logged(&mut stdin, "uci");
         Ok(Session {
             generation,
             child,
@@ -734,7 +685,7 @@ impl Worker {
             exit_code: None,
             elapsed: Duration::ZERO,
         });
-        self.emit(EngineEvent::Exited(report));
+        self.emit(EngineEvent::Exited);
         report
     }
 
@@ -772,10 +723,6 @@ impl Worker {
         let report = self.stop_session();
         self.pending.clear();
         let restarting = was_ready && self.crashes < self.spec.max_auto_restarts;
-        log::warn!(
-            "engine exited unexpectedly (code {:?}); restarting: {restarting}",
-            report.and_then(|r| r.exit_code)
-        );
         self.emit_log(
             UciLogDirection::System,
             format!(
@@ -790,7 +737,6 @@ impl Worker {
         });
         if restarting {
             self.crashes += 1;
-            self.restarts += 1;
             self.start_session();
         }
     }
@@ -817,7 +763,6 @@ impl Worker {
         let lc0 = session.name.as_deref().is_some_and(is_lc0_name);
         if lc0 && !self.show_hidden {
             // Relaunch once with `--show-hidden` so `VerboseMoveStats` etc. are available.
-            log::debug!("Lc0 detected from `id name`; relaunching with {SHOW_HIDDEN_FLAG}");
             self.emit_log(
                 UciLogDirection::System,
                 format!("Lc0 detected; relaunching with {SHOW_HIDDEN_FLAG}"),
@@ -837,18 +782,14 @@ impl Worker {
                 .find(|o| o.name.eq_ignore_ascii_case(name))
             {
                 Some(option) => commands.push(setoption_command(&option.name, value)),
-                None => {
-                    log::warn!("engine does not advertise option `{name}`; skipped");
-                    skipped.push(name.clone());
-                }
+                None => skipped.push(name.clone()),
             }
         }
         commands.push("isready".to_owned());
         let io_logging = self.io_logging.load(Ordering::Relaxed);
         let mut sent_for_log = Vec::new();
         for command in &commands {
-            if let Err(err) = write_line(&mut session.stdin, command) {
-                log::warn!("{err}");
+            if write_line(&mut session.stdin, command).is_err() {
                 break;
             }
             if io_logging {
@@ -884,8 +825,7 @@ impl Worker {
         let io_logging = self.io_logging.load(Ordering::Relaxed);
         let mut sent_for_log = Vec::new();
         for line in std::mem::take(&mut self.pending) {
-            if let Err(err) = write_line(&mut session.stdin, &line) {
-                log::warn!("{err}");
+            if write_line(&mut session.stdin, &line).is_err() {
                 break;
             }
             if io_logging {
@@ -895,15 +835,11 @@ impl Worker {
         for line in sent_for_log {
             self.emit_log(UciLogDirection::ToEngine, line);
         }
-        self.emit(EngineEvent::Ready {
-            identity,
-            restarts: self.restarts,
-        });
+        self.emit(EngineEvent::Ready { identity });
     }
 }
 
 fn write_line(stdin: &mut ChildStdin, line: &str) -> Result<(), EngineError> {
-    log::debug!("uci >> {line}");
     writeln!(stdin, "{line}")
         .and_then(|()| stdin.flush())
         .map_err(|source| EngineError::Write {
@@ -964,22 +900,13 @@ fn read_lines(pipe: impl Read, mut send: impl FnMut(String) -> bool) -> bool {
                     return false;
                 }
             }
-            Err(err) => {
-                log::debug!("engine pipe read error: {err}");
-                return true;
-            }
+            Err(_) => return true,
         }
     }
 }
 
 fn spawn_named(name: &str, body: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
-    match thread::Builder::new().name(name.into()).spawn(body) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            log::warn!("failed to spawn {name} reader thread: {err}");
-            None
-        }
-    }
+    thread::Builder::new().name(name.into()).spawn(body).ok()
 }
 
 /// Sends `stop` + `quit`, closes stdin, waits up to `quit_timeout`, then kills.
@@ -1001,10 +928,6 @@ fn terminate(
             Ok(Some(status)) => break (true, status.code()),
             Ok(None) if start.elapsed() < quit_timeout => thread::sleep(poll),
             Ok(None) | Err(_) => {
-                log::debug!(
-                    "engine did not exit within {} ms after `quit`; killing",
-                    quit_timeout.as_millis()
-                );
                 let _ = child.kill();
                 break (false, child.wait().ok().and_then(|s| s.code()));
             }
@@ -1055,9 +978,9 @@ mod tests {
         matches!(event, EngineEvent::Ready { .. })
     }
 
-    fn ready(event: EngineEvent) -> (EngineIdentity, u32) {
+    fn ready(event: EngineEvent) -> EngineIdentity {
         match event {
-            EngineEvent::Ready { identity, restarts } => (identity, restarts),
+            EngineEvent::Ready { identity } => identity,
             other => panic!("expected Ready, got {other:?}"),
         }
     }
@@ -1200,8 +1123,7 @@ mod tests {
                 .any(|l| matches!(l, EngineLine::Info(Info { depth: Some(1), .. })))
         );
 
-        let (identity, restarts) = ready(events.into_iter().nth(ready_index).expect("ready"));
-        assert_eq!(restarts, 0);
+        let identity = ready(events.into_iter().nth(ready_index).expect("ready"));
         assert_eq!(identity.name.as_deref(), Some("MockFish 1"));
         assert_eq!(identity.author.as_deref(), Some("Luft Test"));
         assert_eq!(identity.kind, EngineKind::AlphaBeta);
@@ -1214,7 +1136,7 @@ mod tests {
         assert!(report.clean, "{report:?}");
         assert_eq!(report.exit_code, Some(0));
         let last = rx.try_iter().last();
-        assert!(matches!(last, Some(EngineEvent::Exited(r)) if r.clean));
+        assert!(matches!(last, Some(EngineEvent::Exited)));
     }
 
     /// Closes stdout well before the final stderr line, so losing the race is certain.
@@ -1253,14 +1175,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn crashed_engine_restarts_up_to_limit_then_manual_restart() {
+    fn crashed_engine_restarts_up_to_limit() {
         let mut spec = mock_spec(MOCK_ENGINE);
         spec.max_auto_restarts = 1;
         spec.kind_override = Some(EngineKind::Mcts);
         let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
 
-        let (identity, restarts) = ready(collect_until(&rx, is_ready).pop().expect("ready"));
-        assert_eq!(restarts, 0);
+        let identity = ready(collect_until(&rx, is_ready).pop().expect("ready"));
         assert_eq!(identity.kind, EngineKind::Mcts);
         let first_pid = identity.pid;
 
@@ -1273,8 +1194,7 @@ mod tests {
                 restarting: true
             }
         )));
-        let (identity, restarts) = ready(events.into_iter().last().expect("ready"));
-        assert_eq!(restarts, 1);
+        let identity = ready(events.into_iter().last().expect("ready"));
         assert_ne!(identity.pid, first_pid);
 
         // Second crash exceeds the limit: no automatic restart.
@@ -1290,10 +1210,6 @@ mod tests {
         process
             .send_line("go")
             .expect("worker alive (command dropped)");
-
-        process.restart().expect("worker alive");
-        let (_, restarts) = ready(collect_until(&rx, is_ready).pop().expect("ready"));
-        assert_eq!(restarts, 2);
         assert!(process.shutdown().clean);
     }
 
@@ -1332,8 +1248,7 @@ mod tests {
             EngineEvent::Line(EngineLine::InfoString(s))
                 if s == "got setoption name VerboseMoveStats value true"
         )));
-        let (identity, restarts) = ready(events.into_iter().last().expect("ready"));
-        assert_eq!(restarts, 0);
+        let identity = ready(events.into_iter().last().expect("ready"));
         assert!(identity.show_hidden);
         assert_eq!(identity.kind, EngineKind::Mcts);
         assert!(identity.option("VerboseMoveStats").is_some());
@@ -1465,7 +1380,6 @@ mod tests {
 
         // Toggle on live: subsequent traffic is captured.
         process.set_io_logging(true);
-        assert!(process.io_logging());
         process.send_line("go depth 1").expect("send");
         let events = collect_until(&rx, |e| {
             matches!(e, EngineEvent::Line(EngineLine::BestMove { .. }))
@@ -1529,7 +1443,7 @@ mod tests {
         for (spec, kind) in [(sf, EngineKind::AlphaBeta), (lc0_spec, EngineKind::Mcts)] {
             let (process, rx) = EngineProcess::spawn(spec).expect("worker thread");
             let events = collect_until(&rx, |e| is_ready(e) || matches!(e, EngineEvent::Error(_)));
-            let (identity, _) = ready(events.into_iter().last().expect("ready"));
+            let identity = ready(events.into_iter().last().expect("ready"));
             assert_eq!(identity.kind, kind);
             if kind == EngineKind::Mcts {
                 assert!(identity.show_hidden);

@@ -379,10 +379,7 @@ fn board_editor_metadata_fen_chess960_shortcuts_and_dual_load_workflow() {
         skipped_options: Vec::new(),
     };
     engine_tx
-        .send(EngineEvent::Ready {
-            identity,
-            restarts: 0,
-        })
+        .send(EngineEvent::Ready { identity })
         .expect("send ready");
     controller.borrow_mut().poll_engine(&window);
     let _ = link.take();

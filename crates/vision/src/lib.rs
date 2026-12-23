@@ -15,8 +15,7 @@ mod postprocess;
 mod tiles;
 
 pub use classify::{
-    BoardClassification, DEFAULT_MODEL_FILENAME, DEFAULT_MODEL_REL_PATH, LazyPieceClassifier,
-    PieceClass, PieceClassifier, SquarePredictions,
+    BoardClassification, LazyPieceClassifier, PieceClass, PieceClassifier, SquarePredictions,
 };
 pub use cnn::{LvisModel, NUM_PIECE_CLASSES, softmax_13};
 pub use error::VisionError;
@@ -25,7 +24,7 @@ pub use localize::{BoardCandidate, CheckerboardPolarity, LocalizationResult, loc
 pub use postprocess::{
     BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, FAST_PASTE_MIN_OVERALL_CONFIDENCE,
     OrientationEstimate, PostprocessOptions, RecognitionResult, RepairReason, SideToMoveInference,
-    SquareRecognition, postprocess_classification, postprocess_classification_with_options,
-    recognize_crop, recognize_image, recognize_image_with_options,
+    SquareRecognition, postprocess_classification_with_options, recognize_crop, recognize_image,
+    recognize_image_with_options,
 };
 pub use tiles::{RgbTile, extract_64_tiles};

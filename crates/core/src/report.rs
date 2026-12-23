@@ -30,16 +30,6 @@ pub struct GameReport {
     pub black: SideReport,
 }
 
-impl GameReport {
-    #[must_use]
-    pub const fn side(&self, color: Color) -> &SideReport {
-        match color {
-            Color::White => &self.white,
-            Color::Black => &self.black,
-        }
-    }
-}
-
 /// Accuracy in percent of one move that lost `loss` expected score (`E`, in `[0, 1]`).
 ///
 /// This is Lichess's published curve, which takes the loss in percentage points.
@@ -196,7 +186,7 @@ mod tests {
         mark(&mut tree, 1, &[Nag::DUBIOUS]);
         mark(&mut tree, 2, &[Nag::BLUNDER]);
         mark(&mut tree, 3, &[Nag::GOOD]);
-        mark(&mut tree, 4, &[Nag::EQUAL, Nag::MISTAKE]);
+        mark(&mut tree, 4, &[Nag(10), Nag::MISTAKE]);
         mark(&mut tree, 5, &[Nag::DUBIOUS]);
         // Contradictory marks from another program count once.
         mark(&mut tree, 6, &[Nag::GOOD, Nag::MISTAKE, Nag::BLUNDER]);
@@ -207,8 +197,8 @@ mod tests {
 
         let report = game_report(&tree, &[e(500); 7]).expect("report");
         let counts = |side: &SideReport| (side.inaccuracies, side.mistakes, side.blunders);
-        assert_eq!(counts(report.side(Color::White)), (2, 0, 0));
-        assert_eq!(counts(report.side(Color::Black)), (0, 2, 1));
+        assert_eq!(counts(&report.white), (2, 0, 0));
+        assert_eq!(counts(&report.black), (0, 2, 1));
     }
 
     #[test]

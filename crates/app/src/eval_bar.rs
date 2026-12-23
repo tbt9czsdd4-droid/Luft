@@ -20,9 +20,6 @@ pub enum EvalBarSide {
 }
 
 impl EvalBarSide {
-    /// Every side in menu order.
-    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
-
     /// Menu title.
     #[must_use]
     pub const fn title(self) -> &'static str {

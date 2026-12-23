@@ -638,9 +638,6 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
 }
 
 fn main() -> Result<()> {
-    let _core = luft_core::CRATE_NAME;
-    let _engine_core = luft_engine::core_crate_name();
-
     let startup_args = parse_startup_args(std::env::args_os().skip(1));
     for warning in &startup_args.warnings {
         eprintln!("luft: {warning}");

@@ -1,4 +1,4 @@
-# Handoff: 2026-12-23, M20.11 done, next: M20.12
+# Handoff: 2026-12-23, M20.12 done, next: M20.13
 
 ## First: ask the user about the check of M20.11
 Settings are saved in a new way; nothing should look different. The release version is built.
@@ -10,16 +10,20 @@ Settings are saved in a new way; nothing should look different. The release vers
 Once confirmed, note it in `DECISIONS.md` (M20.11) and remove this section.
 
 ## State
-- **M20: Fix and Slim Down:** M20.1 to M20.11 and M20.14 are done, M20.12 and M20.13 open.
+- **M20: Fix and Slim Down:** all done except M20.13, the last one. After it comes the milestone gate (`AGENTS.md`).
 - **M21: Nibbler Layout** is planned and starts after the user's review of M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
 - **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` is rewritten first (M21.6). `main` is pushed up to M20.10.
-- Tests: 505 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
+- Tests: 504 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
-## Next: M20.12, dead code and checks
-- Tools in `target/m20.10` (not in git):
-  - `check.sh`: formatting, Clippy, and all tests side by side, about 30 s.
-  - Random comparison: old code into `old/` (`git archive`), `build.sh old`, `sync-new.sh`, then `run.sh` for both, `compare.sh`, and `compare-raw.py` (text of `config.toml`).
-  - `menus.py`, `prefs.py` (engines), `prefs-pages.py` (other pages), each with `<scratch folder>`, compare `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`. One at a time: under load they report false differences.
+## Next: M20.13, small comforts
+- **Ask the user first** where recent files are stored (proposal: the last eight in `config.toml`).
+- The warning about skipped games must not disappear by itself.
+- Settings are saved with `ConfigStore::update` (`DECISIONS.md`, M20.11).
+
+## Tools in `target/m20.10` (not in git)
+- `check.sh`: formatting, Clippy, and all tests side by side, about 30 s.
+- Random comparison: old code into `old/` (`git archive`), `build.sh old`, `sync-new.sh`, then `run.sh` for both and `compare.sh`. Clock times in the engine log always differ.
+- `menus.py`, `prefs.py` (engines), `prefs-pages.py` (other pages; give the page 0, 1, or 3 and run them side by side), each with `<scratch folder>`, compare `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`. Not during a build: under load they report false differences.
 
 ## Gotchas
 - The user wants a finished release build whenever there is something to check by eye.
@@ -29,7 +33,6 @@ Once confirmed, note it in `DECISIONS.md` (M20.11) and remove this section.
 - UI checks: `--features dev-mcp`, run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; JSON-RPC at `http://127.0.0.1:<port>/mcp`.
 - File dialogs there: see `App` in `menus.py` (fake `zenity`).
 - Real renderer: `SLINT_BACKEND=winit` in a nested `kwin_wayland --virtual`; give `dbus-run-session` a `--config-file` without service directories.
-- M20.13: the warning about skipped games must not disappear.
 - `/tmp` is a RAM disk: put large builds into `target/`.
 - Tests must not search the real computer for engines (`NoEngineFinder`).
 - Windows checks fixtures out with CRLF.

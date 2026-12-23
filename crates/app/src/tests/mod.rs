@@ -253,7 +253,7 @@ impl EngineRig {
     fn new(name: &str) -> Self {
         init_headless_slint_platform();
         let config_dir = make_temp_test_dir(name);
-        let mut config = ConfigStore::in_memory(config_dir.join("config.toml"));
+        let mut config = ConfigStore::load_from_path(config_dir.join("config.toml"));
         config
             .upsert_engine_profile(EngineProfile {
                 id: "eng".to_owned(),
@@ -339,7 +339,6 @@ impl EngineRig {
                 show_hidden: kind == EngineKind::Mcts,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         });
     }
 

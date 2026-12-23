@@ -59,7 +59,7 @@ fn perf_stress_benchmark() {
     let config_path = std::env::temp_dir().join(format!("luft_bench_{}.toml", std::process::id()));
     let _ = std::fs::remove_file(&config_path);
     let t0 = Instant::now();
-    let config = ConfigStore::in_memory(config_path.clone());
+    let config = ConfigStore::load_from_path(config_path.clone());
     let roots = AssetRoots::discover(config.path());
     let d_roots = t0.elapsed();
 
@@ -277,7 +277,6 @@ fn perf_stress_benchmark() {
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("send ready");
         ctrl.poll_engine(&window);
@@ -360,7 +359,6 @@ fn perf_stress_benchmark() {
                 show_hidden: true,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("send ready");
         ctrl.poll_engine(&window);
@@ -501,7 +499,7 @@ fn live_engine_latency() {
     let stockfish =
         std::env::var("LUFT_TEST_STOCKFISH").unwrap_or_else(|_| "/usr/bin/stockfish".into());
     let dir = make_temp_test_dir("live_latency");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),

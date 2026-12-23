@@ -10,22 +10,11 @@ pub struct RgbTile {
 }
 
 impl RgbTile {
-    /// Construct a tile directly from a row-major RGB8 buffer (`size * size * 3` bytes).
-    pub fn from_rgb(size: u32, rgb: Vec<u8>) -> Result<Self, VisionError> {
-        if size == 0 {
-            return Err(VisionError::InvalidTileSize);
-        }
-        let expected = (size as usize)
-            .checked_mul(size as usize)
-            .and_then(|px| px.checked_mul(3))
-            .ok_or(VisionError::InvalidTileSize)?;
-        if rgb.len() != expected {
-            return Err(VisionError::BufferLengthMismatch {
-                expected,
-                actual: rgb.len(),
-            });
-        }
-        Ok(Self { size, rgb })
+    /// A tile from its `size * size * 3` pixel bytes.
+    #[cfg(test)]
+    pub(crate) fn from_rgb(size: u32, rgb: Vec<u8>) -> Self {
+        assert_eq!(rgb.len(), (size * size * 3) as usize);
+        Self { size, rgb }
     }
 
     /// Width and height of this square tile in pixels.
@@ -38,31 +27,6 @@ impl RgbTile {
     #[must_use]
     pub fn as_rgb(&self) -> &[u8] {
         &self.rgb
-    }
-
-    /// Read RGB triplet at `(x, y)` clamped to tile bounds.
-    #[must_use]
-    pub fn pixel_clamped(&self, x: u32, y: u32) -> [u8; 3] {
-        let cx = x.min(self.size.saturating_sub(1)) as usize;
-        let cy = y.min(self.size.saturating_sub(1)) as usize;
-        let idx = (cy * self.size as usize + cx) * 3;
-        [self.rgb[idx], self.rgb[idx + 1], self.rgb[idx + 2]]
-    }
-
-    /// Mean Rec.601 luminance of the tile in `[0.0, 255.0]`.
-    #[must_use]
-    pub fn mean_luma(&self) -> f32 {
-        if self.rgb.is_empty() {
-            return 0.0;
-        }
-        let mut sum = 0.0_f64;
-        let pixels = self.rgb.len() / 3;
-        for chunk in self.rgb.as_chunks::<3>().0 {
-            sum += 0.299 * f64::from(chunk[0])
-                + 0.587 * f64::from(chunk[1])
-                + 0.114 * f64::from(chunk[2]);
-        }
-        (sum / pixels as f64) as f32
     }
 
     /// Return a horizontally mirrored copy of this RGB8 tile (left <-> right).
@@ -233,5 +197,18 @@ fn composite_rgb(rgba: [u8; 4]) -> [f32; 3] {
             f32::from(rgba[1]) * a + bg,
             f32::from(rgba[2]) * a + bg,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_flip_mirrors_columns_and_is_an_involution() {
+        let tile = RgbTile::from_rgb(2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let mirrored = tile.flipped_horizontal();
+        assert_eq!(mirrored.as_rgb(), [4, 5, 6, 1, 2, 3, 10, 11, 12, 7, 8, 9]);
+        assert_eq!(mirrored.flipped_horizontal(), tile);
     }
 }

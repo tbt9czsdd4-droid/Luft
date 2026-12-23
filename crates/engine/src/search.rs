@@ -56,14 +56,6 @@ pub const ALPHA_BETA_ANALYSIS_DEFAULTS: [(&str, &str); 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SearchId(u64);
 
-impl SearchId {
-    /// Numeric value (for diagnostics and tests).
-    #[must_use]
-    pub const fn raw(self) -> u64 {
-        self.0
-    }
-}
-
 /// How long a search runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchLimit {
@@ -257,35 +249,6 @@ impl SearchRequest {
             return Ok(None);
         };
         Ok(Self::for_threat_position(node, &threat_pos, limit))
-    }
-
-    /// Returns a copy of this request with `searchmoves` trimmed, sorted, and deduplicated.
-    ///
-    /// Non-threat requests automatically update `kind` to [`SearchKind::Restricted`] when
-    /// `searchmoves` is non-empty, or [`SearchKind::Normal`] when empty.
-    #[must_use]
-    pub fn with_searchmoves<I, S>(mut self, moves: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        let mut normalized: Vec<String> = moves
-            .into_iter()
-            .map(Into::into)
-            .map(|m| m.trim().to_owned())
-            .filter(|m| !m.is_empty())
-            .collect();
-        normalized.sort();
-        normalized.dedup();
-        self.searchmoves = normalized;
-        if self.kind != SearchKind::Threat {
-            self.kind = if self.searchmoves.is_empty() {
-                SearchKind::Normal
-            } else {
-                SearchKind::Restricted
-            };
-        }
-        self
     }
 
     /// Returns a copy of this request that reports at least `lines` lines.
@@ -548,10 +511,10 @@ impl SearchMachine {
     /// Feeds one engine event; returns what to send and what to record.
     pub fn handle_event(&mut self, event: &EngineEvent) -> Vec<SearchAction> {
         match event {
-            EngineEvent::Ready { identity, .. } => self.on_ready(identity.clone()),
+            EngineEvent::Ready { identity } => self.on_ready(identity.clone()),
             EngineEvent::Line(line) => self.handle_line(line),
             EngineEvent::Stderr(_) | EngineEvent::IoLog(_) => Vec::new(),
-            EngineEvent::Crashed { .. } | EngineEvent::Error(_) | EngineEvent::Exited(_) => {
+            EngineEvent::Crashed { .. } | EngineEvent::Error(_) | EngineEvent::Exited => {
                 self.on_lost()
             }
         }
@@ -638,8 +601,6 @@ impl SearchMachine {
                                 .retain(|(held, _)| !held.eq_ignore_ascii_case(&name));
                             self.runtime_options.push((name, value));
                         }
-                    } else {
-                        log::warn!("engine does not advertise option {name:?}; not sent");
                     }
                 }
             }
@@ -719,7 +680,6 @@ impl SearchMachine {
 
     fn on_bestmove(&mut self, best: &Option<String>, ponder: &Option<String>) -> Vec<SearchAction> {
         let Some(completed) = self.running.take() else {
-            log::debug!("ignoring bestmove with no running search");
             return Vec::new();
         };
         let finished_naturally = self.desired.as_ref().is_some_and(|d| d.id == completed.id);
@@ -820,12 +780,6 @@ fn sync_chess960_command(
         return None;
     }
     let Some(option) = identity.option(UCI_CHESS960_OPTION) else {
-        if want_960 {
-            log::warn!(
-                "Chess960 position requested, but engine {:?} does not advertise {UCI_CHESS960_OPTION}",
-                identity.name
-            );
-        }
         *applied_chess960 = Some(want_960);
         return None;
     };
@@ -954,8 +908,17 @@ mod tests {
         identity(LC0, EngineKind::Mcts)
     }
 
-    fn ready(identity: EngineIdentity, restarts: u32) -> EngineEvent {
-        EngineEvent::Ready { identity, restarts }
+    fn ready(identity: EngineIdentity) -> EngineEvent {
+        EngineEvent::Ready { identity }
+    }
+
+    /// `request` limited to `moves`, which must be sorted.
+    fn restricted(request: &SearchRequest, moves: &[&str]) -> SearchRequest {
+        SearchRequest {
+            searchmoves: moves.iter().map(|&mv| mv.to_owned()).collect(),
+            kind: SearchKind::Restricted,
+            ..request.clone()
+        }
     }
 
     fn line(text: &str) -> EngineEvent {
@@ -1012,7 +975,7 @@ mod tests {
     /// Ready Stockfish machine with no profile options, running `req`.
     fn running_sf(req: SearchRequest) -> (SearchMachine, SearchId) {
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         let actions = machine.set_desired(Some(req));
         (machine, started(&actions))
     }
@@ -1120,7 +1083,7 @@ mod tests {
         assert_eq!(machine.state(), SearchState::Idle);
         assert!(!machine.is_ready());
 
-        let actions = machine.handle_event(&ready(stockfish(), 0));
+        let actions = machine.handle_event(&ready(stockfish()));
         assert_eq!(
             sends(&actions),
             [
@@ -1247,7 +1210,7 @@ mod tests {
     #[test]
     fn options_are_held_while_running_and_restart_the_search() {
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         // Idle: sent at once, advertised spelling, booleans lower-cased.
         assert_eq!(
             sends(&machine.set_option("uci_showwdl", "True")),
@@ -1290,7 +1253,7 @@ mod tests {
     #[test]
     fn alpha_beta_info_is_dropped_when_stale_or_bounded() {
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         let info = "info depth 10 multipv 1 score cp 30 wdl 100 800 100 pv e7e5";
         assert!(machine.handle_event(&line(info)).is_empty(), "idle");
 
@@ -1343,7 +1306,7 @@ mod tests {
             accept_bounds: true,
             ..SearchConfig::default()
         });
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         machine.set_desired(Some(request(1, "e2e4", Color::Black)));
         let actions = machine.handle_event(&line("info depth 11 score cp 50 lowerbound pv e7e5"));
         let [SearchAction::Info(info)] = actions.as_slice() else {
@@ -1356,7 +1319,7 @@ mod tests {
     #[test]
     fn mcts_output_stays_attributed_to_the_running_search_while_changing() {
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.handle_event(&ready(lc0(), 0));
+        machine.handle_event(&ready(lc0()));
         let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
         machine.set_desired(Some(request(2, "d2d4", Color::Black)));
         assert_eq!(machine.state(), SearchState::Changing);
@@ -1379,7 +1342,7 @@ mod tests {
     #[test]
     fn crash_loses_the_search_and_ready_restores_options_and_search() {
         let mut machine = SearchMachine::new(SearchConfig::default());
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         machine.set_option("MultiPV", "4");
         let first = started(&machine.set_desired(Some(request(1, "e2e4", Color::Black))));
 
@@ -1405,7 +1368,7 @@ mod tests {
         );
         assert!(machine.handle_event(&line("bestmove e7e5")).is_empty());
 
-        let actions = machine.handle_event(&ready(stockfish(), 1));
+        let actions = machine.handle_event(&ready(stockfish()));
         assert_eq!(
             sends(&actions),
             [
@@ -1427,7 +1390,7 @@ mod tests {
             ..SearchConfig::default()
         });
         machine.set_desired(Some(request(1, "e2e4", Color::Black)));
-        let actions = machine.handle_event(&ready(lc0(), 0));
+        let actions = machine.handle_event(&ready(lc0()));
         assert_eq!(
             sends(&actions),
             ["position startpos moves e2e4", "go infinite"]
@@ -1442,7 +1405,7 @@ mod tests {
             exit_code: None,
             restarting: true,
         });
-        let actions = machine.handle_event(&ready(stockfish(), 1));
+        let actions = machine.handle_event(&ready(stockfish()));
         assert!(
             !actions
                 .iter()
@@ -1493,7 +1456,7 @@ mod tests {
         let mut req = request(1, "e2e4", Color::Black);
         req.limit = SearchLimit::Nodes(1500);
         machine.set_desired(Some(req));
-        let actions = machine.handle_event(&ready(lc0(), 0));
+        let actions = machine.handle_event(&ready(lc0()));
         let search = started(&actions);
         assert_eq!(
             sends(&actions)[sends(&actions).len() - 2..],
@@ -1540,7 +1503,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         assert!(machine.identity().is_some());
 
         let actions = machine.set_option("clear hash", "ignored");
@@ -1551,7 +1514,7 @@ mod tests {
             exit_code: Some(1),
             restarting: true,
         });
-        let restart_actions = machine.handle_event(&ready(stockfish(), 1));
+        let restart_actions = machine.handle_event(&ready(stockfish()));
         assert!(
             sends(&restart_actions).is_empty(),
             "button should not replay: {:?}",
@@ -1565,7 +1528,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
 
         // Starting with Standard does not emit a redundant UCI_Chess960=false when default is false.
         let std_req = request(1, "e2e4", Color::Black);
@@ -1614,7 +1577,7 @@ mod tests {
             exit_code: Some(1),
             restarting: true,
         });
-        let restarted = machine.handle_event(&ready(stockfish(), 1));
+        let restarted = machine.handle_event(&ready(stockfish()));
         assert_eq!(
             sends(&restarted),
             [
@@ -1647,7 +1610,7 @@ mod tests {
             profile_options: vec![("UCI_Chess960".to_owned(), "true".to_owned())],
             ..SearchConfig::default()
         });
-        machine.handle_event(&ready(stockfish(), 0));
+        machine.handle_event(&ready(stockfish()));
         let std_req = request(1, "", Color::White);
         let actions = machine.set_desired(Some(std_req));
         assert_eq!(
@@ -1668,7 +1631,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        machine2.handle_event(&ready(no_960_identity, 0));
+        machine2.handle_event(&ready(no_960_identity));
         let fen960 = "rk2r3/pppppppp/8/8/8/8/PPPPPPPP/RK2R3 w AEae - 0 1";
         let tree960 = GameTree::from_fen(fen960, CastlingMode::Chess960).expect("960 tree");
         let req960 = SearchRequest::for_node(&tree960, tree960.root(), SearchLimit::Infinite)
@@ -1716,10 +1679,14 @@ mod tests {
         assert_eq!(req_a.go_command(), "go infinite searchmoves d2d4 e2e4");
 
         // Reordered duplicates normalize identically so set_desired is a no-op.
-        let req_b = SearchRequest::for_node(&tree, tree.root(), SearchLimit::Infinite)
-            .expect("valid")
-            .expect("searchable")
-            .with_searchmoves([" d2d4 ", "e2e4", "d2d4", ""]);
+        let req_b = SearchRequest::for_node_with_searchmoves(
+            &tree,
+            tree.root(),
+            SearchLimit::Infinite,
+            [" d2d4 ", "e2e4", "d2d4", ""],
+        )
+        .expect("valid")
+        .expect("searchable");
         assert_eq!(req_a, req_b);
 
         // Empty or all-illegal searchmoves yields None.
@@ -1769,7 +1736,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        sf.handle_event(&ready(stockfish(), 0));
+        sf.handle_event(&ready(stockfish()));
         let actions = sf.set_desired(Some(req.clone()));
         assert_eq!(
             sends(&actions),
@@ -1801,7 +1768,7 @@ mod tests {
         );
 
         // Changing searchmoves on the same node stops and restarts with the updated list.
-        let req2 = req.clone().with_searchmoves(["g1f3"]);
+        let req2 = restricted(&req, &["g1f3"]);
         assert_eq!(sends(&sf.set_desired(Some(req2))), ["stop"]);
         let restarted = sf.handle_event(&line("bestmove e2e4"));
         assert!(matches!(
@@ -1822,7 +1789,7 @@ mod tests {
             exit_code: Some(1),
             restarting: true,
         });
-        let after_crash = sf.handle_event(&ready(stockfish(), 1));
+        let after_crash = sf.handle_event(&ready(stockfish()));
         assert_eq!(
             sends(&after_crash),
             ["position startpos", "go infinite searchmoves g1f3"]
@@ -1843,7 +1810,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        lc0_machine.handle_event(&ready(lc0(), 0));
+        lc0_machine.handle_event(&ready(lc0()));
         let lc0_start = lc0_machine.set_desired(Some(lc0_req));
         assert_eq!(
             sends(&lc0_start),
@@ -1889,7 +1856,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        sf.handle_event(&ready(stockfish(), 0));
+        sf.handle_event(&ready(stockfish()));
         let start = sf.set_desired(Some(threat_req));
         assert!(matches!(
             start.last(),
@@ -1919,7 +1886,7 @@ mod tests {
             analysis_defaults: false,
             ..SearchConfig::default()
         });
-        sf960.handle_event(&ready(stockfish(), 0));
+        sf960.handle_event(&ready(stockfish()));
         let actions960 = sf960.set_desired(Some(threat960.clone()));
         assert_eq!(
             sends(&actions960),
@@ -1965,7 +1932,7 @@ mod tests {
     fn a_search_that_needs_more_lines_raises_multipv_only_for_itself() {
         let start = |config: SearchConfig, identity: EngineIdentity| {
             let mut machine = SearchMachine::new(config);
-            machine.handle_event(&ready(identity, 0));
+            machine.handle_event(&ready(identity));
             machine
         };
         let profile = |lines: &str| SearchConfig {
@@ -1973,10 +1940,7 @@ mod tests {
             ..SearchConfig::default()
         };
         let normal = request(1, "", Color::White);
-        let pair = normal
-            .clone()
-            .with_searchmoves(["e2e4", "d2d4"])
-            .with_min_multipv(2);
+        let pair = restricted(&normal, &["d2d4", "e2e4"]).with_min_multipv(2);
 
         for identity in [stockfish(), lc0()] {
             let mut machine = start(profile("1"), identity.clone());
@@ -1992,7 +1956,7 @@ mod tests {
             );
 
             // A restarted engine starts with the profile's value again.
-            let actions = machine.handle_event(&ready(identity.clone(), 1));
+            let actions = machine.handle_event(&ready(identity.clone()));
             assert!(sends(&actions).contains(&"setoption name MultiPV value 2"));
 
             // Stopping needs no command by itself; the next normal search gets the old value.

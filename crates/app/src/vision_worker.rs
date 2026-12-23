@@ -161,12 +161,6 @@ impl VisionWorker {
         Self::with_model_resolver(Box::new(locate_vision_model))
     }
 
-    /// Create a worker handle pinned to an explicit `.lvis` model path (useful in tests).
-    #[must_use]
-    pub fn with_model_path(path: PathBuf) -> Self {
-        Self::with_model_resolver(Box::new(move || Some(path.clone())))
-    }
-
     fn with_model_resolver(resolver: ModelPathResolver) -> Self {
         Self {
             tx: None,
@@ -177,18 +171,6 @@ impl VisionWorker {
             latest_request_id: Arc::new(AtomicU64::new(0)),
             model_resolver: Some(resolver),
         }
-    }
-
-    /// True if the most recently submitted recognition request has not yet completed or been cancelled.
-    #[must_use]
-    pub const fn is_in_flight(&self) -> bool {
-        self.active_request_id.is_some()
-    }
-
-    /// ID of the currently active in-flight recognition request, if any.
-    #[must_use]
-    pub const fn active_request_id(&self) -> Option<u64> {
-        self.active_request_id
     }
 
     /// Queue a non-blocking recognition request on the background thread and return its `request_id`.
@@ -592,17 +574,17 @@ mod tests {
     #[test]
     fn worker_stays_idle_until_first_request_then_recognizes_fixture_file_and_bitmap() {
         let mut worker = VisionWorker::with_bundled_assets();
-        assert!(!worker.is_in_flight());
+        assert!(worker.active_request_id.is_none());
         assert!(worker.tx.is_none(), "worker thread must spawn lazily");
 
         // 1. File recognition (first call lazily loads the bundled `.lvis` model).
         let file = fixture_path("cropped_brown_startpos.png");
         let req1 = worker.submit(VisionRequest::RecognizeFile { path: file.clone() });
-        assert!(worker.is_in_flight());
-        assert_eq!(worker.active_request_id(), Some(req1));
+        assert!(worker.active_request_id.is_some());
+        assert_eq!(worker.active_request_id, Some(req1));
 
         let events1 = wait_for_terminal(&mut worker, Duration::from_secs(15));
-        assert!(!worker.is_in_flight());
+        assert!(worker.active_request_id.is_none());
         assert!(
             events1.iter().any(|ev| matches!(
                 ev,
@@ -699,8 +681,9 @@ mod tests {
         );
 
         // Missing model path reports a clear model error.
-        let mut missing_model_worker =
-            VisionWorker::with_model_path(PathBuf::from("/nonexistent/chess_piece_cnn_v1.lvis"));
+        let mut missing_model_worker = VisionWorker::with_model_resolver(Box::new(|| {
+            Some(PathBuf::from("/nonexistent/chess_piece_cnn_v1.lvis"))
+        }));
         let req_model = missing_model_worker.submit(VisionRequest::RecognizeFile {
             path: fixture_path("cropped_brown_startpos.png"),
         });
@@ -725,10 +708,10 @@ mod tests {
 
         // Submit and immediately cancel: worker clears active_request_id and skips stale result.
         let cancelled_id = worker.submit(VisionRequest::RecognizeFile { path: file.clone() });
-        assert_eq!(worker.active_request_id(), Some(cancelled_id));
+        assert_eq!(worker.active_request_id, Some(cancelled_id));
         worker.cancel();
-        assert!(!worker.is_in_flight());
-        assert_eq!(worker.active_request_id(), None);
+        assert!(worker.active_request_id.is_none());
+        assert_eq!(worker.active_request_id, None);
 
         // Immediately submit a fresh request; only the newer request_id should complete.
         let active_id = worker.submit(VisionRequest::RecognizeFile { path: file });

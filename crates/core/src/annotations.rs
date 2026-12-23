@@ -21,20 +21,6 @@ impl Nag {
     pub const INTERESTING: Self = Self(5);
     /// `$6` (`?!`): dubious / questionable move.
     pub const DUBIOUS: Self = Self(6);
-    /// `$10` (`=`): drawish / equal position.
-    pub const EQUAL: Self = Self(10);
-    /// `$14` (`+=`): slight advantage for White.
-    pub const WHITE_SLIGHT: Self = Self(14);
-    /// `$15` (`=+`): slight advantage for Black.
-    pub const BLACK_SLIGHT: Self = Self(15);
-    /// `$16` (`±`): moderate advantage for White.
-    pub const WHITE_MODERATE: Self = Self(16);
-    /// `$17` (`∓`): moderate advantage for Black.
-    pub const BLACK_MODERATE: Self = Self(17);
-    /// `$18` (`+-`): decisive advantage for White.
-    pub const WHITE_DECISIVE: Self = Self(18);
-    /// `$19` (`-+`): decisive advantage for Black.
-    pub const BLACK_DECISIVE: Self = Self(19);
 
     /// Returns true if this NAG is a move-assessment glyph (`$1`–`$6`).
     pub const fn is_move_assessment(self) -> bool {
@@ -190,14 +176,6 @@ impl NodeAnnotations {
         self.comment = comment.into();
     }
 
-    pub fn set_pre_comment(&mut self, pre_comment: impl Into<String>) {
-        self.pre_comment = pre_comment.into();
-    }
-
-    pub fn set_clock(&mut self, clock: Option<String>) {
-        self.clock = clock;
-    }
-
     pub fn set_eval(&mut self, eval: Option<String>) {
         self.eval = eval;
     }
@@ -290,34 +268,34 @@ mod tests {
         assert_eq!(Nag::GOOD.symbol(), Some("!"));
         assert_eq!(Nag::BLUNDER.symbol(), Some("??"));
         assert_eq!(Nag::DUBIOUS.symbol(), Some("?!"));
-        assert_eq!(Nag::WHITE_DECISIVE.symbol(), Some("+-"));
+        assert_eq!(Nag(18).symbol(), Some("+-"));
         assert_eq!(Nag(200).symbol(), None);
 
         let mut ann = NodeAnnotations::default();
         assert!(ann.is_empty());
 
-        ann.add_nag(Nag::WHITE_SLIGHT);
-        ann.add_nag(Nag::WHITE_SLIGHT); // deduplicated
-        assert_eq!(ann.nags, vec![Nag::WHITE_SLIGHT]);
+        ann.add_nag(Nag(14));
+        ann.add_nag(Nag(14)); // deduplicated
+        assert_eq!(ann.nags, vec![Nag(14)]);
 
         // Setting move assessment NAG keeps positional NAGs intact.
         assert_eq!(ann.move_nag(), None);
         ann.set_move_nag(Some(Nag::GOOD), true);
-        assert_eq!(ann.nags, vec![Nag::GOOD, Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.nags, vec![Nag::GOOD, Nag(14)]);
         assert_eq!(ann.move_nag(), Some(Nag::GOOD));
 
         // Replacing move assessment NAG swaps only $1..$6.
         ann.set_move_nag(Some(Nag::MISTAKE), true);
-        assert_eq!(ann.nags, vec![Nag::MISTAKE, Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.nags, vec![Nag::MISTAKE, Nag(14)]);
         assert_eq!(ann.move_nag(), Some(Nag::MISTAKE));
 
         // Toggling the same move NAG removes it while preserving positional NAGs.
         ann.set_move_nag(Some(Nag::MISTAKE), true);
-        assert_eq!(ann.nags, vec![Nag::WHITE_SLIGHT]);
+        assert_eq!(ann.nags, vec![Nag(14)]);
         assert_eq!(ann.move_nag(), None);
 
-        assert!(ann.remove_nag(Nag::WHITE_SLIGHT));
-        assert!(!ann.remove_nag(Nag::WHITE_SLIGHT));
+        assert!(ann.remove_nag(Nag(14)));
+        assert!(!ann.remove_nag(Nag(14)));
         assert!(ann.is_empty());
     }
 

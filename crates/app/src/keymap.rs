@@ -1058,25 +1058,6 @@ impl Keymap {
             .find(|binding| &binding.action == action)
     }
 
-    /// All configured bindings in display order.
-    pub fn bindings(&self) -> &[KeyBinding] {
-        &self.bindings
-    }
-
-    /// Bind (or rebind) `chord` to `action` in `scope`, replacing any existing binding for `chord`.
-    pub fn bind(&mut self, chord: KeyChord, action: Action, scope: ShortcutScope) {
-        if let Some(existing) = self.bindings.iter_mut().find(|b| b.chord == chord) {
-            existing.action = action;
-            existing.scope = scope;
-        } else {
-            self.bindings.push(KeyBinding {
-                chord,
-                action,
-                scope,
-            });
-        }
-    }
-
     /// Remove any binding for `chord`. Returns `true` if a binding was removed.
     pub fn unbind_chord(&mut self, chord: KeyChord) -> bool {
         if let Some(pos) = self.bindings.iter().position(|b| b.chord == chord) {
@@ -1115,7 +1096,7 @@ mod tests {
 
         let keymap = Keymap::default();
         let mut seen = HashSet::new();
-        for binding in keymap.bindings() {
+        for binding in keymap.bindings.iter() {
             assert!(
                 seen.insert(binding.chord),
                 "duplicate shortcut chord in default keymap: {:?}",
@@ -1528,13 +1509,10 @@ mod tests {
     }
 
     #[test]
-    fn bind_rebind_and_unbind_update_keymap() {
+    fn unbinding_a_chord_removes_its_action() {
         let mut keymap = Keymap::default();
         let chord = KeyChord::unmodified(Key::char('f'));
         assert_eq!(keymap.lookup(chord, false), Some(&Action::FlipBoard));
-
-        keymap.bind(chord, Action::ToggleArrows, ShortcutScope::NoTextInput);
-        assert_eq!(keymap.lookup(chord, false), Some(&Action::ToggleArrows));
 
         assert!(keymap.unbind_chord(chord));
         assert_eq!(keymap.lookup(chord, false), None);

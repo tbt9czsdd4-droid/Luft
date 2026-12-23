@@ -3,13 +3,13 @@
 use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
 use shakmaty::{
-    CastlingMode, CastlingSide, Chess, Color, EnPassantMode, FromSetup, Move, Outcome, Piece,
-    Position, PositionErrorKinds, Rank, Role, Square,
+    CastlingMode, CastlingSide, Chess, Color, EnPassantMode, FromSetup, Move, Piece, Position,
+    PositionErrorKinds, Rank, Role, Square,
 };
 use thiserror::Error;
 
 use crate::error::CoreError;
-use crate::fen::{parse_fen, serialize_fen, serialize_fen_with_ep_mode};
+use crate::fen::{parse_fen, serialize_fen};
 
 /// Why a null-move (opponent-threat) position cannot be constructed from a [`PositionState`].
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +54,6 @@ impl MoveRecord {
                 CastlingMode::Chess960 => rook,
             },
         }
-    }
-
-    /// True if this move is a castling move.
-    pub const fn is_castle(&self) -> bool {
-        matches!(self.mv, Move::Castle { .. })
     }
 }
 
@@ -128,10 +123,6 @@ impl PositionState {
         self.chess.fullmoves().get()
     }
 
-    pub fn halfmoves(&self) -> u32 {
-        self.chess.halfmoves()
-    }
-
     pub fn piece_at(&self, square: Square) -> Option<Piece> {
         self.chess.board().piece_at(square)
     }
@@ -165,18 +156,9 @@ impl PositionState {
         self.chess.is_game_over()
     }
 
-    pub fn outcome(&self) -> Outcome {
-        self.chess.outcome()
-    }
-
     /// Serialize this position as a FEN string (using X-FEN/Shredder-FEN when in Chess960 mode).
     pub fn to_fen(&self) -> String {
         serialize_fen(self)
-    }
-
-    /// Serialize this position as a FEN string with an explicit [`EnPassantMode`].
-    pub fn to_fen_with_ep_mode(&self, ep_mode: EnPassantMode) -> String {
-        serialize_fen_with_ep_mode(self, ep_mode)
     }
 
     /// All legal moves from this position.
@@ -391,7 +373,7 @@ mod tests {
         let pos = PositionState::initial();
         assert_eq!(pos.turn(), Color::White);
         assert_eq!(pos.fullmoves(), 1);
-        assert_eq!(pos.halfmoves(), 0);
+        assert_eq!(pos.as_chess().halfmoves(), 0);
         assert_eq!(pos.legal_moves().len(), 20);
         assert!(!pos.is_check());
         assert_eq!(pos.checked_king_square(), None);
@@ -459,8 +441,8 @@ mod tests {
         assert!(pos.is_checkmate());
         assert!(pos.is_game_over());
         assert_eq!(
-            pos.outcome(),
-            Outcome::Known(shakmaty::KnownOutcome::Decisive {
+            pos.as_chess().outcome(),
+            shakmaty::Outcome::Known(shakmaty::KnownOutcome::Decisive {
                 winner: Color::Black
             })
         );
@@ -495,7 +477,6 @@ mod tests {
         assert_eq!(oo_by_dest, oo_by_rook);
 
         let (after_oo, rec) = pos.play(oo_by_dest).expect("play O-O");
-        assert!(rec.is_castle());
         assert_eq!(rec.san, "O-O");
         assert_eq!(rec.uci, "e1g1");
         assert_eq!(rec.from_square(), Square::E1);
@@ -626,7 +607,7 @@ mod tests {
         .expect("valid ep fen");
         let threat = ep_pos.null_move().expect("null move succeeds");
         assert_eq!(threat.turn(), Color::Black);
-        assert_eq!(threat.halfmoves(), 0);
+        assert_eq!(threat.as_chess().halfmoves(), 0);
         assert_eq!(threat.fullmoves(), 3);
         assert_eq!(
             threat.to_fen(),

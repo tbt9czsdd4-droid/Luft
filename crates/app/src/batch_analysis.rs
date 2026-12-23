@@ -697,16 +697,6 @@ impl BatchAnnotationTracker {
         }
     }
 
-    #[must_use]
-    pub const fn plan(&self) -> &BatchPlan {
-        &self.plan
-    }
-
-    #[must_use]
-    pub const fn summary(&self) -> AutoAnnotateSummary {
-        self.summary
-    }
-
     /// Record one completed position result and annotate every affected target move whose required
     /// analyses are now available.
     pub fn on_position_completed(
@@ -992,10 +982,7 @@ mod tests {
             skipped_options: Vec::new(),
         };
         machine
-            .handle_event(&EngineEvent::Ready {
-                identity,
-                restarts: 0,
-            })
+            .handle_event(&EngineEvent::Ready { identity })
             .into_iter()
             .find_map(|a| match a {
                 SearchAction::Started { search, .. } => Some(search),

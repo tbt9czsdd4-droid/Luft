@@ -104,7 +104,7 @@ fn headless_close_guard_prompts_for_unsaved_changes_and_closes_every_window() {
     let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(dir.join("config.toml")),
+        ConfigStore::load_from_path(dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::clone(&requests),
@@ -252,7 +252,7 @@ fn headless_closing_during_a_save_waits_until_the_file_is_written() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(dir.join("config.toml")),
+        ConfigStore::load_from_path(dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(luft::FileIoWorker::new()),
     )));
@@ -294,7 +294,7 @@ fn headless_closing_during_a_save_waits_until_the_file_is_written() {
 fn headless_secondary_windows_are_created_lazily_and_wired_on_first_open() {
     init_headless_slint_platform();
     let dir = make_temp_test_dir("lazy_secondary_windows");
-    let cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     let window = MainWindow::new().expect("create MainWindow");
     let secondary_windows = Rc::new(RefCell::new(SecondaryWindows::default()));
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
@@ -413,7 +413,7 @@ fn headless_background_and_geometry_timers_run_strictly_on_demand() {
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("on_demand_background_timers");
-    let cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     let file_in_flight = Rc::new(RefCell::new(0usize));
     let file_events = Rc::new(RefCell::new(Vec::new()));
     let link_requests = Rc::new(RefCell::new(Vec::new()));
@@ -635,7 +635,7 @@ fn headless_startup_file_loads_in_the_background_and_reports_problems() {
         let window = MainWindow::new().expect("create MainWindow");
         let controller = Rc::new(RefCell::new(UiController::with_sinks(
             HashMap::new(),
-            ConfigStore::in_memory(dir.join("config.toml")),
+            ConfigStore::load_from_path(dir.join("config.toml")),
             Box::new(RecordingClipboard::default()),
             Box::new(luft::FileIoWorker::new()),
         )));
@@ -674,7 +674,7 @@ fn headless_startup_file_loads_in_the_background_and_reports_problems() {
     );
     assert!(!window.get_status_banner_is_error());
     assert_eq!(
-        controller.borrow().state.current_file_path(),
+        controller.borrow().state.store().file_path(),
         Some(good.as_path())
     );
 
@@ -721,7 +721,7 @@ fn headless_dialogs_keep_the_keyboard_away_from_the_comment_behind_them() {
     let window = MainWindow::new().expect("create MainWindow");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(dir.join("config.toml")),
+        ConfigStore::load_from_path(dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),

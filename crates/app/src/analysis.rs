@@ -268,16 +268,6 @@ impl AnalysisCache {
             .and_then(|(n, entry)| (*n == node).then_some(entry))
     }
 
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.nodes.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
-    }
-
     /// Records one analysis action; returns the node whose analysis changed, if any.
     pub fn apply(&mut self, action: &SearchAction) -> Option<NodeId> {
         let engine_kind = self.kind;
@@ -420,13 +410,6 @@ impl AnalysisCache {
     }
 }
 
-/// White-POV score text: `+0.35`, `-1.20`, `0.00`, `#3` (White mates), `#-3` (Black mates);
-/// falls back to the expected score (`E 54%`) when only WDL / Q is known.
-#[must_use]
-pub fn format_score(eval: &Eval) -> Option<String> {
-    format_score_for(eval, Color::White)
-}
-
 /// Score text formatted from `pov`'s point of view (`+0.35` means `pov` is better).
 #[must_use]
 pub fn format_score_for(eval: &Eval, pov: Color) -> Option<String> {
@@ -565,16 +548,6 @@ pub struct AnalysisRowView {
 }
 
 impl AnalysisRowView {
-    /// The principal variation as one line of text (`1. e4 e5 2. Nf3`).
-    #[must_use]
-    pub fn pv_text(&self) -> String {
-        self.moves
-            .iter()
-            .map(|m| m.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     /// UCI moves of the first `plies` displayed moves (all of them for `0`).
     #[must_use]
     pub fn uci_prefix(&self, plies: usize) -> Vec<String> {
@@ -722,27 +695,6 @@ impl SearchFocus {
         !matches!(self, Self::All)
     }
 
-    /// True when focusing on an explicit subset of moves.
-    #[must_use]
-    pub const fn is_focus(&self) -> bool {
-        matches!(self, Self::Focus(_))
-    }
-
-    /// True when excluding a set of moves.
-    #[must_use]
-    pub const fn is_exclude(&self) -> bool {
-        matches!(self, Self::Exclude(_))
-    }
-
-    /// Canonical UCI moves listed in the active Focus or Exclude filter (empty for `All`).
-    #[must_use]
-    pub fn moves(&self) -> &[String] {
-        match self {
-            Self::All => &[],
-            Self::Focus(moves) | Self::Exclude(moves) => moves.as_slice(),
-        }
-    }
-
     /// True when this filter focuses exclusively on `uci` (canonicalized against `position`).
     #[must_use]
     pub fn is_sole_focus(&self, position: &PositionState, uci: &str) -> bool {
@@ -764,28 +716,6 @@ impl SearchFocus {
         } else {
             *self = next;
             Some(true)
-        }
-    }
-
-    /// Add `uci` to the focused subset (switching from `All`/`Exclude` into `Focus([uci])`).
-    ///
-    /// Returns `None` if `uci` is illegal in `position`, `Some(false)` if already present, or
-    /// `Some(true)` if the filter changed.
-    pub fn add_focus(&mut self, position: &PositionState, uci: &str) -> Option<bool> {
-        let canonical = canonicalize_legal_uci(position, uci)?;
-        match self {
-            Self::Focus(moves) => {
-                if moves.contains(&canonical) {
-                    Some(false)
-                } else {
-                    moves.push(canonical);
-                    Some(true)
-                }
-            }
-            Self::All | Self::Exclude(_) => {
-                *self = Self::Focus(vec![canonical]);
-                Some(true)
-            }
         }
     }
 
@@ -990,6 +920,11 @@ mod tests {
     use luft_engine::{EngineLine, SearchConfig, SearchMachine, SearchRequest};
     use luft_engine::{SearchEnd, SearchInfo, SearchVerboseStats, parse_line};
 
+    fn pv_text(row: &AnalysisRowView) -> String {
+        let moves: Vec<&str> = row.moves.iter().map(|m| m.text.as_str()).collect();
+        moves.join(" ")
+    }
+
     /// A started search on the root (White to move).
     fn started(cache: &mut AnalysisCache) -> (NodeId, SearchId) {
         let node = GameTree::new().root();
@@ -1021,10 +956,7 @@ mod tests {
             show_hidden: false,
             skipped_options: Vec::new(),
         };
-        machine.handle_event(&luft_engine::EngineEvent::Ready {
-            identity,
-            restarts: 0,
-        });
+        machine.handle_event(&luft_engine::EngineEvent::Ready { identity });
         let mut ids = Vec::with_capacity(count);
         for i in 0..count {
             let req = SearchRequest::for_node(&tree, node, luft_engine::SearchLimit::Infinite)
@@ -1305,7 +1237,7 @@ mod tests {
             cache.apply(&info(node, search, "info depth 5 score cp 1 pv e2e4")),
             None
         );
-        assert!(cache.is_empty());
+        assert!(cache.nodes.is_empty());
     }
 
     #[test]
@@ -1352,7 +1284,7 @@ mod tests {
         assert_eq!(cache.get(node).expect("analysis").lines.len(), 2);
         // Switching engine kind clears everything.
         cache.set_kind(EngineKind::AlphaBeta);
-        assert!(cache.is_empty());
+        assert!(cache.nodes.is_empty());
     }
 
     #[test]
@@ -1365,23 +1297,23 @@ mod tests {
             .to_white_pov(Color::Black)
         };
         assert_eq!(
-            format_score(&black(UciScore::Cp(35))).as_deref(),
+            format_score_for(&black(UciScore::Cp(35)), Color::White).as_deref(),
             Some("-0.35")
         );
         assert_eq!(
-            format_score(&black(UciScore::Cp(-120))).as_deref(),
+            format_score_for(&black(UciScore::Cp(-120)), Color::White).as_deref(),
             Some("+1.20")
         );
         assert_eq!(
-            format_score(&black(UciScore::Cp(0))).as_deref(),
+            format_score_for(&black(UciScore::Cp(0)), Color::White).as_deref(),
             Some("0.00")
         );
         assert_eq!(
-            format_score(&black(UciScore::Mate(3))).as_deref(),
+            format_score_for(&black(UciScore::Mate(3)), Color::White).as_deref(),
             Some("#-3")
         );
         assert_eq!(
-            format_score(&black(UciScore::Mate(-2))).as_deref(),
+            format_score_for(&black(UciScore::Mate(-2)), Color::White).as_deref(),
             Some("#2")
         );
         let wdl_only = Eval {
@@ -1393,8 +1325,11 @@ mod tests {
             bound: ScoreBound::Exact,
             ..Eval::default()
         };
-        assert_eq!(format_score(&wdl_only).as_deref(), Some("E 70%"));
-        assert_eq!(format_score(&Eval::default()), None);
+        assert_eq!(
+            format_score_for(&wdl_only, Color::White).as_deref(),
+            Some("E 70%")
+        );
+        assert_eq!(format_score_for(&Eval::default(), Color::White), None);
     }
 
     #[test]
@@ -1459,7 +1394,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(rows[0].pv_text(), "1. e4 e5");
+        assert_eq!(pv_text(&rows[0]), "1. e4 e5");
         assert_eq!(rows[0].uci_prefix(1), ["e2e4"]);
         assert_eq!(rows[0].uci_prefix(0), ["e2e4", "e7e5"]);
         assert_eq!(rows[0].uci_prefix(9), ["e2e4", "e7e5"]);
@@ -1539,7 +1474,7 @@ mod tests {
         ));
         // Normal cache is completely untouched!
         assert_eq!(cache.get(root), Some(&normal_snapshot));
-        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.nodes.len(), 1);
         let rest = cache.restricted(root).expect("restricted present");
         assert!(rest.running);
         assert_eq!(
@@ -1609,7 +1544,7 @@ mod tests {
         assert_eq!(cache.get(root), Some(&normal_snapshot));
 
         cache.clear();
-        assert!(cache.is_empty());
+        assert!(cache.nodes.is_empty());
         assert_eq!(cache.get(root), None);
     }
 
@@ -1672,7 +1607,7 @@ mod tests {
         assert_eq!(focus.exclude_move(&start, "notamove"), None);
         assert!(!focus.is_active());
 
-        // Focus only on e4, then add d4 to focus.
+        // Focus only on e4, then on two moves.
         assert_eq!(focus.focus_only(&start, "e2e4"), Some(true));
         assert_eq!(focus.focus_only(&start, "e2e4"), Some(false));
         assert!(focus.is_sole_focus(&start, "e2e4"));
@@ -1680,8 +1615,7 @@ mod tests {
         assert_eq!(focus.banner_label(&start), "Focus: e4");
         assert_eq!(focus.allowed_moves(&start), Some(vec!["e2e4".to_owned()]));
 
-        assert_eq!(focus.add_focus(&start, "d2d4"), Some(true));
-        assert_eq!(focus.add_focus(&start, "d2d4"), Some(false));
+        focus = SearchFocus::Focus(vec!["e2e4".to_owned(), "d2d4".to_owned()]);
         assert!(!focus.is_sole_focus(&start, "e2e4"));
         assert_eq!(focus.banner_label(&start), "Focus: e4, d4");
         assert_eq!(
@@ -1747,7 +1681,7 @@ mod tests {
         .expect("chess960 fen");
         let mut c960_focus = SearchFocus::All;
         assert_eq!(c960_focus.focus_only(&c960, "e1h1"), Some(true));
-        assert_eq!(c960_focus.moves(), &["e1h1".to_owned()]);
+        assert_eq!(c960_focus, SearchFocus::Focus(vec!["e1h1".to_owned()]));
         assert_eq!(c960_focus.banner_label(&c960), "Focus: O-O");
         assert_eq!(format_uci_san(&c960, "e1h1"), "O-O");
     }

@@ -195,11 +195,6 @@ impl Default for EngineProfile {
 }
 
 impl EngineProfile {
-    /// Effective positive node limit, treating `Some(0)` as unlimited (`None`).
-    pub fn effective_node_limit(&self) -> Option<u64> {
-        self.node_limit.filter(|&nodes| nodes > 0)
-    }
-
     /// The profile's UCI options as (name, value) pairs for the engine.
     pub fn uci_option_values(&self) -> Vec<(String, String)> {
         self.uci_options
@@ -239,15 +234,6 @@ impl ScorePov {
     /// Every POV option in Preferences order.
     pub const ALL: [Self; 2] = [Self::White, Self::SideToMove];
 
-    /// Human-readable Preferences label.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::White => "White",
-            Self::SideToMove => "Side to move",
-        }
-    }
-
     /// Concrete display colour for a position where `side_to_move` is to play.
     #[must_use]
     pub const fn display_color(self, side_to_move: Color) -> Color {
@@ -271,16 +257,6 @@ pub enum EvalBarPlacement {
 impl EvalBarPlacement {
     /// Every placement option in Preferences order.
     pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Hidden];
-
-    /// Human-readable Preferences label.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Left => "Left",
-            Self::Right => "Right",
-            Self::Hidden => "Hidden",
-        }
-    }
 
     /// Side of the bar, or `None` while it is hidden.
     #[must_use]
@@ -314,9 +290,6 @@ pub enum OpeningNamePosition {
 }
 
 impl OpeningNamePosition {
-    /// Every position choice in Preferences / View menu order.
-    pub const ALL: [Self; 2] = [Self::AboveMoves, Self::BelowMoves];
-
     /// Human-readable Preferences and View menu label.
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -437,16 +410,6 @@ pub enum BoardCoordinates {
 impl BoardCoordinates {
     /// Every coordinate option in Preferences order.
     pub const ALL: [Self; 3] = [Self::Inside, Self::Outside, Self::None];
-
-    /// Human-readable Preferences label.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Inside => "Inside",
-            Self::Outside => "Outside",
-            Self::None => "Hidden",
-        }
-    }
 }
 
 /// Piece move glide animation speed (`[board].move_animation`).
@@ -467,17 +430,6 @@ pub enum MoveAnimation {
 impl MoveAnimation {
     /// Every animation speed preset in Preferences order.
     pub const ALL: [Self; 4] = [Self::Off, Self::Fast, Self::Normal, Self::Smooth];
-
-    /// Human-readable Preferences label.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Fast => "Fast",
-            Self::Normal => "Normal",
-            Self::Smooth => "Smooth",
-        }
-    }
 
     /// Glide duration for single-ply board transitions (`Duration::ZERO` disables animations).
     #[must_use]
@@ -833,28 +785,23 @@ impl ConfigStore {
     /// Load Luft's config from the resolved OS config path (or `LUFT_CONFIG` override),
     /// always succeeding by falling back to defaults with a warning on any error.
     pub fn load() -> Self {
-        Self::from_load_result(load_config())
+        match resolve_config_path() {
+            Ok(path) => Self::load_from_path(path),
+            Err(err) => Self {
+                config: AppConfig::default(),
+                path: PathBuf::from("config.toml"),
+                broken_file_on_disk: false,
+                startup_warning: Some(format!("Using default config ({err:#})")),
+            },
+        }
     }
 
     /// Load Luft's config from an explicit file `path`, falling back to defaults on any error.
     pub fn load_from_path(path: PathBuf) -> Self {
-        Self::from_load_result(load_config_from_path(&path))
-    }
-
-    /// Create an in-memory default store targeting `path` without touching the filesystem.
-    pub fn in_memory(path: PathBuf) -> Self {
-        Self {
-            config: AppConfig::default(),
-            path,
-            broken_file_on_disk: false,
-            startup_warning: None,
-        }
-    }
-
-    fn from_load_result(result: ConfigLoadResult) -> Self {
+        let result = load_config_from_path(&path);
         Self {
             config: result.config,
-            path: result.path,
+            path,
             broken_file_on_disk: result.broken_file_on_disk,
             startup_warning: result.warning,
         }
@@ -862,10 +809,6 @@ impl ConfigStore {
 
     pub const fn config(&self) -> &AppConfig {
         &self.config
-    }
-
-    pub fn config_mut(&mut self) -> &mut AppConfig {
-        &mut self.config
     }
 
     pub fn path(&self) -> &Path {
@@ -878,15 +821,6 @@ impl ConfigStore {
 
     pub fn startup_warning(&self) -> Option<&str> {
         self.startup_warning.as_deref()
-    }
-
-    /// Persist `self.config` to `self.path`, backing up any previously unparseable file to `.bak` first.
-    ///
-    /// Returns `Ok(Some(backup_path))` when a broken file was backed up before saving.
-    pub fn save(&mut self) -> Result<Option<PathBuf>> {
-        let backup = save_config_to_path(&self.path, &self.config, self.broken_file_on_disk)?;
-        self.broken_file_on_disk = false;
-        Ok(backup)
     }
 
     /// Patch the file on disk via [`patch_config_file`] and update `broken_file_on_disk`.
@@ -1017,19 +951,6 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bak");
     PathBuf::from(os)
-}
-
-/// Load Luft's config from the default resolved path without ever panicking or modifying disk.
-pub fn load_config() -> ConfigLoadResult {
-    match resolve_config_path() {
-        Ok(path) => load_config_from_path(&path),
-        Err(err) => ConfigLoadResult {
-            config: AppConfig::default(),
-            path: PathBuf::from("config.toml"),
-            warning: Some(format!("Using default config ({err:#})")),
-            broken_file_on_disk: false,
-        },
-    }
 }
 
 /// Load Luft's config from `path`, falling back to [`AppConfig::default`] with a warning if
@@ -1552,7 +1473,7 @@ mod tests {
             .active_engine_profile()
             .expect("active engine must exist");
         assert_eq!(active.id, "lc0-bt4");
-        assert_eq!(active.effective_node_limit(), Some(10_000_000));
+        assert_eq!(active.node_limit, Some(10_000_000));
         assert_eq!(active.uci_options["MinibatchSize"].to_uci_value(), "256");
         assert_eq!(
             loaded.config.engines[0].uci_options["UCI_ShowWDL"].to_uci_value(),
@@ -1605,7 +1526,12 @@ some_setting = true
         assert_eq!(loaded.config.engines[1].id, "stockfish-dev-2");
         assert_eq!(loaded.config.engines[0].kind, EngineKindOverride::Auto);
         assert!(loaded.config.engines[0].nibbler_defaults);
-        assert_eq!(loaded.config.engines[0].effective_node_limit(), None);
+        assert_eq!(
+            loaded
+                .config
+                .effective_node_limit_for(&loaded.config.engines[0]),
+            None
+        );
         assert_eq!(
             loaded.config.active_engine.as_deref(),
             Some("stockfish-dev")
@@ -1639,13 +1565,14 @@ some_setting = true
         assert!(!backup_path_for(&path).exists());
 
         // Later explicit save moves/copies broken file to `config.toml.bak` first, then writes valid TOML.
-        store.config_mut().engines.push(EngineProfile {
-            id: "stockfish".to_string(),
-            name: "Stockfish".to_string(),
-            path: PathBuf::from("/usr/bin/stockfish"),
-            ..EngineProfile::default()
-        });
-        let backup = store.save().expect("save must succeed");
+        let backup = store
+            .upsert_engine_profile(EngineProfile {
+                id: "stockfish".to_string(),
+                name: "Stockfish".to_string(),
+                path: PathBuf::from("/usr/bin/stockfish"),
+                ..EngineProfile::default()
+            })
+            .expect("save must succeed");
         let expected_bak = backup_path_for(&path);
         assert_eq!(backup, Some(expected_bak.clone()));
         assert!(!store.broken_file_on_disk());
@@ -1772,7 +1699,7 @@ some_setting = true
 
         let missing = dir.join("new").join("config.toml");
         let mut store = ConfigStore::load_from_path(missing.clone());
-        store.config_mut().engines.push(EngineProfile {
+        store.config.engines.push(EngineProfile {
             id: "sf".to_string(),
             path: PathBuf::from("/usr/bin/stockfish"),
             ..EngineProfile::default()
@@ -1812,7 +1739,7 @@ some_setting = true
         // Broken since startup: the M3.1 rule (back up to `.bak`, then write) still applies.
         let mut store = ConfigStore::load_from_path(path.clone());
         assert!(store.broken_file_on_disk());
-        store.config_mut().engines.push(EngineProfile {
+        store.config.engines.push(EngineProfile {
             id: "sf".to_string(),
             path: PathBuf::from("/usr/bin/stockfish"),
             ..EngineProfile::default()

@@ -27,18 +27,3 @@ pub use search::{
     SearchMachine, SearchRequest, SearchState, SearchVerboseStats, analysis_default_options,
 };
 pub use wake::{EngineWaker, WakePriority};
-
-/// Placeholder verification that `luft-engine` links against `luft-core`.
-pub fn core_crate_name() -> &'static str {
-    luft_core::CRATE_NAME
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn smoke() {
-        assert_eq!(core_crate_name(), "luft-core");
-    }
-}

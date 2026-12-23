@@ -45,9 +45,9 @@ pub use action::Action;
 pub use analysis::{
     AnalysisCache, AnalysisLine, AnalysisRowView, NodeAnalysis, PvMoveView, SearchFocus,
     SearchFocusBannerKind, THREAT_PV_PLIES, canonicalize_legal_uci, format_catch_up_progress,
-    format_count, format_lc0_stats, format_progress, format_san_line, format_score,
-    format_score_for, format_uci_san, project_analysis_rows, san_line_moves, threat_banner_label,
-    threat_position, threat_unavailable_reason,
+    format_count, format_lc0_stats, format_progress, format_san_line, format_score_for,
+    format_uci_san, project_analysis_rows, san_line_moves, threat_banner_label, threat_position,
+    threat_unavailable_reason,
 };
 pub use animation::{
     AnimatedPiece, AnimatedSpriteView, AnimationChange, AnimationPolicy, AnimationTick,
@@ -57,8 +57,8 @@ pub use animation::{
 pub use arrows::{
     ARROW_ALPHA, ARROW_BEST_WIDTH, ARROW_VIEWBOX_SIZE, ArrowClass, ArrowLabel, ArrowLayer,
     ArrowOptions, ArrowShape, ArrowStyle, EngineArrow, HeadLabel, KnightArrowStyle,
-    StyledArrowPath, THREAT_RGB, arrow_layer, arrow_layer_styled, arrow_shape, arrow_shape_styled,
-    engine_arrows, is_knight_move, preview_arrow_layer, single_arrow_path, threat_arrow_path,
+    StyledArrowPath, THREAT_RGB, arrow_layer_styled, arrow_shape_styled, engine_arrows,
+    is_knight_move, preview_arrow_layer, single_arrow_path, threat_arrow_path,
 };
 pub use batch_analysis::{
     BatchAnnotationTracker, BatchAnnotationUpdate, BatchLimitKind, DEPTH_PRESETS, GameAnalysisForm,
@@ -86,7 +86,7 @@ pub use config::{
     DEFAULT_WINDOW_WIDTH, EngineKindOverride, EngineProfile, EvalBarPlacement, GeneralConfig,
     MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_PANEL_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, WindowConfig, backup_path_for,
-    load_config, load_config_from_path, resolve_config_path, save_config_to_path,
+    load_config_from_path, resolve_config_path, save_config_to_path,
 };
 pub use drawings::{
     USER_ARROW_WIDTH, USER_DRAWING_ALPHA, USER_DRAWING_PREVIEW_ALPHA, UserDrawingPath,
@@ -126,9 +126,8 @@ pub use keymap::{
 pub use link_fetch::{
     ChessComCallbackInfo, FetchedLink, HTTP_CONNECT_TIMEOUT, HTTP_REQUEST_TIMEOUT,
     LINK_IMPORT_USER_AGENT, LinkFetchError, LinkImportEvent, LinkImportWorker, MAX_RESPONSE_BYTES,
-    chesscom_archive_url, chesscom_callback_url, fetch_chess_link,
-    find_chesscom_game_pgn_in_archive, lichess_game_export_url, lichess_study_export_url,
-    parse_chesscom_callback_json,
+    chesscom_archive_url, chesscom_callback_url, find_chesscom_game_pgn_in_archive,
+    lichess_game_export_url, lichess_study_export_url, parse_chesscom_callback_json,
 };
 pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
 pub use menu::{
@@ -146,15 +145,14 @@ pub use paste::{
 pub use pgn_store::{GameSummary, PgnStore, SaveToken};
 pub use players::{PlayerLineView, PlayerLinesView, project_player_lines};
 pub use preferences::{
-    HASH_MB_STEPS, PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
+    PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,
     UciOptionsProjection, effective_identity_for_profile, format_cli_args,
     format_engine_node_limit, format_loss, format_node_limit_input, format_visit_share_percent,
     infer_engine_name_from_path, is_hidden_uci_option, nibbler_default_for_option,
     normalize_uci_option_override, option_invalidates_analysis_cache, parse_cli_args,
     parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
     parse_visit_share_percent_input, piece_set_display_name, project_shortcut_cheat_sheet,
-    project_shortcuts_overview, project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
-    step_spin_option,
+    project_shortcuts_overview, project_uci_option_rows, step_hash_mb_bounded, step_spin_option,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
@@ -167,8 +165,8 @@ pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_n
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,
-    Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_openings_dir,
-    locate_vision_model, resolve_board_theme, resolve_piece_set,
+    Rgb, find_board_themes, find_piece_sets, locate_bundled_assets, locate_vision_model,
+    resolve_board_theme, resolve_piece_set,
 };
 pub use vision_worker::{
     VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_fast_paste_summary,

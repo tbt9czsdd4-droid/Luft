@@ -65,9 +65,6 @@ pub enum OpeningError {
 
     #[error("no `.tsv` opening files found in `{path}`")]
     NoTsvFiles { path: PathBuf },
-
-    #[error("line {line}: {reason}")]
-    MalformedLine { line: usize, reason: String },
 }
 
 /// Compute the Polyglot-compatible 64-bit Zobrist hash (`EnPassantMode::Legal`)
@@ -91,18 +88,6 @@ impl OpeningIndex {
         Self {
             entries: HashMap::new(),
         }
-    }
-
-    /// Number of unique indexed opening positions.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns `true` if the index contains no opening positions.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     /// Parse and insert opening entries from a TSV string (`eco\tname\tpgn`, with optional
@@ -130,8 +115,8 @@ impl OpeningIndex {
                 continue;
             }
 
-            match parse_tsv_line(idx + 1, line) {
-                Ok((hash, info)) => {
+            match parse_tsv_line(line) {
+                Some((hash, info)) => {
                     if let std::collections::hash_map::Entry::Vacant(slot) =
                         self.entries.entry(hash)
                     {
@@ -141,35 +126,11 @@ impl OpeningIndex {
                         stats.duplicates += 1;
                     }
                 }
-                Err(_) => {
-                    stats.skipped += 1;
-                }
+                None => stats.skipped += 1,
             }
         }
 
         stats
-    }
-
-    /// Strictly parse a TSV string into a new [`OpeningIndex`], returning an error on the
-    /// first malformed row.
-    pub fn from_tsv_str_strict(tsv: &str) -> Result<Self, OpeningError> {
-        let mut index = Self::new();
-
-        for (idx, raw_line) in tsv.lines().enumerate() {
-            let line = raw_line.trim_end_matches('\r');
-            let line = if idx == 0 {
-                line.trim_start_matches('\u{feff}')
-            } else {
-                line
-            };
-            if line.trim().is_empty() || is_header_line(line) {
-                continue;
-            }
-            let (hash, info) = parse_tsv_line(idx + 1, line)?;
-            index.entries.entry(hash).or_insert(info);
-        }
-
-        Ok(index)
     }
 
     /// Load a single `.tsv` file from disk into this index (lenient per-row parsing).
@@ -295,77 +256,39 @@ fn is_header_line(line: &str) -> bool {
         && third.trim().eq_ignore_ascii_case("pgn")
 }
 
-fn parse_tsv_line(line_num: usize, line: &str) -> Result<(Zobrist64, OpeningInfo), OpeningError> {
-    let mut cols = line.split('\t');
-    let eco = cols
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| OpeningError::MalformedLine {
-            line: line_num,
-            reason: "missing ECO column".to_string(),
-        })?;
-    let name = cols
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| OpeningError::MalformedLine {
-            line: line_num,
-            reason: "missing opening name column".to_string(),
-        })?;
-    let pgn = cols
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| OpeningError::MalformedLine {
-            line: line_num,
-            reason: "missing PGN moves column".to_string(),
-        })?;
-
-    let hash = replay_pgn_to_zobrist(line_num, pgn)?;
-    Ok((
-        hash,
-        OpeningInfo {
-            eco: eco.to_string(),
-            name: name.to_string(),
-            pgn: pgn.to_string(),
-        },
-    ))
+/// The position and opening of one row, or `None` if a column is missing or a move is illegal.
+fn parse_tsv_line(line: &str) -> Option<(Zobrist64, OpeningInfo)> {
+    let mut cols = line.split('\t').map(str::trim);
+    let mut column = || cols.next().filter(|text| !text.is_empty());
+    let (eco, name, pgn) = (column()?, column()?, column()?);
+    let info = OpeningInfo {
+        eco: eco.to_string(),
+        name: name.to_string(),
+        pgn: pgn.to_string(),
+    };
+    Some((replay_pgn_to_zobrist(pgn)?, info))
 }
 
-fn replay_pgn_to_zobrist(line_num: usize, pgn: &str) -> Result<Zobrist64, OpeningError> {
+/// The position after the moves of `pgn`, or `None` if there are none or one is illegal.
+fn replay_pgn_to_zobrist(pgn: &str) -> Option<Zobrist64> {
     let mut pos = Chess::default();
-    let mut played = 0usize;
+    let mut played = false;
 
     for raw_token in pgn.split_ascii_whitespace() {
         let token = strip_move_number(raw_token);
         if token.is_empty() {
             continue;
         }
-        let san =
-            SanPlus::from_ascii(token.as_bytes()).map_err(|_| OpeningError::MalformedLine {
-                line: line_num,
-                reason: format!("invalid SAN token `{token}`"),
-            })?;
-        let mv = san
+        let mv = SanPlus::from_ascii(token.as_bytes())
+            .ok()?
             .san
             .to_move(&pos)
-            .map_err(|_| OpeningError::MalformedLine {
-                line: line_num,
-                reason: format!("illegal SAN move `{token}`"),
-            })?;
+            .ok()?;
         pos.play_unchecked(mv);
-        played += 1;
+        played = true;
     }
 
-    if played == 0 {
-        return Err(OpeningError::MalformedLine {
-            line: line_num,
-            reason: "opening PGN contains no moves".to_string(),
-        });
-    }
-
-    Ok(pos.zobrist_hash(EnPassantMode::Legal))
+    played.then(|| pos.zobrist_hash(EnPassantMode::Legal))
 }
 
 fn strip_move_number(token: &str) -> &str {
@@ -435,8 +358,7 @@ mod tests {
             "expected full Lichess ECO dataset, loaded only {}",
             stats.loaded
         );
-        assert_eq!(index.len(), stats.loaded);
-        assert!(!index.is_empty());
+        assert_eq!(index.entries.len(), stats.loaded);
 
         // Spot-check classic openings across all 5 ECO volumes (A–E).
         let cases = [
@@ -460,8 +382,8 @@ mod tests {
         for (moves, expected_eco, expected_name) in cases {
             let mut tree = GameTree::new();
             let leaf = play_from_root(&mut tree, moves);
-            let info = tree
-                .opening(leaf, &index)
+            let info = index
+                .lookup_tree(&tree, leaf)
                 .unwrap_or_else(|| panic!("expected opening for {moves:?}"));
             assert_eq!(info.eco, expected_eco, "ECO mismatch for {moves:?}");
             assert!(
@@ -493,8 +415,8 @@ mod tests {
         let pos1 = italian_order.node(n1).expect("n1").position();
         let pos2 = bishops_order.node(n2).expect("n2").position();
         assert_eq!(position_zobrist(pos1), position_zobrist(pos2));
-        let opening1 = italian_order.opening(n1, &index).expect("Two Knights");
-        let opening2 = bishops_order.opening(n2, &index).expect("transposed");
+        let opening1 = index.lookup_tree(&italian_order, n1).expect("Two Knights");
+        let opening2 = index.lookup_tree(&bishops_order, n2).expect("transposed");
         assert_eq!(opening1, opening2);
         assert!(opening1.name.contains("Two Knights"));
 
@@ -507,8 +429,8 @@ mod tests {
             &["c4", "e6", "Nc3", "d5", "d4", "Nf6"],
         );
         assert_eq!(
-            qgd.opening(q1, &index),
-            english_transposition.opening(q2, &index)
+            index.lookup_tree(&qgd, q1),
+            index.lookup_tree(&english_transposition, q2)
         );
 
         // EnPassantMode::Legal: double pawn push without a legal EP capture hashes identically
@@ -522,8 +444,8 @@ mod tests {
             position_zobrist(slow_e4_e5.node(e5_slow).expect("slow").position()),
         );
         assert_eq!(
-            direct_e4_e5.opening(e5_direct, &index),
-            slow_e4_e5.opening(e5_slow, &index)
+            index.lookup_tree(&direct_e4_e5, e5_direct),
+            index.lookup_tree(&slow_e4_e5, e5_slow)
         );
 
         // EnPassantMode::Legal: when an EP capture IS legal (e5 pawn can capture f5 via exf6),
@@ -637,7 +559,7 @@ mod tests {
             index.lookup_position(tree_960.node(leaf_960).expect("leaf").position()),
             None
         );
-        assert_eq!(tree_960.opening(leaf_960, &index), None);
+        assert_eq!(index.lookup_tree(&tree_960, leaf_960), None);
 
         // 2. Non-standard Chess960 back rank returns None.
         let pgn_960 = "[Variant \"Chess960\"]\n\
@@ -647,15 +569,15 @@ mod tests {
         let last_960 = parsed_960
             .end_of_line(parsed_960.root())
             .expect("end of line");
-        assert_eq!(parsed_960.opening(last_960, &index), None);
+        assert_eq!(index.lookup_tree(&parsed_960, last_960), None);
 
         // 3. Unmatched custom endgame FEN returns None at root and after moves.
         let mut endgame =
             GameTree::from_fen("8/8/4k3/8/8/4K3/3P4/8 w - - 0 1", CastlingMode::Standard)
                 .expect("endgame fen");
-        assert_eq!(endgame.opening(endgame.root(), &index), None);
+        assert_eq!(index.lookup_tree(&endgame, endgame.root()), None);
         let after_d4 = play_from_root(&mut endgame, &["d4"]);
-        assert_eq!(endgame.opening(after_d4, &index), None);
+        assert_eq!(index.lookup_tree(&endgame, after_d4), None);
 
         // 4. Custom FEN that IS a known opening position is recognized and persists out of book.
         let mut najdorf_fen_tree = GameTree::from_fen(
@@ -663,14 +585,14 @@ mod tests {
             CastlingMode::Standard,
         )
         .expect("najdorf fen");
-        let root_match = najdorf_fen_tree
-            .opening(najdorf_fen_tree.root(), &index)
+        let root_match = index
+            .lookup_tree(&najdorf_fen_tree, najdorf_fen_tree.root())
             .expect("custom Najdorf FEN recognized");
         assert_eq!(root_match.eco, "B90");
         let after_h3 = play_from_root(&mut najdorf_fen_tree, &["h3"]);
         assert_eq!(
-            najdorf_fen_tree
-                .opening(after_h3, &index)
+            index
+                .lookup_tree(&najdorf_fen_tree, after_h3)
                 .map(|o| o.eco.as_str()),
             Some("B90")
         );
@@ -697,23 +619,14 @@ A00\tGarbage SAN\t1. Zz9\n";
         assert_eq!(stats.loaded, 2);
         assert_eq!(stats.duplicates, 1);
         assert_eq!(stats.skipped, 7);
-        assert_eq!(index.len(), 2);
+        assert_eq!(index.entries.len(), 2);
 
         // First entry wins on duplicate position.
         let mut ruy = GameTree::new();
         let leaf = play_from_root(&mut ruy, &["e4", "e5", "Nf3", "Nc6", "Bb5"]);
         assert_eq!(
-            ruy.opening(leaf, &index).map(|o| o.name.as_str()),
+            index.lookup_tree(&ruy, leaf).map(|o| o.name.as_str()),
             Some("Ruy Lopez")
-        );
-
-        // Strict parsing reports exact 1-based line number on the first bad row.
-        let err =
-            OpeningIndex::from_tsv_str_strict("eco\tname\tpgn\nC20\tGood\t1. e4 e5\nBAD_ROW\n")
-                .expect_err("strict parser rejects malformed row");
-        assert!(
-            matches!(err, OpeningError::MalformedLine { line: 3, .. }),
-            "unexpected error: {err:?}"
         );
 
         // Missing directory returns OpeningError::Io.

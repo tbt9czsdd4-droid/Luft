@@ -17,15 +17,15 @@ pub mod tree;
 pub use annotate::{
     AUTO_TAG_COMMAND, AutoAnnotateOptions, AutoAnnotateSummary, ClassificationThresholds,
     DEFAULT_MAX_VARIATION_PLIES, MoveAnnotationOutcome, MoveAssessment, MoveClassification,
-    PositionAnalysis, StripAutoAnnotationsSummary, annotate_move, annotate_nodes, classify_loss,
-    classify_move, eval_for_terminal_position, expected_score_loss, format_auto_note,
-    has_auto_annotations, saved_best_line, strip_auto_annotations,
+    PositionAnalysis, StripAutoAnnotationsSummary, annotate_move, classify_loss, classify_move,
+    eval_for_terminal_position, expected_score_loss, format_auto_note, has_auto_annotations,
+    saved_best_line, strip_auto_annotations,
 };
 pub use annotations::{BoardDrawing, CommentCommand, DrawingColor, Nag, NodeAnnotations};
 pub use chess::{MoveRecord, NullMoveError, PositionState, standard_castle_king_dest};
 pub use draft::{
     CHESS960_POSITION_COUNT, CastlingOption, DraftError, DraftValidationError, PositionDraft,
-    PositionIssue, STANDARD_CHESS960_SP, scharnagl_backrank, scharnagl_sp_from_backrank,
+    scharnagl_backrank, scharnagl_sp_from_backrank,
 };
 pub use error::CoreError;
 pub use eval::{
@@ -45,6 +45,3 @@ pub use shakmaty::{
     Outcome, Piece, Rank, Role, Square,
 };
 pub use tree::{GameNode, GameTree, NodeId};
-
-/// Crate name identifier used for workspace linkage checks.
-pub const CRATE_NAME: &str = "luft-core";

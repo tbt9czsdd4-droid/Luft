@@ -581,7 +581,6 @@ impl BoardPointerController {
 
 #[cfg(test)]
 mod tests {
-    use luft_core::CastlingMode;
 
     use super::*;
 
@@ -743,10 +742,9 @@ mod tests {
         assert!(preview_squares.iter().all(|s| !s.hide_piece));
 
         // Castling hides both landing squares (f1 and g1) and leaves the remaining 62 visible.
-        state.apply(Action::LoadFen {
-            fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        });
+        state.apply(Action::ApplySmartPaste(
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".to_owned(),
+        ));
         let before_castle = state.current_node().id();
         state.apply(Action::PlaySanMove("O-O".to_owned()));
         let after_castle = state.current_node().id();
@@ -936,10 +934,9 @@ mod tests {
         let mut pointer = BoardPointerController::new();
 
         // Load promotion position, flip board, drag a7 -> a8.
-        state.apply(Action::LoadFen {
-            fen: "7k/P7/8/8/8/8/8/7K w - - 0 1".to_string(),
-            castling_mode: CastlingMode::Standard,
-        });
+        state.apply(Action::ApplySmartPaste(
+            "7k/P7/8/8/8/8/8/7K w - - 0 1".to_string(),
+        ));
         state.apply(Action::FlipBoard);
 
         let (a7x, a7y) = square_center_norm(Square::A7, true);

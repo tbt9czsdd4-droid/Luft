@@ -92,13 +92,9 @@ impl PgnStore {
     }
 
     /// Number of games in the store (always at least `1`).
+    #[allow(clippy::len_without_is_empty)] // Never empty.
     pub const fn len(&self) -> usize {
         self.games.len()
-    }
-
-    /// Always `false` since [`PgnStore`] always holds at least one game.
-    pub const fn is_empty(&self) -> bool {
-        self.games.is_empty()
     }
 
     /// True if the store holds more than one game.

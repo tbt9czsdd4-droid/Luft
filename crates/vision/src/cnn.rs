@@ -35,10 +35,7 @@ pub const NUM_PIECE_CLASSES: usize = 13;
 #[derive(Debug, Clone)]
 pub struct LvisModel {
     tile_size: u32,
-    in_channels: usize,
-    num_classes: usize,
     norm_lut: [[f32; 256]; 3],
-    metadata_json: String,
     layers: Vec<Layer>,
     max_activation_len: usize,
 }
@@ -211,7 +208,7 @@ impl LvisModel {
             )));
         }
         let meta_bytes = cursor.read_bytes(meta_len)?;
-        let metadata_json = String::from_utf8(meta_bytes.to_vec()).map_err(|err| {
+        std::str::from_utf8(meta_bytes).map_err(|err| {
             VisionError::InvalidModel(format!("metadata is not valid UTF-8: {err}"))
         })?;
 
@@ -469,10 +466,7 @@ impl LvisModel {
 
         Ok(Self {
             tile_size,
-            in_channels,
-            num_classes,
             norm_lut,
-            metadata_json,
             layers,
             max_activation_len,
         })
@@ -482,30 +476,6 @@ impl LvisModel {
     #[must_use]
     pub const fn tile_size(&self) -> u32 {
         self.tile_size
-    }
-
-    /// Number of input channels (always `3` for RGB).
-    #[must_use]
-    pub const fn in_channels(&self) -> usize {
-        self.in_channels
-    }
-
-    /// Number of output classes (always `13`).
-    #[must_use]
-    pub const fn num_classes(&self) -> usize {
-        self.num_classes
-    }
-
-    /// Number of fused layers in the network.
-    #[must_use]
-    pub fn layer_count(&self) -> usize {
-        self.layers.len()
-    }
-
-    /// Raw UTF-8 JSON metadata string embedded in the model header.
-    #[must_use]
-    pub fn metadata_json(&self) -> &str {
-        &self.metadata_json
     }
 
     /// Allocate a scratch workspace sized for this model.
@@ -683,23 +653,6 @@ impl LvisModel {
         let mut logits = [0.0_f32; NUM_PIECE_CLASSES];
         logits.copy_from_slice(final_buf);
         Ok(logits)
-    }
-
-    /// Run a forward pass on a single RGB tile and return raw logits.
-    pub fn predict_tile_logits(
-        &self,
-        tile: &RgbTile,
-    ) -> Result<[f32; NUM_PIECE_CLASSES], VisionError> {
-        let mut scratch = self.new_scratch();
-        self.forward_tile_logits(tile, &mut scratch)
-    }
-
-    /// Run a forward pass on a single RGB tile and return softmax probabilities.
-    pub fn predict_tile_probs(
-        &self,
-        tile: &RgbTile,
-    ) -> Result<[f32; NUM_PIECE_CLASSES], VisionError> {
-        Ok(softmax_13(self.predict_tile_logits(tile)?))
     }
 }
 
@@ -1101,5 +1054,49 @@ mod tests {
     fn crc32_matches_ieee_standard_check_vector() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_ieee(b""), 0x0000_0000);
+    }
+
+    #[test]
+    fn pure_rust_forward_pass_matches_python_reference_logits() {
+        let bundled_model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/models/chess_piece_cnn_v1.lvis"
+        );
+        let model = LvisModel::from_file(bundled_model).expect("load bundled model");
+        let mut rgb = Vec::with_capacity(48 * 48 * 3);
+        for y in 0..48_u32 {
+            for x in 0..48_u32 {
+                rgb.push(((x * 5) % 256) as u8);
+                rgb.push(((y * 5) % 256) as u8);
+                rgb.push((((x + y) * 3) % 256) as u8);
+            }
+        }
+        let tile = RgbTile::from_rgb(48, rgb);
+        let logits = model
+            .forward_tile_logits(&tile, &mut model.new_scratch())
+            .expect("forward pass");
+
+        // Reference logits computed by `tools/train_vision/format_lvis.py::run_lvis_numpy`.
+        let expected = [
+            5.22688_f32,
+            -0.80297,
+            -1.06394,
+            -1.00168,
+            -0.99139,
+            -0.90043,
+            -0.93485,
+            -0.96603,
+            -0.88686,
+            -1.00667,
+            -1.04566,
+            -0.95787,
+            -0.91008,
+        ];
+        for (i, (&got, &exp)) in logits.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (got - exp).abs() < 1e-4,
+                "class {i}: rust logit {got} differed from python reference {exp}"
+            );
+        }
     }
 }

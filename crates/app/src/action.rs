@@ -16,8 +16,7 @@ use crate::preferences::PreferenceUpdate;
 use crate::retry::AnalysedLines;
 use crate::vision_worker::VisionImageSource;
 use luft_core::{
-    BoardDrawing, CastlingMode, Color, GameTree, Nag, NodeId, PositionState, Role, SkippedGames,
-    Square,
+    BoardDrawing, Color, GameTree, Nag, NodeId, PositionState, Role, SkippedGames, Square,
 };
 use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
 
@@ -70,11 +69,6 @@ pub enum Action {
     CloseGamePicker,
     /// Switch the active game to the 0-based `index` in the in-memory PGN store and close the picker.
     SelectGame(usize),
-    /// Start a new game from a custom FEN (Standard or Chess960).
-    LoadFen {
-        fen: String,
-        castling_mode: CastlingMode,
-    },
     /// Load a validated position from the Board Editor into a new game, explicitly setting
     /// continuous engine analysis on (`analyze: true`) or off (`analyze: false`) and syncing
     /// the main board's orientation to match the editor (`flipped`).
@@ -267,8 +261,6 @@ pub enum Action {
     PlayEngineLine(usize),
     /// Restrict analysis of the current position to only this legal UCI move (`searchmoves`).
     FocusSearchMove(String),
-    /// Add a legal UCI move to the current position's focused `searchmoves` subset.
-    AddFocusSearchMove(String),
     /// Exclude a legal UCI move from analysis of the current position (`searchmoves`).
     ExcludeSearchMove(String),
     /// Quick-exclude the current best candidate move reported by the engine.

@@ -6,8 +6,6 @@
 //! `[%luft ...]` PGN comment command so they survive PGN round-trips and can be stripped in
 //! one action without ever overwriting or deleting user-authored annotations.
 
-use std::collections::HashMap;
-
 use shakmaty::{Color, Move};
 
 use crate::annotations::{CommentCommand, Nag, NodeAnnotations};
@@ -282,7 +280,7 @@ pub struct MoveAnnotationOutcome {
     pub variation_root: Option<NodeId>,
 }
 
-/// Aggregate summary returned by [`annotate_nodes`].
+/// Totals of [`annotate_move`] over several moves.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AutoAnnotateSummary {
     pub annotated_moves: usize,
@@ -462,70 +460,6 @@ pub fn annotate_move(
     let ann = tree.annotations_mut(child_id)?;
     write_auto_tag(ann, &tag);
     Ok(outcome)
-}
-
-/// Auto-annotate a sequence of move nodes (for example `tree.main_line()` or a filtered move
-/// range / single side) using precomputed position analyses keyed by [`NodeId`].
-pub fn annotate_nodes(
-    tree: &mut GameTree,
-    nodes: &[NodeId],
-    analyses: &HashMap<NodeId, PositionAnalysis>,
-    options: &AutoAnnotateOptions,
-) -> Result<AutoAnnotateSummary, CoreError> {
-    let mut summary = AutoAnnotateSummary::default();
-
-    for &node_id in nodes {
-        let parent_id = {
-            let node = tree
-                .node(node_id)
-                .ok_or(CoreError::InvalidNodeId(node_id))?;
-            node.parent()
-        };
-        let Some(parent_id) = parent_id else {
-            continue;
-        };
-
-        let parent_analysis = analyses.get(&parent_id);
-        let child_analysis = analyses.get(&node_id);
-        if parent_analysis.is_none()
-            && child_analysis.is_none()
-            && tree
-                .node(node_id)
-                .and_then(|n| eval_for_terminal_position(n.position()))
-                .is_none()
-        {
-            continue;
-        }
-
-        let outcome = annotate_move(tree, node_id, parent_analysis, child_analysis, options)?;
-        if outcome.eval_added
-            || outcome.nag_added.is_some()
-            || outcome.note_added
-            || outcome.variation_root.is_some()
-            || outcome.assessment.is_some()
-        {
-            summary.annotated_moves += 1;
-        }
-        if outcome.eval_added {
-            summary.evals_added += 1;
-        }
-        if let Some(assess) = outcome.assessment {
-            match assess.classification {
-                MoveClassification::Ok => {}
-                MoveClassification::Inaccuracy => summary.inaccuracies += 1,
-                MoveClassification::Mistake => summary.mistakes += 1,
-                MoveClassification::Blunder => summary.blunders += 1,
-            }
-        }
-        if outcome.note_added {
-            summary.notes_added += 1;
-        }
-        if outcome.variation_root.is_some() {
-            summary.variations_added += 1;
-        }
-    }
-
-    Ok(summary)
 }
 
 /// Returns true if any live node in `tree` carries a Luft auto-annotation tag (`[%luft ...]`).
@@ -1010,11 +944,76 @@ fn remove_auto_note(comment: &mut String, note: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use shakmaty::{CastlingMode, Square};
 
     use super::*;
     use crate::annotations::{BoardDrawing, DrawingColor};
     use crate::pgn::{parse_pgn, serialize_pgn};
+
+    /// Annotates `nodes` one after the other, as a whole-game analysis does.
+    fn annotate_nodes(
+        tree: &mut GameTree,
+        nodes: &[NodeId],
+        analyses: &HashMap<NodeId, PositionAnalysis>,
+        options: &AutoAnnotateOptions,
+    ) -> Result<AutoAnnotateSummary, CoreError> {
+        let mut summary = AutoAnnotateSummary::default();
+
+        for &node_id in nodes {
+            let parent_id = {
+                let node = tree
+                    .node(node_id)
+                    .ok_or(CoreError::InvalidNodeId(node_id))?;
+                node.parent()
+            };
+            let Some(parent_id) = parent_id else {
+                continue;
+            };
+
+            let parent_analysis = analyses.get(&parent_id);
+            let child_analysis = analyses.get(&node_id);
+            if parent_analysis.is_none()
+                && child_analysis.is_none()
+                && tree
+                    .node(node_id)
+                    .and_then(|n| eval_for_terminal_position(n.position()))
+                    .is_none()
+            {
+                continue;
+            }
+
+            let outcome = annotate_move(tree, node_id, parent_analysis, child_analysis, options)?;
+            if outcome.eval_added
+                || outcome.nag_added.is_some()
+                || outcome.note_added
+                || outcome.variation_root.is_some()
+                || outcome.assessment.is_some()
+            {
+                summary.annotated_moves += 1;
+            }
+            if outcome.eval_added {
+                summary.evals_added += 1;
+            }
+            if let Some(assess) = outcome.assessment {
+                match assess.classification {
+                    MoveClassification::Ok => {}
+                    MoveClassification::Inaccuracy => summary.inaccuracies += 1,
+                    MoveClassification::Mistake => summary.mistakes += 1,
+                    MoveClassification::Blunder => summary.blunders += 1,
+                }
+            }
+            if outcome.note_added {
+                summary.notes_added += 1;
+            }
+            if outcome.variation_root.is_some() {
+                summary.variations_added += 1;
+            }
+        }
+
+        Ok(summary)
+    }
 
     fn eval_wdl(win: u16, draw: u16, loss: u16) -> Eval {
         Eval {
@@ -1358,9 +1357,9 @@ mod tests {
             let ann = tree.annotations_mut(f4).expect("f4 ann");
             ann.set_comment("King's Gambit!");
             ann.set_move_nag(Some(Nag::INTERESTING), false);
-            ann.add_nag(Nag::WHITE_SLIGHT);
+            ann.add_nag(Nag(14));
             ann.set_eval(Some("0.15".to_owned()));
-            ann.set_clock(Some("0:05:00".to_owned()));
+            ann.clock = Some("0:05:00".to_owned());
             ann.toggle_drawing(BoardDrawing::from_squares(
                 DrawingColor::Green,
                 Square::F2,
@@ -1370,7 +1369,7 @@ mod tests {
         {
             let ann = tree.annotations_mut(bc5).expect("bc5 ann");
             ann.set_comment("Declining the gambit");
-            ann.add_nag(Nag::EQUAL);
+            ann.add_nag(Nag(10));
         }
         // User already entered a manual variation `(2... exf4 3. Nf3)` at `f4`.
         let user_exf4 = tree.add_san_move(f4, "exf4").expect("manual exf4");
@@ -1401,7 +1400,7 @@ mod tests {
         let f4_ann = tree.annotations(f4).expect("f4");
         assert_eq!(f4_ann.eval.as_deref(), Some("0.15"));
         assert_eq!(f4_ann.move_nag(), Some(Nag::INTERESTING));
-        assert!(f4_ann.nags.contains(&Nag::WHITE_SLIGHT));
+        assert!(f4_ann.nags.contains(&Nag(14)));
         assert_eq!(f4_ann.clock.as_deref(), Some("0:05:00"));
         assert_eq!(f4_ann.drawings.len(), 1);
         assert_eq!(f4_ann.comment, "King's Gambit!\nMistake. Nf3 was best.");
@@ -1412,7 +1411,7 @@ mod tests {
         // variation was NOT duplicated or overwritten!
         let bc5_ann = tree.annotations(bc5).expect("bc5");
         assert_eq!(bc5_ann.move_nag(), Some(Nag::BLUNDER));
-        assert!(bc5_ann.nags.contains(&Nag::EQUAL));
+        assert!(bc5_ann.nags.contains(&Nag(10)));
         assert_eq!(
             bc5_ann.comment,
             "Declining the gambit\nBlunder. exf4 was best."

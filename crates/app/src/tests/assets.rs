@@ -3,11 +3,6 @@
 use super::*;
 
 #[test]
-fn workspace_links() {
-    assert_eq!(luft_core::CRATE_NAME, luft_engine::core_crate_name());
-}
-
-#[test]
 fn every_bundled_piece_set_and_board_texture_loads() {
     let roots = AssetRoots {
         bundled: luft::locate_bundled_assets(),

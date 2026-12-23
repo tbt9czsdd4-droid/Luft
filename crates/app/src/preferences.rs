@@ -368,32 +368,6 @@ pub fn format_visit_share_percent(share: f64) -> String {
     format!("{pct:.1}%")
 }
 
-/// Standard Hash (MB) sizes stepped through in Preferences -> Engines.
-pub const HASH_MB_STEPS: [i64; 10] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
-
-/// Step a Hash (MB) option (`None` = engine default) up (`delta > 0`) or down (`delta < 0`).
-#[must_use]
-pub fn step_hash_mb(current: Option<i64>, delta: i32) -> Option<i64> {
-    if delta == 0 {
-        return current;
-    }
-    match current {
-        None => {
-            if delta > 0 {
-                Some(HASH_MB_STEPS[0])
-            } else {
-                None
-            }
-        }
-        Some(mb) if delta > 0 => HASH_MB_STEPS
-            .iter()
-            .copied()
-            .find(|&step| step > mb)
-            .or_else(|| HASH_MB_STEPS.last().copied()),
-        Some(mb) => HASH_MB_STEPS.iter().rev().copied().find(|&step| step < mb),
-    }
-}
-
 /// Step a Hash (MB) option (`None` = engine default) up (`delta > 0`) or down (`delta < 0`),
 /// respecting optional advertised `[min, max]` bounds.
 #[must_use]
@@ -1102,7 +1076,10 @@ mod tests {
         let sheet = project_shortcut_cheat_sheet(&keymap, false);
         assert_eq!(
             sheet.iter().filter(|r| !r.is_header).count(),
-            keymap.bindings().len()
+            shortcut_catalog()
+                .iter()
+                .filter(|spec| spec.default_chord.is_some())
+                .count()
         );
         assert!(sheet.iter().all(|r| r.action_id != "import_link"));
 
@@ -1278,14 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn hash_stepper_name_inference_and_cache_invalidation_work() {
-        assert_eq!(step_hash_mb(None, -1), None);
-        assert_eq!(step_hash_mb(None, 1), Some(16));
-        assert_eq!(step_hash_mb(Some(16), 1), Some(32));
-        assert_eq!(step_hash_mb(Some(16), -1), None);
-        assert_eq!(step_hash_mb(Some(100), 1), Some(128));
-        assert_eq!(step_hash_mb(Some(100), -1), Some(64));
-
+    fn name_inference_and_cache_invalidation_work() {
         assert_eq!(
             infer_engine_name_from_path(Path::new("/usr/bin/stockfish")),
             Some("Stockfish".to_owned())

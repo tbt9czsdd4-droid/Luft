@@ -112,12 +112,6 @@ impl BoardRect {
         self.y.saturating_add(self.height)
     }
 
-    /// Average `(square_width, square_height)` in pixels.
-    #[must_use]
-    pub fn square_size(self) -> (f32, f32) {
-        (self.width as f32 / 8.0, self.height as f32 / 8.0)
-    }
-
     /// Aspect ratio (`width / height`), or `0.0` if degenerate.
     #[must_use]
     pub fn aspect_ratio(self) -> f32 {
@@ -148,29 +142,5 @@ impl BoardRect {
             });
         }
         Ok(())
-    }
-
-    /// Intersection-over-Union (IoU) in `[0.0, 1.0]` with another rectangle.
-    #[must_use]
-    pub fn iou(self, other: Self) -> f32 {
-        let ix0 = self.x.max(other.x);
-        let iy0 = self.y.max(other.y);
-        let ix1 = self.right().min(other.right());
-        let iy1 = self.bottom().min(other.bottom());
-
-        let inter_w = ix1.saturating_sub(ix0) as u64;
-        let inter_h = iy1.saturating_sub(iy0) as u64;
-        let inter = inter_w * inter_h;
-        if inter == 0 {
-            return 0.0;
-        }
-        let area_a = u64::from(self.width) * u64::from(self.height);
-        let area_b = u64::from(other.width) * u64::from(other.height);
-        let union = area_a + area_b - inter;
-        if union == 0 {
-            0.0
-        } else {
-            inter as f32 / union as f32
-        }
     }
 }

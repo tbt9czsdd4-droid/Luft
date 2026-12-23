@@ -8,7 +8,7 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("search_focus_exclude_workflow");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -73,7 +73,6 @@ fn headless_search_focus_exclude_and_context_menu_workflow() {
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     })
     .expect("send Ready");
     controller.borrow_mut().poll_engine(&window);
@@ -283,7 +282,7 @@ fn headless_search_focus_all_legal_moves_excluded_pauses_and_resumes_on_clear() 
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("search_focus_all_excluded");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -334,10 +333,7 @@ fn headless_search_focus_all_legal_moves_excluded_pauses_and_resumes_on_clear() 
     // Load a 2-legal-move position (`h8g8`, `h8h7`) and start analysis.
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "7k/8/5K2/8/8/8/P7/8 b - - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        },
+        Action::ApplySmartPaste("7k/8/5K2/8/8/8/P7/8 b - - 0 1".to_owned()),
     );
     controller
         .borrow_mut()
@@ -353,7 +349,6 @@ fn headless_search_focus_all_legal_moves_excluded_pauses_and_resumes_on_clear() 
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     })
     .expect("send Ready");
     controller.borrow_mut().poll_engine(&window);
@@ -446,7 +441,7 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
 
     init_headless_slint_platform();
     let dir = make_temp_test_dir("show_threat_workflow");
-    let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+    let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
     cfg_store
         .upsert_engine_profile(EngineProfile {
             id: "sf".to_owned(),
@@ -497,10 +492,9 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
     // Black to move after 1. e4 e5 2. Qh5 Nc6 3. Bc4: White threatens Qxf7#.
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        },
+        Action::ApplySmartPaste(
+            "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3".to_owned(),
+        ),
     );
     let node = controller.borrow().state.current_node_id();
     let tree_len = controller.borrow().state.tree().len();
@@ -524,7 +518,6 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
             show_hidden: false,
             skipped_options: Vec::new(),
         },
-        restarts: 0,
     })
     .expect("send Ready");
     controller.borrow_mut().poll_engine(&window);
@@ -613,10 +606,7 @@ fn headless_show_threat_runs_transient_null_move_search_and_auto_clears() {
     // In check: a non-fatal status note, no threat search.
     controller.borrow_mut().dispatch(
         &window,
-        Action::LoadFen {
-            fen: "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1".to_owned(),
-            castling_mode: CastlingMode::Standard,
-        },
+        Action::ApplySmartPaste("4k3/8/8/8/8/8/4r3/4K3 w - - 0 1".to_owned()),
     );
     let _ = link.take();
     // The shortcut chooses the menu entry, which flips its own check mark before the action is
@@ -667,7 +657,7 @@ fn headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts() {
         (LC0, EngineKind::Mcts, "Lc0 v0.33.0-rc0"),
     ] {
         let dir = make_temp_test_dir("recorded_searchmoves_threat");
-        let mut cfg_store = ConfigStore::in_memory(dir.join("config.toml"));
+        let mut cfg_store = ConfigStore::load_from_path(dir.join("config.toml"));
         cfg_store
             .upsert_engine_profile(EngineProfile {
                 id: "eng".to_owned(),
@@ -714,28 +704,24 @@ fn headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts() {
         wire_ui_callbacks(&window, Rc::clone(&controller));
         controller.borrow_mut().sync_all(&window);
 
-        controller.borrow_mut().dispatch(
-            &window,
-            Action::LoadFen {
-                fen: FEN.to_owned(),
-                castling_mode: CastlingMode::Standard,
-            },
-        );
-        let node = controller.borrow().state.current_node_id();
-        let tree_len = controller.borrow().state.tree().len();
         controller
             .borrow_mut()
-            .dispatch(&window, Action::FocusSearchMove("g7g6".to_owned()));
-        for mv in ["d8e7", "g8h6"] {
-            controller
-                .borrow_mut()
-                .dispatch(&window, Action::AddFocusSearchMove(mv.to_owned()));
+            .dispatch(&window, Action::ApplySmartPaste(FEN.to_owned()));
+        let node = controller.borrow().state.current_node_id();
+        let tree_len = controller.borrow().state.tree().len();
+        // The recording is a search of three moves, which is what is left once all others are excluded.
+        let legal = controller
+            .borrow()
+            .state
+            .current_position()
+            .legal_uci_moves();
+        for uci in legal {
+            if !focused.contains(&uci.as_str()) {
+                controller
+                    .borrow_mut()
+                    .dispatch(&window, Action::ExcludeSearchMove(uci));
+            }
         }
-        assert_eq!(
-            window.get_search_focus_label().as_str(),
-            "Focus: g6, Qe7, Nh6",
-            "{engine_name}"
-        );
         controller
             .borrow_mut()
             .dispatch(&window, Action::ToggleAnalysis);
@@ -750,7 +736,6 @@ fn headless_recorded_stockfish_and_lc0_searchmoves_and_threat_transcripts() {
                 show_hidden: kind == EngineKind::Mcts,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("send Ready");
         controller.borrow_mut().poll_engine(&window);

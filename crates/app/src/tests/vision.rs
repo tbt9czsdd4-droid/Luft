@@ -164,7 +164,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     // Recognition completion opens Board Editor with the recognized draft & orientation
     // without replacing the main window's current game.
     let recognized_fen = "4k3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
-    let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+    let draft = luft_core::PositionDraft::from_fen_smart(recognized_fen, CastlingMode::Standard)
         .expect("valid recognized draft");
     let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
         let sq = Square::ALL[i];
@@ -425,7 +425,7 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
     // 3. Completing crop recognition populates Board Editor with highlights, orientation notice,
     //    thumbnail, and clears busy state.
     let recognized_fen = "4k3/8/8/8/8/2N5/8/4K3 w - - 0 1";
-    let draft = luft_core::PositionDraft::from_fen(recognized_fen, CastlingMode::Standard)
+    let draft = luft_core::PositionDraft::from_fen_smart(recognized_fen, CastlingMode::Standard)
         .expect("recognized draft");
     let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
         let sq = Square::ALL[i];
@@ -751,7 +751,6 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
                 show_hidden: false,
                 skipped_options: Vec::new(),
             },
-            restarts: 0,
         })
         .expect("send Ready");
     controller.borrow_mut().poll_engine(&window);
@@ -946,8 +945,8 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
 
     let make_result =
         |fen: &str, orientation: BoardOrientation, ambiguous: bool, low_sq: Option<Square>| {
-            let draft =
-                luft_core::PositionDraft::from_fen(fen, CastlingMode::Standard).expect("valid fen");
+            let draft = luft_core::PositionDraft::from_fen_smart(fen, CastlingMode::Standard)
+                .expect("valid fen");
             let squares: Box<[SquareRecognition; 64]> = Box::new(std::array::from_fn(|i| {
                 let sq = Square::ALL[i];
                 let cls = PieceClass::from_piece(draft.piece_at(sq));

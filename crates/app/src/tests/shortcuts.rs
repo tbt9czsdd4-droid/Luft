@@ -76,7 +76,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     let controller = Rc::new(RefCell::new(
         UiController::with_sinks(
             pieces,
-            ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+            ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
             Box::new(RecordingClipboard {
                 writes: Rc::clone(&copied),
                 next_read: Rc::clone(&clipboard_content),
@@ -337,7 +337,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     assert!(window.get_game_picker_open());
     window.invoke_game_picker_selected(1);
     assert!(!window.get_game_picker_open());
-    assert_eq!(controller.borrow().state.active_game_index(), 1);
+    assert_eq!(controller.borrow().state.store().active_index(), 1);
     assert_eq!(window.get_game_badge_label().as_str(), "Game 2/2");
     assert_eq!(
         window.get_window_title().as_str(),
@@ -566,14 +566,13 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
 
 #[test]
 fn slint_keys_conversion_covers_every_default_binding_and_special_key() {
-    let keymap = Keymap::default();
-    for binding in keymap.bindings() {
-        let keys = key_chord_to_slint_keys(Some(binding.chord));
+    let defaults = luft::shortcut_catalog().into_iter();
+    for chord in defaults.filter_map(|spec| spec.default_chord) {
+        let keys = key_chord_to_slint_keys(Some(chord));
         assert_ne!(
             keys,
             Keys::default(),
-            "expected non-empty slint::Keys for {:?}",
-            binding.chord
+            "expected non-empty slint::Keys for {chord:?}"
         );
     }
 
@@ -852,7 +851,7 @@ fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
 
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::in_memory(PathBuf::from("test-config.toml")),
+        ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
         Box::new(RecordingClipboard {
             writes: Rc::new(RefCell::new(Vec::new())),
             next_read: Rc::new(RefCell::new(None)),
