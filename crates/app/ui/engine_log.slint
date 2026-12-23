@@ -1,4 +1,4 @@
-import { ListView } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
 
 export struct EngineLogRow {
     timestamp: string,
@@ -132,6 +132,10 @@ export component EngineLogWindow inherits Window {
         } else {
             log-list.content-y = 0px;
         }
+    }
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
     }
 
     log-keys := FocusScope {

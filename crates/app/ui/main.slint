@@ -1,4 +1,4 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { ArrowHeadLabel, BoardArrow } from "preferences.slint";
 export {
     BoardEditorWindow,
@@ -1079,7 +1079,7 @@ export component MainWindow inherits Window {
     callback side-panel-resized();
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
-    // Runs once the panels hidden during the session have their size again.
+    // Some panels hidden during the session take their space only after this (`move-list-resized`).
     changed retry-active => {
         if (!root.retry-active && root.retry-restores-scroll) {
             move-scroll.content-y = root.move-scroll-before-retry;
@@ -1135,7 +1135,15 @@ export component MainWindow inherits Window {
     out property <length> board-y: (content-height - board-size - coord-gutter) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
+    // Row of the current move, and the height of the move list when it was last checked.
+    property <float> current-row-y;
+    property <float> current-row-height;
+    property <length> known-list-height;
+
     public function ensure-move-visible(row-y: float, row-h: float) {
+        root.current-row-y = row-y;
+        root.current-row-height = row-h;
+        root.known-list-height = move-scroll.visible-height;
         if (root.move-list-content-height * 1px <= move-scroll.visible-height) {
             move-scroll.content-y = 0px;
         } else if (row-y * 1px < -move-scroll.content-y) {
@@ -1143,6 +1151,16 @@ export component MainWindow inherits Window {
         } else if ((row-y + row-h) * 1px > -move-scroll.content-y + move-scroll.visible-height) {
             move-scroll.content-y = -((row-y + row-h) * 1px - move-scroll.visible-height);
         }
+    }
+
+    // Panels around the move list come and go, for example the engine pane. A current move that was
+    // in view stays there; a list that was scrolled to other moves is left alone.
+    function move-list-resized() {
+        if (root.current-row-y * 1px <= root.known-list-height - move-scroll.content-y
+            && (root.current-row-y + root.current-row-height) * 1px >= -move-scroll.content-y) {
+            root.ensure-move-visible(root.current-row-y, root.current-row-height);
+        }
+        root.known-list-height = move-scroll.visible-height;
     }
 
     public function remember-move-scroll() {
@@ -1178,6 +1196,9 @@ export component MainWindow inherits Window {
     }
 
     init => {
+        // Luft is always dark. Otherwise, menus and scroll bars follow the desktop, which may be
+        // light. Every window has its own palette.
+        Palette.color-scheme = ColorScheme.dark;
         key-handler.focus();
     }
 
@@ -3584,6 +3605,9 @@ export component MainWindow inherits Window {
                         height: parent.height;
                         content-width: self.visible-width;
                         content-height: Math.max(self.visible-height, root.move-list-content-height * 1px);
+                        changed visible-height => {
+                            root.move-list-resized();
+                        }
 
                         for row in root.move-rows : Rectangle {
                             x: 0px;

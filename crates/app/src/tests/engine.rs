@@ -1420,3 +1420,73 @@ fn headless_revisited_node_keeps_earlier_analysis_until_the_new_search_catches_u
     controller.borrow_mut().stop_all_timers();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn headless_current_move_stays_in_view_when_panels_take_space() {
+    let rig = EngineRig::new("m202_scroll");
+    let window = &rig.window;
+    window.show().expect("show");
+    // Like the event loop: `changed` callbacks run before and while the window is laid out.
+    let repaint = || {
+        slint::platform::update_timers_and_animations();
+        window.window().take_snapshot().expect("repaint");
+    };
+    let scroll = || window.get_move_list_scroll_y();
+    // Asking for the current move again scrolls only if it is out of view.
+    let in_view = || {
+        let before = scroll();
+        let (y, height) = project_move_list(&rig.controller.borrow().state).active_scroll_target();
+        window.invoke_ensure_move_visible(y, height);
+        scroll() == before
+    };
+
+    // The evaluations bring the graph and the report, which take their space after the first paint.
+    let moves: String = (2..=40)
+        .map(|n| match n % 2 {
+            0 => format!("{n}. Nf3 {{ [%eval 0.3] }} Nh6 {{ [%eval 0.4] }} "),
+            _ => format!("{n}. Ng1 {{ [%eval 0.3] }} Ng8 {{ [%eval 0.4] }} "),
+        })
+        .collect();
+    rig.dispatch(Action::ApplySmartPaste(format!(
+        "1. e4 {{ [%eval 0.3] }} f6? {{ [%eval 1.5] Mistake. e5 was best. }} (1... e5) {moves}*"
+    )));
+    rig.dispatch(Action::LastMove);
+    repaint();
+    assert!(in_view(), "last move");
+
+    // Both are hidden during a retry session and come back at its end.
+    rig.dispatch(Action::RetryMistakes(Color::Black));
+    repaint();
+    assert!(window.get_retry_active());
+    rig.dispatch(Action::StopRetry);
+    repaint();
+    assert!(in_view(), "after a retry session");
+
+    // The engine pane opens and grows with the lines the engine reports.
+    let before = scroll();
+    rig.dispatch(Action::ToggleAnalysis);
+    repaint();
+    let with_pane = scroll();
+    assert!(with_pane < before, "{with_pane} {before}");
+    assert!(in_view(), "engine started");
+    rig.ready(EngineKind::AlphaBeta);
+    rig.output("info depth 9 multipv 1 score cp 20 pv g1f3");
+    rig.output("info depth 9 multipv 2 score cp 10 pv e2e3");
+    repaint();
+    assert!(scroll() < with_pane, "{} {with_pane}", scroll());
+    assert!(in_view(), "engine lines");
+
+    // A list that was scrolled to other moves stays there.
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(860.0, 320.0),
+            delta_x: 0.0,
+            delta_y: 5000.0,
+        });
+    repaint();
+    assert_eq!(scroll(), 0.0);
+    rig.output("info depth 9 multipv 3 score cp 0 pv d2d3");
+    repaint();
+    assert_eq!(scroll(), 0.0);
+}

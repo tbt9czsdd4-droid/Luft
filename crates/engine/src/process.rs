@@ -365,16 +365,7 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
         "probing engine `{}` with args {args:?}",
         spec.program.display()
     );
-    let mut child = Command::new(&spec.program)
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| EngineError::Spawn {
-            program: spec.program.clone(),
-            source,
-        })?;
+    let mut child = spawn_engine(&spec.program, &args)?;
     let pid = child.id();
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -448,6 +439,28 @@ fn probe_once(spec: &EngineSpec, show_hidden: bool) -> Result<EngineIdentity, En
 
     terminate(child, Some(stdin), readers, spec.quit_timeout);
     result
+}
+
+/// Starts the engine with stdin, stdout, and stderr piped to Luft.
+fn spawn_engine(program: &Path, args: &[String]) -> Result<Child, EngineError> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Engines are console programs, and Luft has no console they could share: Windows would open
+    // a console window for each of them.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().map_err(|source| EngineError::Spawn {
+        program: program.to_owned(),
+        source,
+    })
 }
 
 /// Formats a `setoption` command; an empty `value` presses a button option.
@@ -673,16 +686,7 @@ impl Worker {
             };
             self.emit_log(UciLogDirection::System, cmd);
         }
-        let mut child = Command::new(&self.spec.program)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|source| EngineError::Spawn {
-                program: self.spec.program.clone(),
-                source,
-            })?;
+        let mut child = spawn_engine(&self.spec.program, &args)?;
 
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(mut stdin), Some(stdout), Some(stderr)) = pipes else {

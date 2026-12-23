@@ -209,6 +209,118 @@ impl luft::EngineLink for RecordingLink {
     }
 }
 
+/// A main window with an engine profile (`MultiPV` 1) whose engine is played by the test.
+struct EngineRig {
+    window: MainWindow,
+    controller: Rc<RefCell<UiController>>,
+    link: RecordingLink,
+    launched: Rc<RefCell<Vec<std::sync::mpsc::Sender<luft_engine::EngineEvent>>>>,
+    config_dir: PathBuf,
+}
+
+impl EngineRig {
+    fn new(name: &str) -> Self {
+        init_headless_slint_platform();
+        let config_dir = make_temp_test_dir(name);
+        let mut config = ConfigStore::in_memory(config_dir.join("config.toml"));
+        config
+            .upsert_engine_profile(EngineProfile {
+                id: "eng".to_owned(),
+                name: "Engine".to_owned(),
+                path: PathBuf::from("/fake/engine"),
+                uci_options: BTreeMap::from([("MultiPV".to_owned(), luft::UciOptionValue::Int(1))]),
+                ..EngineProfile::default()
+            })
+            .expect("add engine");
+        config.set_active_engine("eng").expect("set active");
+        let link = RecordingLink::default();
+        let launched = Rc::new(RefCell::new(Vec::new()));
+        let (link_for_factory, launched_for_factory) = (link.clone(), Rc::clone(&launched));
+        let factory: EngineFactory = Box::new(move |profile| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            launched_for_factory.borrow_mut().push(tx);
+            Ok(EngineSession::with_link(
+                profile,
+                Box::new(link_for_factory.clone()),
+                rx,
+            ))
+        });
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(
+            UiController::with_sinks(
+                HashMap::new(),
+                config,
+                Box::new(RecordingClipboard::default()),
+                Box::new(RecordingFileIo {
+                    requests: Rc::new(RefCell::new(Vec::new())),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+            )
+            .with_engine_factory(factory),
+        ));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        Self {
+            window,
+            controller,
+            link,
+            launched,
+            config_dir,
+        }
+    }
+
+    fn dispatch(&self, action: Action) {
+        self.controller.borrow_mut().dispatch(&self.window, action);
+    }
+
+    fn answer(&self, uci: &str) {
+        self.dispatch(Action::AnswerRetry(uci.to_owned()));
+    }
+
+    /// Passes an event of the engine launched last to the UI.
+    fn event(&self, event: luft_engine::EngineEvent) {
+        let tx = self.launched.borrow().last().expect("engine").clone();
+        tx.send(event).expect("send");
+        self.controller.borrow_mut().poll_engine(&self.window);
+    }
+
+    fn output(&self, line: &str) {
+        self.event(luft_engine::EngineEvent::Line(luft_engine::parse_line(
+            line,
+        )));
+    }
+
+    fn ready(&self, kind: EngineKind) {
+        let option =
+            luft_engine::parse_line("option name MultiPV type spin default 1 min 1 max 256");
+        let luft_engine::EngineLine::Option(option) = option else {
+            panic!("not an option: {option:?}");
+        };
+        self.event(luft_engine::EngineEvent::Ready {
+            identity: EngineIdentity {
+                pid: 1,
+                name: Some("Engine".to_owned()),
+                author: None,
+                kind,
+                options: vec![option],
+                show_hidden: kind == EngineKind::Mcts,
+                skipped_options: Vec::new(),
+            },
+            restarts: 0,
+        });
+    }
+
+    fn feedback(&self) -> String {
+        self.window.get_retry_card().feedback.to_string()
+    }
+}
+
+impl Drop for EngineRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.config_dir);
+    }
+}
+
 fn generate_thousand_game_pgn(count: usize) -> String {
     // Realistic ~40-move (80-ply) annotated game with [%eval], [%clk], and a variation.
     const SAMPLE_MOVES: &str = "\

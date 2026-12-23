@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 export struct BoardArrow {
     commands: string,
@@ -1171,6 +1171,7 @@ export component PreferencesWindow inherits Window {
     }
 
     init => {
+        Palette.color-scheme = ColorScheme.dark;
         pref-keys.focus();
     }
 

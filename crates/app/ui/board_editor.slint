@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 export struct EditorBoardSquare {
     col: int,
@@ -474,6 +474,10 @@ export component BoardEditorWindow inherits Window {
     private property <length> board-size: Math.min(avail-board-w, avail-board-h);
     private property <length> square-size: board-size / 8;
     private property <length> coord-font-size: Math.max(8px, square-size * 0.175);
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
 
     editor-keys := FocusScope {
         width: 100%;
