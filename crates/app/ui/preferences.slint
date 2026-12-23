@@ -862,17 +862,12 @@ export component PreferencesWindow inherits Window {
     callback engine-nibbler-defaults-toggled(bool);
     callback engine-node-limit-submitted(string);
     callback engine-node-limit-preset-selected(int);
-    callback engine-step-threads(int);
-    callback engine-threads-submitted(string);
-    callback engine-step-hash(int);
-    callback engine-hash-submitted(string);
-    callback engine-step-multipv(int);
-    callback engine-multipv-submitted(string);
-    callback engine-syzygy-submitted(string);
+    // The rows for common options pass the name of their option.
+    callback engine-number-stepped(string, int);
+    callback engine-number-submitted(string, string);
+    callback engine-text-submitted(string, string);
     callback engine-browse-syzygy-requested();
-    callback engine-weights-submitted(string);
     callback engine-browse-weights-requested();
-    callback engine-backend-submitted(string);
     callback engine-backend-preset-selected(int);
     callback engine-uci-requery-requested();
     callback engine-uci-filter-changed(string);
@@ -1894,8 +1889,8 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-threads-subtitle;
                                         value-text <=> root.engine-threads-text;
                                         placeholder: root.engine-threads-placeholder;
-                                        stepped(delta) => { root.engine-step-threads(delta); }
-                                        submitted(v) => { root.engine-threads-submitted(v); }
+                                        stepped(delta) => { root.engine-number-stepped("Threads", delta); }
+                                        submitted(v) => { root.engine-number-submitted("Threads", v); }
                                     }
 
                                     if root.engine-show-hash-shortcut : StepperRow {
@@ -1903,8 +1898,8 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-hash-subtitle;
                                         value-text <=> root.engine-hash-text;
                                         placeholder: root.engine-hash-placeholder;
-                                        stepped(delta) => { root.engine-step-hash(delta); }
-                                        submitted(v) => { root.engine-hash-submitted(v); }
+                                        stepped(delta) => { root.engine-number-stepped("Hash", delta); }
+                                        submitted(v) => { root.engine-number-submitted("Hash", v); }
                                     }
 
                                     if root.engine-show-multipv-shortcut : StepperRow {
@@ -1912,8 +1907,8 @@ export component PreferencesWindow inherits Window {
                                         subtitle: root.engine-multipv-subtitle;
                                         value-text <=> root.engine-multipv-text;
                                         placeholder: root.engine-multipv-placeholder;
-                                        stepped(delta) => { root.engine-step-multipv(delta); }
-                                        submitted(v) => { root.engine-multipv-submitted(v); }
+                                        stepped(delta) => { root.engine-number-stepped("MultiPV", delta); }
+                                        submitted(v) => { root.engine-number-submitted("MultiPV", v); }
                                     }
 
                                     if root.engine-show-syzygy-shortcut : VerticalLayout {
@@ -1930,7 +1925,7 @@ export component PreferencesWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 text <=> root.engine-syzygy-text;
                                                 placeholder: "Optional folder containing Syzygy tablebases";
-                                                submitted(v) => { root.engine-syzygy-submitted(v); }
+                                                submitted(v) => { root.engine-text-submitted("SyzygyPath", v); }
                                             }
 
                                             Button {
@@ -1944,7 +1939,7 @@ export component PreferencesWindow inherits Window {
                                                 width: 54px;
                                                 height: 30px;
                                                 label: "Clear";
-                                                clicked => { root.engine-syzygy-submitted(""); }
+                                                clicked => { root.engine-text-submitted("SyzygyPath", ""); }
                                             }
                                         }
                                     }
@@ -1969,7 +1964,7 @@ export component PreferencesWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 text <=> root.engine-weights-text;
                                                 placeholder: "Path to Lc0 neural network weights (.pb.gz)";
-                                                submitted(v) => { root.engine-weights-submitted(v); }
+                                                submitted(v) => { root.engine-text-submitted("WeightsFile", v); }
                                             }
 
                                             Button {
@@ -1983,7 +1978,7 @@ export component PreferencesWindow inherits Window {
                                                 width: 54px;
                                                 height: 30px;
                                                 label: "Clear";
-                                                clicked => { root.engine-weights-submitted(""); }
+                                                clicked => { root.engine-text-submitted("WeightsFile", ""); }
                                             }
                                         }
                                     }
@@ -2002,14 +1997,14 @@ export component PreferencesWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 text <=> root.engine-backend-text;
                                                 placeholder: "Engine default (e.g. cuda-auto, cudnn-auto, blas, eigen, metal)";
-                                                submitted(v) => { root.engine-backend-submitted(v); }
+                                                submitted(v) => { root.engine-text-submitted("Backend", v); }
                                             }
 
                                             Button {
                                                 width: 64px;
                                                 height: 30px;
                                                 label: "Apply";
-                                                clicked => { root.engine-backend-submitted(root.engine-backend-text); }
+                                                clicked => { root.engine-text-submitted("Backend", root.engine-backend-text); }
                                             }
                                         }
 

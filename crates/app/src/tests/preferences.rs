@@ -558,7 +558,7 @@ fn engines_preferences_manage_profiles_send_live_options_and_invalidate_cache() 
     assert!(controller.borrow().analysis.get(root_id).is_some());
 
     // Performance option (`Threads` default 1 -> stepped to 2): sends stop + deferred setoption, keeps cache intact.
-    pref.invoke_engine_step_threads(1);
+    pref.invoke_engine_number_stepped("Threads".into(), 1);
     assert_eq!(pref.get_engine_threads_text().as_str(), "2");
     assert!(
         controller.borrow().analysis.get(root_id).is_some(),
@@ -576,7 +576,7 @@ fn engines_preferences_manage_profiles_send_live_options_and_invalidate_cache() 
     );
 
     // Eval-affecting option (`MultiPV` Nibbler default 3 -> stepped to 4): clears cache and sends live setoption.
-    pref.invoke_engine_step_multipv(1);
+    pref.invoke_engine_number_stepped("MultiPV".into(), 1);
     assert_eq!(pref.get_engine_multipv_text().as_str(), "4");
     assert!(
         controller.borrow().analysis.get(root_id).is_none(),
@@ -608,7 +608,7 @@ fn engines_preferences_manage_profiles_send_live_options_and_invalidate_cache() 
     assert!(!pref.get_engine_show_hash_shortcut());
     assert!(!pref.get_engine_show_multipv_shortcut());
     assert!(pref.get_engine_show_lc0_shortcuts());
-    pref.invoke_engine_weights_submitted(SharedString::from("/nets/bt4.pb.gz"));
+    pref.invoke_engine_text_submitted("WeightsFile".into(), SharedString::from("/nets/bt4.pb.gz"));
     pref.invoke_engine_backend_preset_selected(1); // cuda-auto
     assert_eq!(pref.get_engine_backend_text().as_str(), "cuda-auto");
     pref.invoke_engine_node_limit_preset_selected(4); // 10M
@@ -790,14 +790,14 @@ fn dynamic_uci_options_probe_widgets_filter_reset_and_direct_keyboard_entry() {
     }
 
     // Direct keyboard entry on pinned shortcuts (with suffix and bounds clamping).
-    pref.invoke_engine_threads_submitted(SharedString::from("9999"));
+    pref.invoke_engine_number_submitted("Threads".into(), SharedString::from("9999"));
     assert_eq!(pref.get_engine_threads_text().as_str(), "1024");
-    pref.invoke_engine_hash_submitted(SharedString::from("512 MB"));
+    pref.invoke_engine_number_submitted("Hash".into(), SharedString::from("512 MB"));
     assert_eq!(pref.get_engine_hash_text().as_str(), "512");
-    pref.invoke_engine_multipv_submitted(SharedString::from("5"));
+    pref.invoke_engine_number_submitted("MultiPV".into(), SharedString::from("5"));
     assert_eq!(pref.get_engine_multipv_text().as_str(), "5");
     // Invalid input snaps back to the current valid value.
-    pref.invoke_engine_threads_submitted(SharedString::from("nope"));
+    pref.invoke_engine_number_submitted("Threads".into(), SharedString::from("nope"));
     assert_eq!(pref.get_engine_threads_text().as_str(), "1024");
 
     // Dynamic typed widgets: check, spin (direct typing), string.
@@ -978,6 +978,63 @@ fn engine_options_with_names_in_any_script_are_listed() {
         .map(|row| row.name)
         .collect();
     assert_eq!(names, ["线程数量"]);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn common_option_rows_keep_a_default_value_and_the_list_drops_it() {
+    let dir = make_temp_test_dir("option_rows");
+    let (controller, _window, pref) = open_preferences(
+        &dir,
+        "version = 1\n\n[[engines]]\nid = \"a\"\npath = \"/opt/engine\"\n",
+    );
+    let threads = luft_engine::UciOption {
+        name: "Threads".to_owned(),
+        kind: UciOptionKind::Spin {
+            default: Some(2),
+            min: Some(1),
+            max: Some(8),
+        },
+    };
+    controller.borrow_mut().probe_cache.insert(
+        EngineProbeKey {
+            path: "/opt/engine".into(),
+            args: Vec::new(),
+        },
+        EngineProbeState::Ready(EngineIdentity {
+            pid: 1,
+            name: Some("Engine".to_owned()),
+            author: None,
+            kind: EngineKind::AlphaBeta,
+            options: vec![threads],
+            show_hidden: false,
+            skipped_options: Vec::new(),
+        }),
+    );
+    let saved = || {
+        let ctrl = controller.borrow();
+        let options = &ctrl.config.config().engines[0].uci_options;
+        options.get("Threads").map(ToString::to_string)
+    };
+    let threads = || SharedString::from("Threads");
+
+    // Row for the common option: the default is saved like any other value, and a step below the
+    // smallest value removes it.
+    pref.invoke_engine_number_submitted(threads(), "2".into());
+    assert_eq!(saved().as_deref(), Some("2"));
+    pref.invoke_engine_number_stepped(threads(), -1);
+    assert_eq!(saved().as_deref(), Some("1"));
+    pref.invoke_engine_number_stepped(threads(), -1);
+    assert_eq!(saved(), None);
+
+    // List of all options: the smallest value is the end, and the default is not saved.
+    pref.invoke_engine_uci_spin_stepped(threads(), -1);
+    assert_eq!(saved().as_deref(), Some("1"));
+    pref.invoke_engine_uci_spin_stepped(threads(), -1);
+    assert_eq!(saved().as_deref(), Some("1"));
+    pref.invoke_engine_uci_spin_submitted(threads(), "2".into());
+    assert_eq!(saved(), None);
 
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use luft::{
     Action, AnalysisCache, AnimationPolicy, DrainReport, ENGINE_REPAINT_INTERVAL, EngineProbeKey,
-    EngineProfile, EngineSession, MAX_EVENTS_PER_DRAIN, PreferenceUpdate, UciOptionValue,
-    inferred_engine_kind, nibbler_default_for_option,
+    EngineProfile, EngineSession, MAX_EVENTS_PER_DRAIN, UciOptionValue, inferred_engine_kind,
+    nibbler_default_for_option,
 };
 use luft_core::EngineKind;
 use luft_engine::{BatchEvent, BatchOutcome, SearchLimit, SearchRequest, WakePriority};
 use slint::{Timer, TimerMode};
 
-use super::preferences::uci_option_i64;
+use super::engine_options::uci_option_i64;
 use crate::ui::MainWindow;
 use crate::{
     ActiveMultiPv, BannerAction, BatchBackend, EngineDrain, EngineProbeState, UiController,
@@ -40,7 +40,7 @@ impl UiController {
         if identity.kind == EngineKind::Mcts || identity.option("MultiPV").is_none() {
             return None;
         }
-        let (def, lo, hi) = self.spin_bounds_for(profile, "MultiPV", 1, 256);
+        let (def, lo, hi) = self.spin_bounds_for(profile, "MultiPV");
         let nib = nibbler_default_for_option(&identity, profile, "MultiPV")
             .and_then(|s| s.parse::<i64>().ok());
         let current = uci_option_i64(&profile.uci_options, "MultiPV")
@@ -65,14 +65,8 @@ impl UiController {
         if next == mpv.current {
             return;
         }
-        self.dispatch(
-            window,
-            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
-                profile_id: mpv.profile_id,
-                name: "MultiPV".to_owned(),
-                value: Some(UciOptionValue::Int(next)),
-            }),
-        );
+        let value = Some(UciOptionValue::Int(next));
+        self.set_engine_option(mpv.profile_id, "MultiPV", value, window);
     }
 
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).

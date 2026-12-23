@@ -7,6 +7,7 @@ mod board;
 mod board_editor;
 mod engine;
 mod engine_log;
+mod engine_options;
 mod engine_setup;
 mod game_analysis;
 mod import;
@@ -51,12 +52,13 @@ pub(crate) use assets::{BOARD_SWATCH_MAX_PX, downsample_texture_swatch, load_pie
 pub(crate) use assets::{apply_board_theme, load_configured_pieces};
 #[cfg(test)]
 pub(crate) use board::build_board_squares;
+pub(crate) use engine_options::{set_engine_path, uci_option_string};
 #[cfg(test)]
 pub(crate) use menu::key_chord_to_slint_keys;
 pub(crate) use menu::slint_text_to_key;
 pub(crate) use preferences::{
     ENGINE_NODE_LIMIT_PRESETS, LC0_BACKEND_PRESETS, LOSS_FINE_STEP, NODE_LIMIT_PRESETS,
-    VISIT_SHARE_STEP, find_uci_option, uci_option_i64, uci_option_string,
+    VISIT_SHARE_STEP,
 };
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);

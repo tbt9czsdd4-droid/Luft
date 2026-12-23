@@ -1,22 +1,24 @@
 //! Preferences window contents and persistence.
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use luft::{
     Action, ArrowLabel, ArrowStyle, AssetSource, BoardCoordinates, DrainReport, EngineKindOverride,
     EngineProbeKey, EngineProfile, EvalBarPlacement, KnightArrowStyle, MoveAnimation,
-    OpeningNamePosition, PreferenceUpdate, ScorePov, UciOptionValue,
-    effective_identity_for_profile, format_cli_args, format_engine_node_limit, format_loss,
-    format_node_limit_input, format_visit_share_percent, nibbler_default_for_option,
-    option_invalidates_analysis_cache, piece_set_display_name, preview_arrow_layer,
-    project_uci_option_rows, resolve_board_theme, resolve_piece_set,
+    OpeningNamePosition, PreferenceUpdate, ScorePov, effective_identity_for_profile,
+    format_cli_args, format_engine_node_limit, format_loss, format_node_limit_input,
+    format_visit_share_percent, nibbler_default_for_option, option_invalidates_analysis_cache,
+    piece_set_display_name, preview_arrow_layer, project_uci_option_rows, resolve_board_theme,
+    resolve_piece_set,
 };
 use luft_core::EngineKind;
-use luft_engine::{EngineIdentity, UciOptionKind};
+use luft_engine::EngineIdentity;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use super::assets::{apply_board_theme, load_piece_images};
+use super::engine_options::{
+    find_uci_option, set_uci_option_case_insensitive, uci_option_i64, uci_option_string,
+};
 use super::{slint_color, update_model_in_place};
 use crate::ui::{
     ArrowHeadLabel, BoardArrow, BoardThemeOption, BoardThemeRow, EngineProfileItem, MainWindow,
@@ -140,52 +142,6 @@ fn chunk_board_themes(
         });
     }
     rows
-}
-
-pub(crate) fn find_uci_option<'a>(
-    options: &'a BTreeMap<String, UciOptionValue>,
-    name: &str,
-) -> Option<&'a UciOptionValue> {
-    options
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v)
-}
-
-pub(crate) fn uci_option_i64(
-    options: &BTreeMap<String, UciOptionValue>,
-    name: &str,
-) -> Option<i64> {
-    match find_uci_option(options, name)? {
-        UciOptionValue::Int(n) => Some(*n),
-        UciOptionValue::String(s) => s.trim().parse::<i64>().ok(),
-        UciOptionValue::Bool(_) => None,
-    }
-}
-
-pub(crate) fn uci_option_string(
-    options: &BTreeMap<String, UciOptionValue>,
-    name: &str,
-) -> Option<String> {
-    find_uci_option(options, name).map(ToString::to_string)
-}
-
-fn set_uci_option_case_insensitive(
-    options: &mut BTreeMap<String, UciOptionValue>,
-    name: &str,
-    value: Option<UciOptionValue>,
-) {
-    let existing_keys: Vec<String> = options
-        .keys()
-        .filter(|k| k.eq_ignore_ascii_case(name))
-        .cloned()
-        .collect();
-    for key in existing_keys {
-        options.remove(&key);
-    }
-    if let Some(val) = value {
-        options.insert(name.to_owned(), val);
-    }
 }
 
 impl UiController {
@@ -416,24 +372,6 @@ impl UiController {
             }
             _ => None,
         }
-    }
-
-    pub(crate) fn spin_bounds_for(
-        &self,
-        profile: &EngineProfile,
-        name: &str,
-        fallback_min: i64,
-        fallback_max: i64,
-    ) -> (Option<i64>, i64, i64) {
-        if let Some(identity) = self.discovered_identity_for_profile(profile)
-            && let Some(opt) = identity.option(name)
-            && let UciOptionKind::Spin { default, min, max } = opt.kind
-        {
-            let lo = min.unwrap_or(fallback_min);
-            let hi = max.unwrap_or(fallback_max).max(lo);
-            return (default, lo, hi);
-        }
-        (None, fallback_min, fallback_max)
     }
 
     pub(crate) fn sync_uci_options_list(
@@ -704,8 +642,7 @@ impl UiController {
         pref.set_engine_show_syzygy_shortcut(show_syzygy);
         pref.set_engine_show_lc0_shortcuts(show_lc0);
 
-        let (threads_def, threads_min, threads_max) =
-            self.spin_bounds_for(&profile, "Threads", 1, 512);
+        let (threads_def, threads_min, threads_max) = self.spin_bounds_for(&profile, "Threads");
         let threads_text = uci_option_i64(&profile.uci_options, "Threads")
             .map_or_else(String::new, |n| n.to_string());
         pref.set_engine_threads_text(SharedString::from(threads_text));
@@ -719,7 +656,7 @@ impl UiController {
             None => "CPU worker threads (blank for engine default)".to_owned(),
         }));
 
-        let (hash_def, hash_min, hash_max) = self.spin_bounds_for(&profile, "Hash", 1, 65536);
+        let (hash_def, hash_min, hash_max) = self.spin_bounds_for(&profile, "Hash");
         let hash_text = uci_option_i64(&profile.uci_options, "Hash")
             .map_or_else(String::new, |n| n.to_string());
         pref.set_engine_hash_text(SharedString::from(hash_text));
@@ -733,8 +670,7 @@ impl UiController {
             None => "Transposition table size in MB (alpha-beta)".to_owned(),
         }));
 
-        let (multipv_def, multipv_min, multipv_max) =
-            self.spin_bounds_for(&profile, "MultiPV", 1, 256);
+        let (multipv_def, multipv_min, multipv_max) = self.spin_bounds_for(&profile, "MultiPV");
         let multipv_nib = discovered
             .as_ref()
             .and_then(|id| nibbler_default_for_option(id, &profile, "MultiPV"));

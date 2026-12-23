@@ -154,6 +154,7 @@ pub use preferences::{
     parse_engine_node_limit, parse_loss_input, parse_node_limit, parse_spin_input,
     parse_visit_share_percent_input, piece_set_display_name, project_shortcut_cheat_sheet,
     project_shortcuts_overview, project_uci_option_rows, step_hash_mb, step_hash_mb_bounded,
+    step_spin_option,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};

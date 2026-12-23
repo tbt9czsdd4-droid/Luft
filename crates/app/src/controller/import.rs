@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use luft::{
     Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, PathPickTarget, PreferenceUpdate,
-    UciOptionValue, infer_engine_name_from_path, parse_chess_url, parse_smart_paste,
+    UciOptionValue, parse_chess_url, parse_smart_paste,
 };
 use slint::{Model, SharedString};
 
+use super::engine_options::set_engine_path;
 use crate::ui::{GamePickerItem, MainWindow};
 use crate::{ActiveLinkImport, UiController};
 
@@ -317,13 +318,7 @@ impl UiController {
                         if let Some(mut profile) =
                             self.config.config().engine_by_id(&profile_id).cloned()
                         {
-                            profile.path = path.clone();
-                            if (profile.name.trim().is_empty()
-                                || profile.name.trim() == "New Engine")
-                                && let Some(inferred) = infer_engine_name_from_path(&path)
-                            {
-                                profile.name = inferred;
-                            }
+                            set_engine_path(&mut profile, path);
                             self.dispatch(
                                 window,
                                 Action::UpdatePreference(PreferenceUpdate::UpdateEngineProfile(
@@ -333,28 +328,12 @@ impl UiController {
                         }
                     }
                     PathPickTarget::EngineWeightsFile { profile_id } => {
-                        self.dispatch(
-                            window,
-                            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
-                                profile_id,
-                                name: "WeightsFile".to_owned(),
-                                value: Some(UciOptionValue::String(
-                                    path.to_string_lossy().into_owned(),
-                                )),
-                            }),
-                        );
+                        let value = UciOptionValue::String(path.to_string_lossy().into_owned());
+                        self.set_engine_option(profile_id, "WeightsFile", Some(value), window);
                     }
                     PathPickTarget::EngineSyzygyPath { profile_id } => {
-                        self.dispatch(
-                            window,
-                            Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
-                                profile_id,
-                                name: "SyzygyPath".to_owned(),
-                                value: Some(UciOptionValue::String(
-                                    path.to_string_lossy().into_owned(),
-                                )),
-                            }),
-                        );
+                        let value = UciOptionValue::String(path.to_string_lossy().into_owned());
+                        self.set_engine_option(profile_id, "SyzygyPath", Some(value), window);
                     }
                 },
                 FileIoEvent::Cancelled => {

@@ -1,24 +1,23 @@
-# Handoff: 2026-12-23, M20.9 done, next: M20.10
+# Handoff: 2026-12-23, M20.10 done, next: M20.11
 
 ## State
-- **M20: Fix and Slim Down:** M20.1 to M20.9 and M20.14 are done, M20.10 to M20.13 open.
-- The user confirmed the look of M20.9 (menu bar from one table in `menu.rs`).
+- **M20: Fix and Slim Down:** M20.1 to M20.10 and M20.14 are done, M20.11 to M20.13 open.
+- M20.10 (callbacks through `on!`, options in `controller/engine_options.rs`) should look and behave as before; the user has not confirmed it yet.
 - **M21: Nibbler Layout** is planned and starts after M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
 - **Release v0.1.14 is not published:** `main` is pushed up to `84ae1aa`, without a tag. CI passed on Linux and Windows; macOS never got a machine. The user asked for the release, then stopped: ask before going on. Then `gh run rerun 51242766238`, and when all three pass, push an annotated tag `v0.1.14` on `84ae1aa`; that publishes it.
-- Tests: 500 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
+- Tests: 502 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
-## Next: M20.10, shorter wiring
-- Tools in `target/m20.9` (not in git):
-  - `check.sh`: formatting, Clippy, and all tests side by side, about 35 s.
-  - `menus.py <scratch folder>`: drives the old and the new real app through menus, entries, and shortcuts and compares pictures, config, and files, 55 s. Before changing code, build with `--features dev-mcp` and copy `target/debug/luft` to `bin/luft-dev-before`; afterwards to `bin/luft-dev-after`.
-  - `nested.sh <scratch folder> <command>`: runs a command in a nested KWin and stops it.
-- `target/m20.8` compares all windows without Rust code (`build/debug/ui-compare`). Do not run `assemble.py` there: it overwrites `main.slint`.
+## Next: M20.11, one path for settings
+- Tools in `target/m20.10` (not in git; `old-target` and `new-target` are build caches):
+  - `check.sh`: formatting, Clippy, and all tests side by side, about 45 s.
+  - Random comparison of old and new code: put the old code into `old/` (`git archive`), run `build.sh old` and `sync-new.sh`, then `run.sh <binary> <tree> <log name> [first seed] [seeds] [steps]` for both and `compare.sh <a> <b>`. `gen.py` lists the callbacks.
+  - `menus.py <scratch folder>` (menus, shortcuts, 60 s) and `prefs.py <scratch folder>` (engine options, 40 s) drive `bin/luft-dev-before` and `bin/luft-dev-after`, both built with `--features dev-mcp`. The blinking cursor can differ.
 
 ## Gotchas
 - Known bug for M21.1: in a wide side panel, the curve of the eval graph does not match its dots.
 - Untested on Windows: no console window when an engine starts (M20.2). Untested on Windows and macOS: engine search (M18.8), saving (M20.3), native menu (M20.9), gap above the cards.
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S in the app overwrites the opened file.
-- UI checks: build with `--features dev-mcp`, run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; JSON-RPC at `http://127.0.0.1:<port>/mcp`.
+- UI checks: `--features dev-mcp`, run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; JSON-RPC at `http://127.0.0.1:<port>/mcp`.
 - File dialogs there: unset `DISPLAY` and `WAYLAND_DISPLAY`, point `DBUS_SESSION_BUS_ADDRESS` nowhere, put a fake `zenity` that prints a path first in `PATH`.
 - Real renderer: `SLINT_BACKEND=winit` in a nested `kwin_wayland --virtual`; give `dbus-run-session` a `--config-file` without service directories.
 - M20.13: the warning about skipped games must not disappear.

@@ -9,7 +9,7 @@ use luft::{
 use luft_core::EngineKind;
 use slint::SharedString;
 
-use super::preferences::find_uci_option;
+use super::engine_options::find_uci_option;
 use crate::ui::{FoundEngineItem, MainWindow};
 use crate::{BannerAction, EngineOffer, UiController};
 
@@ -227,8 +227,8 @@ impl UiController {
         {
             return None;
         }
-        let (_, threads_min, threads_max) = self.spin_bounds_for(profile, "Threads", 1, 512);
-        let (_, hash_min, hash_max) = self.spin_bounds_for(profile, "Hash", 1, 65536);
+        let (_, threads_min, threads_max) = self.spin_bounds_for(profile, "Threads");
+        let (_, hash_min, hash_max) = self.spin_bounds_for(profile, "Hash");
         Some(SuggestedSettings {
             threads: suggested.threads.clamp(threads_min, threads_max),
             hash_mb: suggested.hash_mb.clamp(hash_min, hash_max),
@@ -244,14 +244,8 @@ impl UiController {
             return;
         };
         for (name, value) in [("Threads", suggested.threads), ("Hash", suggested.hash_mb)] {
-            self.dispatch(
-                window,
-                Action::UpdatePreference(PreferenceUpdate::SetEngineUciOption {
-                    profile_id: profile.id.clone(),
-                    name: name.to_owned(),
-                    value: Some(UciOptionValue::Int(value)),
-                }),
-            );
+            let value = Some(UciOptionValue::Int(value));
+            self.set_engine_option(profile.id.clone(), name, value, window);
         }
     }
 }

@@ -361,6 +361,24 @@ pub fn step_hash_mb_bounded(
     }
 }
 
+/// Step a number option (`None` = default) up (`delta > 0`) or down (`delta < 0`). Below `min` it
+/// returns to the default, and without a known default the first step up gives `min`.
+#[must_use]
+pub fn step_spin_option(
+    current: Option<i64>,
+    default: Option<i64>,
+    delta: i32,
+    min: i64,
+    max: i64,
+) -> Option<i64> {
+    let next = match current.or(default) {
+        Some(value) => value.saturating_add(i64::from(delta)),
+        None if delta > 0 => min,
+        None => return None,
+    };
+    (next >= min).then(|| next.min(max))
+}
+
 /// Parse a user-typed integer for a `StepperRow` or UCI `spin` option.
 ///
 /// - Empty text or `"default"` (case-insensitive) -> `Ok(None)` (clear override).
@@ -1170,6 +1188,20 @@ mod tests {
         assert_eq!(format_engine_node_limit(None), "");
         assert_eq!(format_engine_node_limit(Some(0)), "unlimited");
         assert_eq!(format_engine_node_limit(Some(5_000_000)), "5M");
+    }
+
+    #[test]
+    fn number_options_step_from_the_default_and_back_to_it() {
+        let step = |current, default, delta| step_spin_option(current, default, delta, 1, 8);
+        assert_eq!(step(Some(4), Some(1), 1), Some(5));
+        assert_eq!(step(Some(8), Some(1), 1), Some(8));
+        assert_eq!(step(Some(1), Some(1), -1), None);
+        // Without an own value, the default is the starting point.
+        assert_eq!(step(None, Some(3), 1), Some(4));
+        assert_eq!(step(None, Some(3), -1), Some(2));
+        assert_eq!(step(None, Some(1), -1), None);
+        assert_eq!(step(None, None, 1), Some(1));
+        assert_eq!(step(None, None, -1), None);
     }
 
     #[test]
