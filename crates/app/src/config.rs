@@ -7,7 +7,7 @@
 //! Broken or unreadable config files never crash Luft: startup falls back to
 //! safe defaults with a clear warning without modifying the user's file, and
 //! any later save backs up the broken file to `config.toml.bak` first before
-//! writing atomically via a sibling temporary file.
+//! replacing it safely (`atomic_write.rs`, which also follows symbolic links).
 //!
 //! Runtime changes (e.g. the Engine menu's profile switch) re-read the file and patch only
 //! the changed key via `toml_edit` ([`patch_config_file`]), so comments and edits made while
@@ -16,10 +16,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -29,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::animation::DEFAULT_MOVE_ANIMATION_DURATION;
 use crate::arrows::{ArrowLabel, ArrowOptions, ArrowStyle, KnightArrowStyle};
+use crate::atomic_write::write_atomically;
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::Keymap;
 use crate::themes::{DEFAULT_BOARD_THEME, DEFAULT_PIECE_SET};
@@ -52,8 +52,6 @@ pub const MAX_WINDOW_WIDTH: u32 = 16_384;
 pub const MAX_WINDOW_HEIGHT: u32 = 16_384;
 /// Minimum side panel width in logical pixels (matches `min-panel-width` in `main.slint`).
 pub const MIN_PANEL_WIDTH: u32 = 260;
-
-static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Manual engine kind override stored in an [`EngineProfile`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1457,7 +1455,7 @@ pub fn save_config_to_path(
         None
     };
 
-    write_atomically(path, &serialized)?;
+    write_config_file(path, &serialized)?;
     Ok(backup_created)
 }
 
@@ -1507,7 +1505,7 @@ pub fn patch_config_file(
 
     edit(&mut doc);
     let patched = doc.to_string();
-    write_atomically(path, &patched)?;
+    write_config_file(path, &patched)?;
     Ok((None, toml::from_str::<AppConfig>(&patched).is_err()))
 }
 
@@ -1684,48 +1682,14 @@ fn normalize_unit_float(value: &mut f64, default: f64, name: &str, warnings: &mu
     }
 }
 
-/// Write `contents` to a sibling temporary file and rename it over `path`.
-fn write_atomically(path: &Path, contents: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create config directory `{}`", parent.display()))?;
-
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("config.toml");
-    let seq = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(
-        ".{file_name}.luft-tmp-{}-{seq}",
-        std::process::id()
-    ));
-
-    let write_result = (|| -> Result<()> {
-        let mut file = File::create(&tmp_path).with_context(|| {
-            format!(
-                "failed to create temporary config file `{}`",
-                tmp_path.display()
-            )
-        })?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("failed to write config `{}`", path.display()))?;
-        file.flush()
-            .with_context(|| format!("failed to flush config `{}`", path.display()))?;
-        drop(file);
-
-        fs::rename(&tmp_path, path)
-            .with_context(|| format!("failed to replace config `{}`", path.display()))?;
-        Ok(())
-    })();
-
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
+/// Write the config file safely (see [`write_atomically`]) and create its folder if needed.
+fn write_config_file(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create config directory `{}`", parent.display()))?;
     }
-
-    write_result
+    write_atomically(path, contents)
+        .with_context(|| format!("failed to write config `{}`", path.display()))
 }
 
 fn slugify_id(raw: &str) -> String {
@@ -1748,10 +1712,13 @@ fn slugify_id(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
 
     fn unique_temp_dir(label: &str) -> PathBuf {
-        let seq = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
             "luft_m31_test_{}_{seq}_{label}",
             std::process::id()
@@ -2058,6 +2025,43 @@ some_setting = true
         assert_eq!(reloaded.warning, None);
         assert_eq!(reloaded.config.engines.len(), 2);
         assert_eq!(reloaded.config.active_engine.as_deref(), Some("lc0"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `config.toml` that lives in another folder, as in a dotfiles repository.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_file_is_changed_where_it_really_is() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = unique_temp_dir("linked");
+        fs::create_dir_all(dir.join("dotfiles")).expect("create dotfiles dir");
+        fs::create_dir_all(dir.join("config")).expect("create config dir");
+        let original = dir.join("dotfiles/luft.toml");
+        let path = dir.join("config/config.toml");
+        fs::write(&original, "# mine\nversion = 1\n").expect("write config");
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o600)).expect("set mode");
+        symlink("../dotfiles/luft.toml", &path).expect("link config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        store.set_board_theme("wood4").expect("change a setting");
+        let text = fs::read_to_string(&original).expect("read original");
+        assert!(
+            text.starts_with("# mine\n") && text.contains("theme = \"wood4\""),
+            "original: {text}"
+        );
+        let mode = fs::metadata(&original).expect("metadata").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
+        assert!(path.is_symlink());
+
+        // A broken file is backed up next to the link, then replaced behind it.
+        fs::write(&original, "theme = [").expect("break config");
+        let mut store = ConfigStore::load_from_path(path.clone());
+        let backup = store.set_board_theme("wood4").expect("replace broken file");
+        assert_eq!(backup, Some(backup_path_for(&path)));
+        assert_eq!(load_config_from_path(&original).warning, None);
+        assert!(path.is_symlink());
 
         let _ = fs::remove_dir_all(&dir);
     }

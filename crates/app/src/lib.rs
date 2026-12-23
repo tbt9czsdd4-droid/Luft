@@ -10,6 +10,7 @@ pub mod action;
 pub mod analysis;
 pub mod animation;
 pub mod arrows;
+mod atomic_write;
 pub mod batch_analysis;
 pub mod board;
 pub mod board_editor;

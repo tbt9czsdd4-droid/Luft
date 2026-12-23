@@ -5,19 +5,17 @@
 //! UI thread never blocks.
 
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use anyhow::{Context, Result};
 use luft_core::{GameTree, parse_pgn_bytes};
 
+use crate::atomic_write::write_atomically;
 use crate::pgn_store::SaveToken;
-
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Target field for an off-UI-thread native file or folder picker in Preferences -> Engines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,66 +371,22 @@ pub fn read_and_parse_pgn_file(path: &Path) -> Result<Vec<GameTree>> {
     parse_pgn_bytes(&bytes).with_context(|| format!("failed to parse PGN `{}`", path.display()))
 }
 
-/// Write `contents` to `path` via a sibling temporary file + atomic rename so a failed
-/// write cannot truncate an existing PGN file.
+/// Write `contents` to `path` so that a failed write cannot damage an existing PGN file.
+///
+/// Follows symbolic links and keeps the file's permissions.
 pub fn write_pgn_file(path: &Path, contents: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("game.pgn");
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(
-        ".{file_name}.luft-tmp-{}-{seq}",
-        std::process::id()
-    ));
-
-    let write_result = (|| -> Result<()> {
-        let mut file = File::create(&tmp_path).map_err(|err| {
-            anyhow::anyhow!(
-                "failed to save `{}` ({}) — check folder permissions or use Save PGN As…",
-                path.display(),
-                describe_io_error(&err)
-            )
-        })?;
-        file.write_all(contents.as_bytes()).map_err(|err| {
-            anyhow::anyhow!(
-                "failed to write `{}` ({})",
-                path.display(),
-                describe_io_error(&err)
-            )
-        })?;
-        file.flush().map_err(|err| {
-            anyhow::anyhow!(
-                "failed to flush `{}` ({})",
-                path.display(),
-                describe_io_error(&err)
-            )
-        })?;
-        drop(file);
-
-        fs::rename(&tmp_path, path).map_err(|err| {
-            anyhow::anyhow!(
-                "failed to save `{}` ({}) — try Save PGN As…",
-                path.display(),
-                describe_io_error(&err)
-            )
-        })?;
-        Ok(())
-    })();
-
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-
-    write_result
+    write_atomically(path, contents).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to save `{}` ({}) — try Save PGN As…",
+            path.display(),
+            describe_io_error(&err)
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use luft_core::serialize_pgn_games;
@@ -440,7 +394,8 @@ mod tests {
     use super::*;
 
     fn unique_temp_path(name: &str) -> PathBuf {
-        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("luft_m24_test_{}_{seq}_{name}", std::process::id()))
     }
 
@@ -518,6 +473,31 @@ mod tests {
         let on_disk = fs::read_to_string(&out_path).expect("saved file must exist");
         assert_eq!(on_disk, contents);
         let _ = fs::remove_file(&out_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_a_linked_pgn_file_changes_the_file_it_points_to() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = unique_temp_path("linked");
+        fs::create_dir_all(dir.join("cloud")).expect("create folder");
+        let original = dir.join("cloud/games.pgn");
+        let link = dir.join("games.pgn");
+        fs::write(&original, "1. e4 *\n").expect("write original");
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).expect("set mode");
+        symlink("cloud/games.pgn", &link).expect("link game");
+
+        write_pgn_file(&link, "1. d4 *\n").expect("save through the link");
+        assert_eq!(
+            fs::read_to_string(&original).expect("read original"),
+            "1. d4 *\n"
+        );
+        let mode = fs::metadata(&original).expect("metadata").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o640);
+        assert!(link.is_symlink());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
