@@ -2,7 +2,7 @@
 
 ## State
 - **M20: Fix and Slim Down:** M20.1 to M20.9 and M20.14 are done, M20.10 to M20.13 open.
-- M20.9 (menu bar from one table in `menu.rs`) looks and works as before; the user has not looked at it yet.
+- The user confirmed the look of M20.9 (menu bar from one table in `menu.rs`).
 - **M21: Nibbler Layout** is planned and starts after M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
 - **Release v0.1.14 is not published:** `main` is pushed up to `84ae1aa`, without a tag. CI passed on Linux and Windows; macOS never got a machine. The user asked for the release, then stopped: ask before going on. Then `gh run rerun 51242766238`, and when all three pass, push an annotated tag `v0.1.14` on `84ae1aa`; that publishes it.
 - Tests: 500 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
