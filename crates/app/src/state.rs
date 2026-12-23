@@ -1243,7 +1243,8 @@ impl AppState {
             PreferenceUpdate::ShowLc0Stats(_) => &[Effect::SyncAnalysisView],
             PreferenceUpdate::DefaultNodeLimit(_) => &[Effect::SyncAnalysis],
             // Nothing to redraw, or `UiController` does it after saving.
-            PreferenceUpdate::ScrollWheelNavigation(_)
+            PreferenceUpdate::WindowLayout(_)
+            | PreferenceUpdate::ScrollWheelNavigation(_)
             | PreferenceUpdate::FastImagePaste(_)
             | PreferenceUpdate::ConfirmUnsaved(_)
             | PreferenceUpdate::AddEngineProfile

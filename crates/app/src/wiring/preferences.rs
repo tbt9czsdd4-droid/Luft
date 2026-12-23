@@ -7,7 +7,7 @@ use std::rc::Rc;
 use luft::{
     Action, ArrowLabel, ArrowStyle, BoardCoordinates, EngineKindOverride, EngineProbeKey,
     EngineProfile, EvalBarPlacement, KeyChord, KnightArrowStyle, Modifiers, MoveAnimation,
-    OpeningNamePosition, PathPickTarget, PreferenceUpdate, ScorePov, UciOptionValue,
+    OpeningNamePosition, PathPickTarget, PreferenceUpdate, ScorePov, UciOptionValue, WindowLayout,
     parse_cli_args, parse_engine_node_limit, parse_loss_input, parse_node_limit,
     parse_visit_share_percent_input,
 };
@@ -68,6 +68,9 @@ type PrefWire = Wire<PreferencesWindow>;
 type PrefContext<'a> = Context<'a, PreferencesWindow>;
 
 fn wire_general_and_board(win: &PreferencesWindow, wire: &PrefWire) {
+    on!(wire, win.on_window_layout_selected, |cx, index| {
+        cx.update(nth(&WindowLayout::ALL, index).map(PreferenceUpdate::WindowLayout));
+    });
     on!(wire, win.on_score_pov_selected, |cx, index| {
         cx.update(nth(&ScorePov::ALL, index).map(PreferenceUpdate::ScorePov));
     });

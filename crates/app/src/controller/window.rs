@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use luft::{
     Action, ClosePrompt, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    WindowConfig,
+    WindowConfig, WindowLayout,
 };
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 
@@ -27,6 +27,13 @@ impl UiController {
         let maximized = slint_win.is_maximized();
         let custom_panel_width = window.get_custom_panel_width().round();
         let panel_width = (custom_panel_width > 0.0).then_some(custom_panel_width as u32);
+        let custom_bottom_height = window.get_custom_bottom_height().round();
+        // Everything but the window's size and state.
+        let saved = WindowConfig {
+            panel_width,
+            bottom_height: (custom_bottom_height > 0.0).then_some(custom_bottom_height as u32),
+            ..self.config.config().window
+        };
         let scale = slint_win.scale_factor();
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -46,10 +53,7 @@ impl UiController {
         if !maximized {
             if !valid_size {
                 // Some tiling compositors ignore the minimum size: keep the last valid one.
-                return Some(WindowConfig {
-                    panel_width,
-                    ..self.config.config().window
-                });
+                return Some(saved);
             }
             let normal = (raw_w as u32, raw_h as u32);
             self.window_geometry_last_normal = Some(normal);
@@ -57,7 +61,7 @@ impl UiController {
                 width: Some(normal.0),
                 height: Some(normal.1),
                 maximized: false,
-                panel_width,
+                ..saved
             });
         }
 
@@ -68,7 +72,7 @@ impl UiController {
             width: Some(width),
             height: Some(height),
             maximized: true,
-            panel_width,
+            ..saved
         })
     }
 
@@ -136,8 +140,27 @@ impl UiController {
             && self.should_persist_window_geometry(current)
         {
             let current = current.clamped();
-            let _ = self.config.update(|config| config.window = current);
+            // The layout is no part of the geometry: it keeps the value that the file has.
+            let _ = self.config.update(|config| {
+                config.window = WindowConfig {
+                    layout: config.window.layout,
+                    ..current
+                };
+            });
         }
+    }
+
+    /// Shows the window in `layout` and saves the choice.
+    pub(super) fn save_window_layout(
+        &mut self,
+        layout: WindowLayout,
+        window: &MainWindow,
+    ) -> anyhow::Result<()> {
+        window.set_nibbler_layout(layout == WindowLayout::Nibbler);
+        let saved = self.config.update(|config| config.window.layout = layout);
+        // Also without a change: choosing the current layout has toggled its check mark.
+        self.sync_menu(window);
+        saved.map(drop)
     }
 
     pub(super) fn sync_about(&self, window: &MainWindow) {

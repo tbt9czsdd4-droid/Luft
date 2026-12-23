@@ -52,6 +52,9 @@ pub const MAX_WINDOW_WIDTH: u32 = 16_384;
 pub const MAX_WINDOW_HEIGHT: u32 = 16_384;
 /// Minimum side panel width in logical pixels (matches `min-panel-width` in `main.slint`).
 pub const MIN_PANEL_WIDTH: u32 = 260;
+/// Minimum height of the area below the board in logical pixels (matches `min-bottom-height` in
+/// `main.slint`).
+pub const MIN_BOTTOM_HEIGHT: u32 = 110;
 
 /// Files kept in [`AppConfig::recent_files`].
 pub const MAX_RECENT_FILES: usize = 8;
@@ -475,8 +478,37 @@ impl Default for BoardConfig {
     }
 }
 
-/// `[window]` section: persisted main window size (in logical pixels), maximized state, and side
-/// panel width.
+/// Where the main window shows its parts (`[window].layout`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowLayout {
+    /// Everything beside the board.
+    #[default]
+    Classic,
+    /// Evaluation graph and moves below the board, the rest beside it.
+    Nibbler,
+}
+
+impl WindowLayout {
+    /// Every layout in Preferences and View menu order.
+    pub const ALL: [Self; 2] = [Self::Classic, Self::Nibbler];
+
+    /// View menu label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Nibbler => "Nibbler",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[window]` section: persisted main window size (in logical pixels), maximized state, layout, and
+/// the sizes chosen by dragging.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -492,16 +524,19 @@ pub struct WindowConfig {
     /// Side panel width chosen by dragging the divider, in logical pixels (`None` = automatic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "WindowLayout::is_default")]
+    pub layout: WindowLayout,
+    /// Height of the area below the board in the Nibbler layout, chosen by dragging the gap above
+    /// it, in logical pixels (`None` = automatic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_height: Option<u32>,
 }
 
 impl WindowConfig {
-    /// True when no custom window geometry, maximized state, or panel width is recorded.
+    /// True when there is nothing to save.
     #[must_use]
-    pub const fn is_default(&self) -> bool {
-        self.width.is_none()
-            && self.height.is_none()
-            && !self.maximized
-            && self.panel_width.is_none()
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 
     /// Effective `(width, height)` in logical pixels, falling back to defaults for missing sides.
@@ -518,12 +553,14 @@ impl WindowConfig {
         (width, height)
     }
 
-    /// True if both configs restore the exact same window size, maximized state, and panel width.
+    /// True if both configs restore the exact same window.
     #[must_use]
     pub fn effective_matches(&self, other: &Self) -> bool {
         self.effective_size() == other.effective_size()
             && self.maximized == other.maximized
             && self.panel_width == other.panel_width
+            && self.layout == other.layout
+            && self.bottom_height == other.bottom_height
     }
 
     /// This geometry with every size inside its valid range.
@@ -559,6 +596,15 @@ impl WindowConfig {
                     "`window.panel_width` ({w}) was out of range {MIN_PANEL_WIDTH}..={MAX_WINDOW_WIDTH}; clamped to {clamped}"
                 ));
                 self.panel_width = Some(clamped);
+            }
+        }
+        if let Some(h) = self.bottom_height {
+            let clamped = h.clamp(MIN_BOTTOM_HEIGHT, MAX_WINDOW_HEIGHT);
+            if clamped != h {
+                warnings.push(format!(
+                    "`window.bottom_height` ({h}) was out of range {MIN_BOTTOM_HEIGHT}..={MAX_WINDOW_HEIGHT}; clamped to {clamped}"
+                ));
+                self.bottom_height = Some(clamped);
             }
         }
     }
@@ -2342,8 +2388,7 @@ some_setting = true
                 c.window = WindowConfig {
                     width: Some(1440),
                     height: Some(900),
-                    maximized: false,
-                    panel_width: None,
+                    ..WindowConfig::default()
                 }
             })
             .expect("save normal window geometry");
@@ -2361,8 +2406,7 @@ some_setting = true
             WindowConfig {
                 width: Some(1440),
                 height: Some(900),
-                maximized: false,
-                panel_width: None,
+                ..WindowConfig::default()
             }
         );
 
@@ -2372,40 +2416,42 @@ some_setting = true
                     width: Some(1440),
                     height: Some(900),
                     maximized: true,
-                    panel_width: None,
+                    ..WindowConfig::default()
                 }
             })
             .expect("save maximized geometry");
         let on_disk = fs::read_to_string(&path).expect("read maximized config");
         assert!(on_disk.contains("maximized = true"), "{on_disk}");
 
-        // The panel width is written only while it is customised.
-        assert!(!on_disk.contains("panel_width"), "{on_disk}");
+        // Layout and dragged sizes are written only while they differ from the default.
+        let keys = [
+            "panel_width = 480",
+            "layout = \"nibbler\"",
+            "bottom_height = 300",
+        ];
+        let names = keys.map(|key| key.split(' ').next().expect("name"));
+        assert!(!names.iter().any(|k| on_disk.contains(k)), "{on_disk}");
         let geometry = store.config().window;
+        let customised = WindowConfig {
+            panel_width: Some(480),
+            layout: WindowLayout::Nibbler,
+            bottom_height: Some(300),
+            ..geometry
+        };
         store
-            .update(|c| {
-                c.window = WindowConfig {
-                    panel_width: Some(480),
-                    ..geometry
-                }
-            })
-            .expect("save panel width");
-        let on_disk = fs::read_to_string(&path).expect("read panel config");
-        assert!(on_disk.contains("panel_width = 480"), "{on_disk}");
-        assert_eq!(
-            load_config_from_path(&path).config.window.panel_width,
-            Some(480)
-        );
-        store
-            .update(|c| c.window = geometry)
-            .expect("reset panel width");
+            .update(|c| c.window = customised)
+            .expect("save customised window");
+        let on_disk = fs::read_to_string(&path).expect("read customised config");
+        assert!(keys.iter().all(|k| on_disk.contains(k)), "{on_disk}");
+        assert_eq!(load_config_from_path(&path).config.window, customised);
+        store.update(|c| c.window = geometry).expect("reset window");
         let on_disk = fs::read_to_string(&path).expect("read reset config");
-        assert!(!on_disk.contains("panel_width"), "{on_disk}");
+        assert!(!names.iter().any(|k| on_disk.contains(k)), "{on_disk}");
 
         // Out-of-range manual edits are clamped with a non-fatal warning.
         fs::write(
             &path,
-            "version = 1\n\n[window]\nwidth = 100\nheight = 99999\npanel_width = 10\n",
+            "version = 1\n\n[window]\nwidth = 100\nheight = 99999\npanel_width = 10\nbottom_height = 10\n",
         )
         .expect("write out-of-range window");
         let clamped = load_config_from_path(&path);
@@ -2415,8 +2461,9 @@ some_setting = true
             WindowConfig {
                 width: Some(MIN_WINDOW_WIDTH),
                 height: Some(MAX_WINDOW_HEIGHT),
-                maximized: false,
                 panel_width: Some(MIN_PANEL_WIDTH),
+                bottom_height: Some(MIN_BOTTOM_HEIGHT),
+                ..WindowConfig::default()
             }
         );
 

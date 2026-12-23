@@ -1358,6 +1358,9 @@ export component MainWindow inherits Window {
     changed custom-panel-width => {
         root.window-geometry-changed();
     }
+    changed custom-bottom-height => {
+        root.window-geometry-changed();
+    }
     changed panel-width => {
         root.side-panel-resized();
     }
@@ -1370,6 +1373,22 @@ export component MainWindow inherits Window {
     property <length> pane-y: key-handler.absolute-position.y > 0px ? 0px : pane-gap;
     property <length> pane-height: Math.max(0px, content-height - pane-y - pane-gap);
     property <length> board-padding: 8px;
+
+    // Classic: everything beside the board. Nibbler: graph and moves in a third card below it.
+    in property <bool> nibbler-layout: false;
+    // Height of that card chosen by dragging the gap above it (0 = automatic), kept as chosen while
+    // a low window temporarily limits `bottom-height`.
+    in-out property <length> custom-bottom-height: 0px;
+    property <length> min-bottom-height: 110px;
+    property <length> auto-bottom-height: Math.round(Math.max(150px, Math.min(340px, content-height * 0.32)) / 1px) * 1px;
+    // Dragging the gap leaves room for a board of about 250 px.
+    property <length> max-bottom-height: Math.max(auto-bottom-height, content-height - 330px);
+    out property <length> bottom-height: !root.nibbler-layout ? 0px
+        : custom-bottom-height > 0px ? Math.max(min-bottom-height, Math.min(max-bottom-height, custom-bottom-height))
+        : auto-bottom-height;
+    // Height of the cards with the board and the side panel.
+    property <length> top-height: root.nibbler-layout ? Math.max(0px, pane-height - bottom-height - pane-gap) : pane-height;
+
     // Side panel width chosen by dragging the divider (0 = automatic). Kept as chosen while a
     // narrow window temporarily limits `panel-width`.
     in-out property <length> custom-panel-width: 0px;
@@ -1380,10 +1399,20 @@ export component MainWindow inherits Window {
         min-panel-width,
         key-handler.width - 3 * pane-gap - min-board-size - 2 * board-padding - eval-bar-space - coord-gutter
     );
-    out property <length> panel-width: custom-panel-width > 0px
+    property <length> classic-panel-width: custom-panel-width > 0px
         ? Math.max(min-panel-width, Math.min(max-panel-width, custom-panel-width))
         : Math.max(min-panel-width, Math.min(340px, key-handler.width * 0.31));
-    property <length> board-pane-width: Math.max(0px, key-handler.width - 3 * pane-gap - panel-width);
+    property <length> max-board-pane-width: Math.max(
+        0px,
+        key-handler.width - 3 * pane-gap - (root.nibbler-layout ? min-panel-width : classic-panel-width)
+    );
+    // In the Nibbler layout, the height decides the size of the board, and the panel gets the rest.
+    property <length> board-pane-width: root.nibbler-layout
+        ? board-size + eval-bar-space + coord-gutter + 2 * board-padding
+        : max-board-pane-width;
+    out property <length> panel-width: root.nibbler-layout
+        ? Math.max(min-panel-width, key-handler.width - 3 * pane-gap - board-pane-width)
+        : classic-panel-width;
     // Evaluation bar beside the board; its width depends only on the window height.
     property <length> eval-bar-width: Math.round(Math.max(18px, Math.min(30px, content-height * 0.035)) / 1px) * 1px;
     property <length> eval-bar-gap: 6px;
@@ -1393,8 +1422,8 @@ export component MainWindow inherits Window {
     property <length> available-size: Math.max(
         0px,
         Math.min(
-            board-pane-width - 2 * board-padding - eval-bar-space - coord-gutter,
-            pane-height - 2 * board-padding - coord-gutter - 2 * player-strip-height
+            max-board-pane-width - 2 * board-padding - eval-bar-space - coord-gutter,
+            top-height - 2 * board-padding - coord-gutter - 2 * player-strip-height
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
@@ -1402,11 +1431,15 @@ export component MainWindow inherits Window {
     property <length> board-x: pane-gap + (board-pane-width - board-size - eval-bar-space - coord-gutter) / 2
         + (root.eval-bar.left ? eval-bar-space : 0px)
         + coord-gutter;
-    out property <length> board-y: pane-y + (pane-height - board-size - coord-gutter) / 2;
-    // Parts of `game-area` that come and go.
+    out property <length> board-y: pane-y + (top-height - board-size - coord-gutter) / 2;
+    // Parts of `game-area` that come and go. Classic: below the moves, one under the other.
+    // Nibbler: side by side in a strip above the moves.
     property <bool> graph-shown: root.eval-graph.visible && !root.retry-active;
     property <length> report-height: root.report-visible ? 43px : 0px;
-    property <length> graph-height: graph-shown ? 100px : 0px;
+    property <length> graph-height: !graph-shown ? 0px : root.nibbler-layout ? 90px : 100px;
+    property <length> strip-height: root.nibbler-layout && (graph-shown || root.report-visible) ? 92px : 0px;
+    property <length> below-moves-height: root.nibbler-layout ? 0px : report-height + graph-height;
+    property <length> strip-report-width: root.nibbler-layout && root.report-visible ? 270px : 0px;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     // Row of the current move, and the height of the move list when it was last checked.
@@ -1878,7 +1911,7 @@ export component MainWindow inherits Window {
             x: pane-gap;
             y: pane-y;
             width: board-pane-width;
-            height: pane-height;
+            height: top-height;
             border-radius: pane-radius;
             border-width: 1px;
             border-color: UiColors.line;
@@ -1890,7 +1923,7 @@ export component MainWindow inherits Window {
             x: 0px;
             y: 0px;
             width: board-pane-width + 2 * pane-gap;
-            height: content-height;
+            height: pane-y + top-height + pane-gap;
 
             scroll-event(event) => {
                 root.navigate-by-wheel(event.delta-y)
@@ -2271,8 +2304,9 @@ export component MainWindow inherits Window {
             x: board-pane-width + 2 * pane-gap;
             y: pane-y;
             width: panel-width;
-            // In a low window, the card runs past the window's edge together with its content.
-            height: Math.max(pane-height, panel-layout.min-height + 2px);
+            // In a low window, the card runs past the window's edge together with its content, or
+            // under the card below it.
+            height: Math.max(top-height, panel-layout.min-height + 2px);
             border-radius: pane-radius;
             border-width: 1px;
             border-color: UiColors.line;
@@ -3028,16 +3062,19 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Empty place of `game-area`, which lies over it.
+                // Empty place of `game-area`, which lies over it in the Classic layout.
                 game-slot := Rectangle {
-                    vertical-stretch: 1;
-                    min-height: moves-layout.min-height + report-height + graph-height;
+                    vertical-stretch: root.nibbler-layout && !root.retry-active ? 0 : 1;
+                    min-height: root.nibbler-layout ? 0px : moves-layout.min-height + below-moves-height;
                 }
 
                 // Node comment editor & quick NAG bar.
                 comment-panel := Rectangle {
                     visible: !root.retry-active;
-                    height: root.retry-active ? 0px : 108px;
+                    // Takes the height that is left in the Nibbler layout.
+                    vertical-stretch: root.nibbler-layout ? 1 : 0;
+                    min-height: root.retry-active ? 0px : root.nibbler-layout ? 70px : 108px;
+                    max-height: root.retry-active ? 0px : root.nibbler-layout ? pane-height : 108px;
                     background: #1f242c;
 
                     Divider {
@@ -3233,22 +3270,45 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Card below the board and the side panel (Nibbler layout).
+        if root.nibbler-layout : bottom-card := Rectangle {
+            x: pane-gap;
+            y: pane-y + top-height + pane-gap;
+            width: key-handler.width - 2 * pane-gap;
+            height: bottom-height;
+            border-radius: pane-radius;
+            border-width: 1px;
+            border-color: UiColors.line;
+            background: #242830;
+
+            // Keeps clicks from the end of a side panel that is too high and runs under this card.
+            TouchArea { }
+        }
+
         // Opening name, moves, report, and graph. Each part exists only once, because layouts cannot
-        // share one, so the area is not inside the column but placed over a slot in it.
+        // share one, so the area is not inside the column but placed over a slot in it (Classic) or
+        // over the card below the board (Nibbler).
         game-area := Rectangle {
-            x: move-panel.x + panel-layout.x + game-slot.x;
-            y: move-panel.y + panel-layout.y + game-slot.y;
-            width: game-slot.width;
-            height: game-slot.height;
+            x: root.nibbler-layout ? pane-gap + 1px : move-panel.x + panel-layout.x + game-slot.x;
+            y: root.nibbler-layout ? pane-y + top-height + pane-gap + 1px : move-panel.y + panel-layout.y + game-slot.y;
+            width: root.nibbler-layout ? key-handler.width - 2 * pane-gap - 2px : game-slot.width;
+            height: root.nibbler-layout ? bottom-height - 2px : game-slot.height;
+
+            if strip-height > 0px : Divider {
+                y: strip-height - 1px;
+            }
 
             moves-layout := VerticalLayout {
                 x: 0px;
-                y: 0px;
+                y: strip-height;
                 width: parent.width;
-                height: parent.height - report-height - graph-height;
+                height: parent.height - strip-height - below-moves-height;
 
                 // Passive ECO opening strip (when placed above the move list).
                 if root.opening-name != "" && !root.opening-below-moves : OpeningStrip {
+                    // At the upper edge of the card, it rounds the corners itself.
+                    border-top-left-radius: root.nibbler-layout && strip-height == 0px ? pane-radius - 1px : 0px;
+                    border-top-right-radius: self.border-top-left-radius;
                     eco: root.opening-eco;
                     name: root.opening-name;
                     top-divider: false;
@@ -3422,6 +3482,8 @@ export component MainWindow inherits Window {
 
                 // Passive ECO opening strip (when placed below the move list).
                 if root.opening-name != "" && root.opening-below-moves : OpeningStrip {
+                    border-bottom-left-radius: root.nibbler-layout ? pane-radius - 1px : 0px;
+                    border-bottom-right-radius: self.border-bottom-left-radius;
                     eco: root.opening-eco;
                     name: root.opening-name;
                     top-divider: true;
@@ -3430,11 +3492,14 @@ export component MainWindow inherits Window {
 
             // How both sides played, once the whole game is evaluated.
             if root.report-visible : Rectangle {
-                y: parent.height - graph-height - self.height;
+                x: 0px;
+                // The report has empty space only at its top, so the middle of the strip is lower.
+                y: root.nibbler-layout ? 22px : parent.height - graph-height - self.height;
+                width: root.nibbler-layout ? strip-report-width : parent.width;
                 height: report-height;
-                background: UiColors.panel;
+                background: root.nibbler-layout ? transparent : UiColors.panel;
 
-                Divider {
+                if !root.nibbler-layout : Divider {
                     y: 0px;
                 }
 
@@ -3465,11 +3530,13 @@ export component MainWindow inherits Window {
             // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
             // evaluation bar during a retry session, as it shows the same evaluation.
             if graph-shown : eval-graph-panel := Rectangle {
-                y: parent.height - self.height;
+                x: strip-report-width;
+                y: root.nibbler-layout ? 0px : parent.height - self.height;
+                width: parent.width - strip-report-width;
                 height: graph-height;
-                background: UiColors.panel;
+                background: root.nibbler-layout ? transparent : UiColors.panel;
 
-                if !root.report-visible : Divider {
+                if !root.report-visible && !root.nibbler-layout : Divider {
                     y: 0px;
                 }
 
@@ -3506,7 +3573,7 @@ export component MainWindow inherits Window {
 
                     // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
                     eval-plot := Rectangle {
-                        height: 60px;
+                        height: graph-height - 40px;
                         border-radius: 4px;
                         background: #232833;
                         border-width: 1px;
@@ -3680,8 +3747,44 @@ export component MainWindow inherits Window {
             }
         }
 
-        // The gap between the panes: drag to resize, double-click for the automatic width.
-        panel-divider := TouchArea {
+        // The gap above the lower card: drag to resize, double-click for the automatic height.
+        if root.nibbler-layout : bottom-divider := TouchArea {
+            // A plain click must not turn the automatic height into a fixed one.
+            property <bool> dragging: false;
+
+            x: pane-gap;
+            y: pane-y + top-height;
+            width: key-handler.width - 2 * pane-gap;
+            height: pane-gap;
+            mouse-cursor: row-resize;
+
+            moved => {
+                if (self.dragging || Math.abs((self.mouse-y - self.pressed-y) / 1px) >= 2) {
+                    self.dragging = true;
+                    // `mouse-y` is relative to this element, which follows the pointer.
+                    root.custom-bottom-height = Math.max(min-bottom-height, Math.min(max-bottom-height,
+                        Math.round((bottom-height - (self.mouse-y - self.pressed-y)) / 1px) * 1px));
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    self.dragging = false;
+                }
+            }
+            double-clicked => {
+                root.custom-bottom-height = 0px;
+            }
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 2px;
+                background: bottom-divider.has-hover || bottom-divider.dragging ? #3b82f6 : transparent;
+            }
+        }
+
+        // The gap between the panes: drag to resize, double-click for the automatic width. In the
+        // Nibbler layout, the height of the lower card decides the width as well.
+        if !root.nibbler-layout : panel-divider := TouchArea {
             // A plain click must not turn the automatic width into a fixed one.
             property <bool> dragging: false;
 

@@ -63,8 +63,7 @@ fn headless_window_size_restores_at_startup_and_persists_on_close() {
         WindowConfig {
             width: Some(1360),
             height: Some(840),
-            maximized: false,
-            panel_width: None,
+            ..WindowConfig::default()
         }
     );
     let next_window = MainWindow::new().expect("second MainWindow");
@@ -621,19 +620,27 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn headless_eval_graph_curve_spans_the_plot_at_any_panel_width() {
-    use slint::platform::WindowEvent;
-
-    let rig = EngineRig::new("eval_graph_width");
-    let window = &rig.window;
-    window.show().expect("show");
-    let size = slint::LogicalSize::new(1409.0, 1058.0);
+/// Gives a shown window this size.
+fn resize(window: &MainWindow, width: f32, height: f32) {
+    let size = slint::LogicalSize::new(width, height);
     window.window().set_size(size);
     window
         .window()
-        .dispatch_event(WindowEvent::Resized { size });
-    let moves: String = (1..=10)
+        .dispatch_event(slint::platform::WindowEvent::Resized { size });
+    settle();
+}
+
+/// Opens the window the way the next start does, with the configuration saved in `config_dir`.
+fn restarted_window(config_dir: &Path) -> MainWindow {
+    let store = ConfigStore::load_from_path(config_dir.join("config.toml"));
+    let window = MainWindow::new().expect("next MainWindow");
+    apply_saved_window_geometry(&window, store.config().window);
+    window
+}
+
+/// `count` moves for each side, all with an evaluation, which brings the graph and the report.
+fn evaluated_game(count: usize) -> String {
+    let moves: String = (1..=count)
         .map(|n| {
             let (white, black) = if n % 2 == 1 {
                 ("Nf3", "Nf6")
@@ -643,7 +650,215 @@ fn headless_eval_graph_curve_spans_the_plot_at_any_panel_width() {
             format!("{n}. {white} {{ [%eval 0.3] }} {black} {{ [%eval 0.3] }} ")
         })
         .collect();
-    rig.dispatch(Action::ApplySmartPaste(format!("{moves}*")));
+    format!("{moves}*")
+}
+
+#[test]
+fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() {
+    use slint::platform::WindowEvent;
+
+    let rig = EngineRig::new("window_layout");
+    let window = &rig.window;
+    let pref = PreferencesWindow::new().expect("PreferencesWindow");
+    wire_preferences_callbacks(window, &pref, Rc::clone(&rig.controller));
+    window.show().expect("show");
+    resize(window, 1400.0, 800.0);
+    window.set_custom_panel_width(500.0);
+
+    // Like the event loop: `changed` callbacks run before and while the window is laid out.
+    let repaint = || {
+        settle();
+        window.window().take_snapshot().expect("repaint");
+        settle();
+    };
+    let config =
+        || std::fs::read_to_string(rig.config_dir.join("config.toml")).expect("read saved config");
+    // Asking for the current move again scrolls only if it is out of view.
+    let assert_in_view = |when: &str| {
+        let before = window.get_move_list_scroll_y();
+        assert!(before < 0.0, "{when}: the list is long enough to scroll");
+        let (y, height) = project_move_list(&rig.controller.borrow().state).active_scroll_target();
+        window.invoke_ensure_move_visible(y, height);
+        assert_eq!(window.get_move_list_scroll_y(), before, "{when}");
+    };
+    let shown = || {
+        let controller = rig.controller.borrow();
+        let node = controller.state.current_node_id();
+        (
+            node,
+            controller.state.tree().len(),
+            window.get_comment_text(),
+        )
+    };
+
+    // A config without the key opens the Classic layout.
+    assert!(!window.get_nibbler_layout() && !config().contains("layout"));
+    assert_eq!(checked_titles(window, "Layout"), ["Classic"]);
+    assert_eq!(pref.get_window_layout_index(), 0);
+
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(40)));
+    rig.dispatch(Action::LastMove);
+    window.invoke_focus_comment_editor();
+    for letter in ["h", "a", "l", "f"] {
+        let text = SharedString::from(letter);
+        let window = window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    repaint();
+    assert_in_view("before");
+    let before = shown();
+    assert_eq!(before.2, "half");
+    let classic_board = window.get_board_size();
+    assert_eq!(window.get_panel_width(), 500.0);
+
+    // The View menu switches and saves at once; the panel gets the width that the board leaves.
+    window.invoke_menu_action("layout-nibbler".into());
+    assert!(config().contains("layout = \"nibbler\""), "{}", config());
+    repaint();
+    assert!(window.get_nibbler_layout() && window.get_board_size() < classic_board);
+    assert!(window.get_panel_width() > 500.0);
+    assert_eq!(shown(), before);
+    assert_in_view("Nibbler");
+    // Choosing the current layout again keeps its check mark.
+    window.invoke_menu_action("layout-nibbler".into());
+    assert_eq!(checked_titles(window, "Layout"), ["Nibbler"]);
+    assert_eq!(pref.get_window_layout_index(), 1);
+
+    // Saving another window size leaves the layout alone, and the next start has both.
+    resize(window, 1500.0, 900.0);
+    rig.controller.borrow_mut().save_window_geometry_now(window);
+    let next = restarted_window(&rig.config_dir);
+    assert!(next.get_nibbler_layout());
+    assert_eq!(next.get_initial_width(), 1500.0);
+    assert_eq!(next.get_custom_panel_width(), 500.0);
+    resize(window, 1400.0, 800.0);
+
+    // Preferences switches back, with the panel as wide as before.
+    pref.invoke_window_layout_selected(0);
+    repaint();
+    assert!(!window.get_nibbler_layout() && !config().contains("layout"));
+    assert_eq!(checked_titles(window, "Layout"), ["Classic"]);
+    assert_eq!(pref.get_window_layout_index(), 0);
+    assert_eq!(window.get_board_size(), classic_board);
+    assert_eq!(window.get_panel_width(), 500.0);
+    assert_eq!(shown(), before);
+    assert_in_view("Classic again");
+    assert!(!restarted_window(&rig.config_dir).get_nibbler_layout());
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_lower_area_drags_clamps_persists_and_resets() {
+    use slint::LogicalPosition;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let rig = EngineRig::new("lower_area");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 1400.0, 800.0);
+    window.invoke_menu_action("layout-nibbler".into());
+    settle();
+    let save = || {
+        rig.controller.borrow_mut().save_window_geometry_now(window);
+        std::fs::read_to_string(rig.config_dir.join("config.toml")).expect("read saved config")
+    };
+
+    // The automatic height does not depend on the graph and the report, so the board stays.
+    let automatic = window.get_bottom_height();
+    let board = window.get_board_size();
+    assert!((230.0..=256.0).contains(&automatic), "{automatic}");
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(10)));
+    settle();
+    assert!(window.get_eval_graph().visible && window.get_report_visible());
+    assert_eq!(window.get_bottom_height(), automatic);
+    assert_eq!(window.get_board_size(), board);
+
+    let button = PointerEventButton::Left;
+    let at = |y: f32| LogicalPosition::new(300.0, y);
+    let send = |event: WindowEvent| {
+        window.window().dispatch_event(event);
+        settle();
+    };
+    let drag = |from: f32, to: f32| {
+        send(WindowEvent::PointerMoved { position: at(from) });
+        send(WindowEvent::PointerPressed {
+            position: at(from),
+            button,
+        });
+        // Several steps, because the divider moves along with the pointer.
+        for step in 1_u8..=4 {
+            let y = from + (to - from) * f32::from(step) / 4.0;
+            send(WindowEvent::PointerMoved { position: at(y) });
+        }
+        send(WindowEvent::PointerReleased {
+            position: at(to),
+            button,
+        });
+    };
+    // The middle of the 8 px gap above the area; there is another one below it.
+    let divider = |height: f32| 800.0 - 8.0 - height - 4.0;
+
+    // A click without a drag keeps the automatic height.
+    drag(divider(automatic), divider(automatic));
+    assert_eq!(window.get_custom_bottom_height(), 0.0);
+    std::thread::sleep(Duration::from_millis(600));
+
+    // Dragging down makes the area lower by the same distance and the board bigger.
+    drag(divider(automatic), divider(180.0));
+    assert_eq!(window.get_bottom_height(), 180.0);
+    assert!(window.get_board_size() > board);
+    assert!(rig.controller.borrow().is_window_geometry_timer_running());
+    let saved = save();
+    assert!(saved.contains("bottom_height = 180"), "{saved}");
+    assert!(saved.contains("layout = \"nibbler\""), "{saved}");
+    assert!(!saved.contains("panel_width"), "{saved}");
+    let next = restarted_window(&rig.config_dir);
+    assert!(next.get_nibbler_layout());
+    assert_eq!(next.get_custom_bottom_height(), 180.0);
+
+    // Both ends are limited: the area keeps at least 110 px, the board about 250 px.
+    drag(divider(180.0), 790.0);
+    assert_eq!(window.get_bottom_height(), 110.0);
+    drag(divider(110.0), 5.0);
+    let highest = window.get_bottom_height();
+    let smallest_board = window.get_board_size();
+    assert!((400.0..=470.0).contains(&highest), "{highest}");
+    assert!((240.0..320.0).contains(&smallest_board), "{smallest_board}");
+
+    // A low window limits the area only while it is low, and Classic keeps the key.
+    resize(window, 1400.0, 500.0);
+    assert!(window.get_bottom_height() < highest);
+    resize(window, 1400.0, 800.0);
+    assert_eq!(window.get_bottom_height(), highest);
+    window.invoke_menu_action("layout-classic".into());
+    settle();
+    assert_eq!(window.get_bottom_height(), 0.0);
+    let saved = save();
+    let key = format!("bottom_height = {highest}");
+    assert!(saved.contains(&key), "{key}: {saved}");
+    window.invoke_menu_action("layout-nibbler".into());
+    settle();
+    assert_eq!(window.get_bottom_height(), highest);
+
+    // A double-click returns to the automatic height and removes the key.
+    std::thread::sleep(Duration::from_millis(600));
+    drag(divider(highest), divider(highest));
+    drag(divider(highest), divider(highest));
+    assert_eq!(window.get_custom_bottom_height(), 0.0);
+    assert_eq!(window.get_bottom_height(), automatic);
+    let saved = save();
+    assert!(!saved.contains("bottom_height"), "{saved}");
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_eval_graph_curve_spans_the_plot_at_any_panel_width() {
+    let rig = EngineRig::new("eval_graph_width");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 1409.0, 1058.0);
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(10)));
 
     // Columns of the cursor and of both ends of the curve, read from the painted window.
     let columns = || {

@@ -717,6 +717,7 @@ export component PreferencesWindow inherits Window {
     in-out property <int> active-tab: 0;
 
     // General tab state.
+    in property <int> window-layout-index: 0;
     // 0 = White, 1 = Side to move.
     in property <int> score-pov-index: 0;
     // 0 = Left, 1 = Right, 2 = Hidden.
@@ -836,6 +837,7 @@ export component PreferencesWindow inherits Window {
     // Callbacks into Rust.
     callback score-pov-selected(int);
     callback eval-bar-selected(int);
+    callback window-layout-selected(int);
     callback opening-name-selected(int);
     callback show-players-toggled(bool);
     callback scroll-wheel-navigation-toggled(bool);
@@ -1090,6 +1092,24 @@ export component PreferencesWindow inherits Window {
 
                                 PageTitle {
                                     text: "General";
+                                }
+
+                                PrefCard {
+                                    CardTitle {
+                                        text: "Window layout";
+                                    }
+
+                                    Hint {
+                                        text: "Classic shows everything beside the board. Nibbler puts the evaluation graph and the moves below it, across the full width, which makes the board smaller.";
+                                    }
+
+                                    OptionRow {
+                                        spacing: 8px;
+                                        button-height: 30px;
+                                        options: ["Classic", "Nibbler"];
+                                        current-index: root.window-layout-index;
+                                        selected(index) => { root.window-layout-selected(index); }
+                                    }
                                 }
 
                                 PrefCard {

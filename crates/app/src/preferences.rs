@@ -11,7 +11,7 @@ use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_opt
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::config::{
     AnalysisConfig, BoardConfig, BoardCoordinates, EngineProfile, EvalBarPlacement, GeneralConfig,
-    MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, clean_unit_float,
+    MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, WindowLayout, clean_unit_float,
 };
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
@@ -21,6 +21,7 @@ use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 /// emits [`crate::Effect::PersistPreference`] to patch `config.toml` in place.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PreferenceUpdate {
+    WindowLayout(WindowLayout),
     ScorePov(ScorePov),
     EvalBar(EvalBarPlacement),
     OpeningName {
@@ -69,7 +70,7 @@ pub enum PreferenceUpdate {
 }
 
 impl PreferenceUpdate {
-    /// Put the new value into the settings; engines and shortcuts are not part of them.
+    /// Put the new value into the settings; window, engines, and shortcuts are not part of them.
     ///
     /// The settings on display (`AppState`) and the saved ones (`ConfigStore`) both change here.
     pub fn apply_to(
@@ -128,7 +129,8 @@ impl PreferenceUpdate {
                     .filter(|&nodes| nodes > 0)
                     .map(|nodes| nodes.min(i64::MAX.cast_unsigned()));
             }
-            Self::AddEngineProfile
+            Self::WindowLayout(_)
+            | Self::AddEngineProfile
             | Self::AddFoundEngine(_)
             | Self::RemoveEngineProfile(_)
             | Self::UpdateEngineProfile(_)

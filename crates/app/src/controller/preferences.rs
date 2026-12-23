@@ -5,7 +5,7 @@ use std::rc::Rc;
 use luft::{
     Action, ArrowLabel, ArrowStyle, AssetSource, BoardCoordinates, DrainReport, EngineKindOverride,
     EngineProbeKey, EngineProfile, EvalBarPlacement, KnightArrowStyle, MoveAnimation,
-    OpeningNamePosition, PreferenceUpdate, ScorePov, UciOptionValue,
+    OpeningNamePosition, PreferenceUpdate, ScorePov, UciOptionValue, WindowLayout,
     effective_identity_for_profile, format_cli_args, format_engine_node_limit, format_loss,
     format_node_limit_input, format_visit_share_percent, nibbler_default_for_option,
     option_invalidates_analysis_cache, piece_set_display_name, preview_arrow_layer,
@@ -708,6 +708,7 @@ impl UiController {
         trigger_probe: bool,
     ) {
         let cfg = self.config.config();
+        pref.set_window_layout_index(index_in(&WindowLayout::ALL, &cfg.window.layout));
         pref.set_score_pov_index(index_in(&ScorePov::ALL, &cfg.general.score_pov));
 
         pref.set_eval_bar_index(index_in(&EvalBarPlacement::ALL, &cfg.general.eval_bar));
@@ -848,6 +849,7 @@ impl UiController {
             PreferenceUpdate::SetShortcut { .. }
             | PreferenceUpdate::ResetShortcut(_)
             | PreferenceUpdate::ResetAllShortcuts => self.save_shortcut_edit(update, window),
+            PreferenceUpdate::WindowLayout(layout) => self.save_window_layout(*layout, window),
             _ => {
                 match update {
                     PreferenceUpdate::BoardPieces(id) => self.load_piece_set(id, window)?,

@@ -9,9 +9,10 @@ use luft_core::{GameTree, Nag, NodeId};
 
 use crate::action::Action;
 use crate::arrows::{ArrowLabel, ArrowStyle};
-use crate::config::{AppConfig, OpeningNamePosition};
+use crate::config::{AppConfig, OpeningNamePosition, WindowLayout};
 use crate::eval_bar::EvalBarSide;
 use crate::keymap::{KeyBinding, Keymap};
+use crate::preferences::PreferenceUpdate;
 use crate::state::AppState;
 
 /// Groups per menu that `MenuBar` in `main.slint` can show.
@@ -125,6 +126,14 @@ pub fn menu_bar(
         action: Some(action),
     };
 
+    let layouts = [
+        ("layout-classic", WindowLayout::Classic),
+        ("layout-nibbler", WindowLayout::Nibbler),
+    ]
+    .map(|(id, layout)| {
+        let action = Action::UpdatePreference(PreferenceUpdate::WindowLayout(layout));
+        item(id, layout.title(), action).checked(layout == config.window.layout)
+    });
     let styles = ArrowStyle::ALL.map(|style| {
         let id = format!("arrow-style-{}", style.as_toml_str());
         item(&id, style.title(), Action::SetArrowStyle(style))
@@ -247,7 +256,8 @@ pub fn menu_bar(
                         .checked(state.board_flipped()),
                     item("clear-drawings", "Clear Drawings", Action::ClearDrawings)
                         .enabled(has_drawings),
-                ]),
+                ])
+                .submenu("Layout", layouts),
                 group([
                     item("show-engine-arrows", "Engine Arrows", Action::ToggleArrows)
                         .checked(state.analysis_config().show_arrows),

@@ -20,7 +20,8 @@ use luft::{
     EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, FoundEngine, GameAnalysisForm,
     GamePicker, Keymap, KnownEngine, LineHover, LinkImportEvent, LinkImportWorker,
     MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, SuggestedSettings, VisionEvent,
-    VisionRequest, VisionWorker, WindowConfig, parse_startup_args, resolve_board_theme,
+    VisionRequest, VisionWorker, WindowConfig, WindowLayout, parse_startup_args,
+    resolve_board_theme,
 };
 use luft_core::{
     AutoAnnotateOptions, AutoAnnotateSummary, GameReport, NodeId, OpeningIndex, Square,
@@ -635,6 +636,8 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
         .window()
         .set_size(slint::LogicalSize::new(width as f32, height as f32));
     window.set_custom_panel_width(geometry.panel_width.unwrap_or(0) as f32);
+    window.set_nibbler_layout(geometry.layout == WindowLayout::Nibbler);
+    window.set_custom_bottom_height(geometry.bottom_height.unwrap_or(0) as f32);
     if geometry.maximized {
         window.window().set_maximized(true);
     }
