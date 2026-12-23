@@ -11,7 +11,8 @@ use luft_engine::{EngineIdentity, UciOption, UciOptionKind, analysis_default_opt
 use crate::arrows::{ArrowLabel, ArrowStyle, KnightArrowStyle};
 use crate::config::{
     AnalysisConfig, BoardConfig, BoardCoordinates, EngineProfile, EvalBarPlacement, GeneralConfig,
-    MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, WindowLayout, clean_unit_float,
+    MAX_MCTS_LINES, MoveAnimation, OpeningNamePosition, ScorePov, UciOptionValue, WindowLayout,
+    clean_unit_float,
 };
 use crate::keymap::{KeyChord, Keymap, ShortcutCategory, shortcut_catalog};
 
@@ -48,6 +49,8 @@ pub enum PreferenceUpdate {
     ArrowGoodLoss(f64),
     ArrowBadLoss(f64),
     ArrowMinVisitShare(f64),
+    /// Moves listed for Lc0 and similar engines.
+    MctsLines(u32),
     DefaultNodeLimit(Option<u64>),
     ResetAnalysisThresholds,
     AddEngineProfile,
@@ -117,6 +120,7 @@ impl PreferenceUpdate {
             Self::ArrowMinVisitShare(share) => {
                 analysis.arrow_min_visit_share = clean_unit_float(*share);
             }
+            Self::MctsLines(lines) => analysis.mcts_lines = (*lines).clamp(1, MAX_MCTS_LINES),
             Self::ResetAnalysisThresholds => {
                 let defaults = AnalysisConfig::default();
                 analysis.arrow_good_loss = defaults.arrow_good_loss;

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use luft::{
     Action, AnalysisCache, AnimationPolicy, DrainReport, ENGINE_REPAINT_INTERVAL, EngineProbeKey,
-    EngineProfile, EngineSession, MAX_EVENTS_PER_DRAIN, UciOptionValue, inferred_engine_kind,
-    nibbler_default_for_option,
+    EngineProfile, EngineSession, MAX_EVENTS_PER_DRAIN, MAX_MCTS_LINES, PreferenceUpdate,
+    UciOptionValue, inferred_engine_kind, nibbler_default_for_option,
 };
 use luft_core::EngineKind;
 use luft_engine::{BatchEvent, BatchOutcome, SearchLimit, SearchRequest, WakePriority};
@@ -15,7 +15,7 @@ use slint::{Timer, TimerMode};
 use super::engine_options::uci_option_i64;
 use crate::ui::MainWindow;
 use crate::{
-    ActiveMultiPv, BannerAction, BatchBackend, EngineDrain, EngineProbeState, UiController,
+    BannerAction, BatchBackend, EngineDrain, EngineProbeState, LineCount, LineSetting, UiController,
 };
 
 impl UiController {
@@ -31,15 +31,21 @@ impl UiController {
         }
     }
 
-    /// Live `MultiPV` state for the running alpha-beta engine when it advertises `MultiPV`.
-    /// Returns `None` when idle, during handshake before options arrive, or for MCTS/Lc0 engines.
-    pub(super) fn active_multipv_state(&self) -> Option<ActiveMultiPv> {
+    /// The number of lines of the running engine. `None` when idle, during the handshake before
+    /// options arrive, or for an alpha-beta engine without `MultiPV`.
+    pub(super) fn active_line_count(&self) -> Option<LineCount> {
         let session = self.engine.as_ref()?;
         let profile = self.config.config().engine_by_id(session.profile_id())?;
         let identity = self.discovered_identity_for_profile(profile)?;
-        if identity.kind == EngineKind::Mcts || identity.option("MultiPV").is_none() {
-            return None;
+        if identity.kind == EngineKind::Mcts {
+            return Some(LineCount {
+                setting: LineSetting::MctsLines,
+                current: i64::from(self.state.analysis_config().mcts_lines),
+                min: 1,
+                max: i64::from(MAX_MCTS_LINES),
+            });
         }
+        identity.option("MultiPV")?;
         let (def, lo, hi) = self.spin_bounds_for(profile, "MultiPV");
         let nib = nibbler_default_for_option(&identity, profile, "MultiPV")
             .and_then(|s| s.parse::<i64>().ok());
@@ -48,25 +54,46 @@ impl UiController {
             .or(def)
             .unwrap_or(1)
             .clamp(lo, hi);
-        Some(ActiveMultiPv {
-            profile_id: profile.id.clone(),
+        Some(LineCount {
+            setting: LineSetting::MultiPv(profile.id.clone()),
             current,
             min: lo,
             max: hi,
         })
     }
 
-    /// Adjust `MultiPV` by `delta` (`+1` / `-1`) on the active alpha-beta engine and persist it.
-    pub(super) fn step_active_multipv(&mut self, delta: i64, window: &MainWindow) {
-        let Some(mpv) = self.active_multipv_state() else {
+    /// `MultiPV` of the running alpha-beta engine.
+    pub(super) fn active_multipv(&self) -> Option<usize> {
+        let lines = self.active_line_count()?;
+        match lines.setting {
+            LineSetting::MultiPv(_) => usize::try_from(lines.current).ok(),
+            LineSetting::MctsLines => None,
+        }
+    }
+
+    /// Changes the number of lines of the running engine by `delta` (`+1` / `-1`) and saves it.
+    pub(super) fn step_line_count(&mut self, delta: i64, window: &MainWindow) {
+        let Some(lines) = self.active_line_count() else {
             return;
         };
-        let next = mpv.current.saturating_add(delta).clamp(mpv.min, mpv.max);
-        if next == mpv.current {
+        let next = lines
+            .current
+            .saturating_add(delta)
+            .clamp(lines.min, lines.max);
+        if next == lines.current {
             return;
         }
-        let value = Some(UciOptionValue::Int(next));
-        self.set_engine_option(mpv.profile_id, "MultiPV", value, window);
+        match lines.setting {
+            LineSetting::MultiPv(profile_id) => {
+                let value = Some(UciOptionValue::Int(next));
+                self.set_engine_option(profile_id, "MultiPV", value, window);
+            }
+            LineSetting::MctsLines => {
+                let next = u32::try_from(next).unwrap_or(1);
+                let update = PreferenceUpdate::MctsLines(next);
+                self.dispatch(window, Action::UpdatePreference(update));
+            }
+        }
     }
 
     /// Makes the engine search follow `AppState` (analysis on/off, displayed node).

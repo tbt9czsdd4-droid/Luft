@@ -1240,7 +1240,9 @@ impl AppState {
         let redraw: &[Effect] = match &update {
             PreferenceUpdate::ScorePov(_) => &[Effect::SyncBoard, Effect::SyncAnalysisView],
             PreferenceUpdate::OpeningName { .. } => &[Effect::SyncMoveList],
-            PreferenceUpdate::ShowLc0Stats(_) => &[Effect::SyncAnalysisView],
+            PreferenceUpdate::ShowLc0Stats(_) | PreferenceUpdate::MctsLines(_) => {
+                &[Effect::SyncAnalysisView]
+            }
             PreferenceUpdate::DefaultNodeLimit(_) => &[Effect::SyncAnalysis],
             // Nothing to redraw, or `UiController` does it after saving.
             PreferenceUpdate::WindowLayout(_)

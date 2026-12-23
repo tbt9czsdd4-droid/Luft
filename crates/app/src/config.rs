@@ -55,6 +55,8 @@ pub const MIN_PANEL_WIDTH: u32 = 260;
 /// Minimum height of the area below the board in logical pixels (matches `min-bottom-height` in
 /// `main.slint`).
 pub const MIN_BOTTOM_HEIGHT: u32 = 110;
+/// Most moves of an Lc0 analysis that the panel can list.
+pub const MAX_MCTS_LINES: u32 = 50;
 
 /// Files kept in [`AppConfig::recent_files`].
 pub const MAX_RECENT_FILES: usize = 8;
@@ -358,6 +360,9 @@ pub struct AnalysisConfig {
     pub arrow_good_loss: f64,
     pub arrow_bad_loss: f64,
     pub arrow_min_visit_share: f64,
+    /// Moves listed for Lc0 and similar engines. Their `MultiPV` stays as it is, so a change does
+    /// not interrupt the search.
+    pub mcts_lines: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_node_limit: Option<u64>,
 }
@@ -375,6 +380,7 @@ impl Default for AnalysisConfig {
             arrow_good_loss: arrows.good_max_loss,
             arrow_bad_loss: arrows.bad_max_loss,
             arrow_min_visit_share: arrows.mcts_min_visit_share,
+            mcts_lines: 12,
             default_node_limit: None,
         }
     }
@@ -768,6 +774,14 @@ impl AppConfig {
             "analysis.arrow_min_visit_share",
             &mut warnings,
         );
+        let lines = self.analysis.mcts_lines;
+        self.analysis.mcts_lines = lines.clamp(1, MAX_MCTS_LINES);
+        if self.analysis.mcts_lines != lines {
+            warnings.push(format!(
+                "`analysis.mcts_lines` ({lines}) was out of range 1..={MAX_MCTS_LINES}; clamped to {}",
+                self.analysis.mcts_lines
+            ));
+        }
 
         let mut used_ids = HashSet::new();
         for (idx, engine) in self.engines.iter_mut().enumerate() {
@@ -1503,6 +1517,7 @@ mod tests {
                 arrow_good_loss: 0.015,
                 arrow_bad_loss: 0.05,
                 arrow_min_visit_share: 0.02,
+                mcts_lines: 5,
                 default_node_limit: Some(5_000_000),
             },
             shortcuts: BTreeMap::new(),
@@ -1966,6 +1981,9 @@ some_setting = true
         assert_eq!(store.config().analysis.arrow_good_loss, 0.03);
         assert_eq!(store.config().analysis.arrow_bad_loss, 0.03);
         set(&mut store, PreferenceUpdate::ArrowMinVisitShare(0.025));
+        set(&mut store, PreferenceUpdate::MctsLines(MAX_MCTS_LINES + 1));
+        assert_eq!(store.config().analysis.mcts_lines, MAX_MCTS_LINES);
+        set(&mut store, PreferenceUpdate::MctsLines(20));
         set(
             &mut store,
             PreferenceUpdate::DefaultNodeLimit(Some(5_000_000)),
@@ -1973,6 +1991,7 @@ some_setting = true
 
         let on_disk = fs::read_to_string(&path).expect("read config");
         assert!(on_disk.contains("# top comment"), "{on_disk}");
+        assert!(on_disk.contains("mcts_lines = 20"), "{on_disk}");
         assert!(
             on_disk.contains("pieces = \"fantasy\" # favourite"),
             "{on_disk}"
@@ -2138,7 +2157,7 @@ some_setting = true
         let path = dir.join("config.toml");
         fs::write(
             &path,
-            "[analysis]\narrow_good_loss = 0.08\narrow_bad_loss = 0.03\narrow_min_visit_share = -0.2\ndefault_node_limit = 10000000\n",
+            "[analysis]\narrow_good_loss = 0.08\narrow_bad_loss = 0.03\narrow_min_visit_share = -0.2\nmcts_lines = 0\ndefault_node_limit = 10000000\n",
         )
         .expect("write config");
 
@@ -2147,6 +2166,7 @@ some_setting = true
         assert_eq!(loaded.config.analysis.arrow_good_loss, 0.08);
         assert_eq!(loaded.config.analysis.arrow_bad_loss, 0.08);
         assert_eq!(loaded.config.analysis.arrow_min_visit_share, 0.0);
+        assert_eq!(loaded.config.analysis.mcts_lines, 1);
 
         let inherits = EngineProfile {
             id: "a".to_owned(),

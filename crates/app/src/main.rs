@@ -457,11 +457,20 @@ struct UiHost {
     secondary_windows: Option<Weak<RefCell<SecondaryWindows>>>,
 }
 
-struct ActiveMultiPv {
-    profile_id: String,
+/// The number of lines that the stepper in the engine pane shows and changes.
+struct LineCount {
+    setting: LineSetting,
     current: i64,
     min: i64,
     max: i64,
+}
+
+/// Where a [`LineCount`] is saved.
+enum LineSetting {
+    /// `MultiPV` of this engine profile, so the engine searches as many lines.
+    MultiPv(String),
+    /// Moves listed for Lc0 and similar engines, which always search with many lines.
+    MctsLines,
 }
 
 /// Interactive board, move list, clipboard, file I/O, and engine controller owned by the UI thread.

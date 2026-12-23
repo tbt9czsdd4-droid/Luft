@@ -9,7 +9,7 @@ use luft::{
     hover_is_valid, hovered_preview, project_analysis_rows, project_eval_graph,
     project_user_drawings, threat_arrow_path, threat_banner_label, threat_position,
 };
-use luft_core::{GameReport, SideReport};
+use luft_core::{EngineKind, GameReport, SideReport};
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::update_model_in_place;
@@ -29,7 +29,7 @@ fn slint_report_line(side: &SideReport) -> SideReportLine {
     }
 }
 
-/// Most analysis lines shown in the panel (the rest are dropped; Lc0 reports every legal move).
+/// Most analysis lines of an alpha-beta engine shown in the panel, unless `MultiPV` is higher.
 const MAX_ANALYSIS_ROWS: usize = 12;
 
 /// Fewest moves of each principal variation put into the panel (cut off at its edge).
@@ -156,13 +156,12 @@ impl UiController {
         };
         window.set_analysis_empty_text(SharedString::from(empty_text));
 
-        let active_multipv = self.active_multipv_state();
-        match &active_multipv {
-            Some(mpv) => {
+        match self.active_line_count() {
+            Some(lines) => {
                 window.set_engine_multipv_visible(true);
-                window.set_engine_multipv_value(i32::try_from(mpv.current).unwrap_or(i32::MAX));
-                window.set_engine_multipv_can_decrease(mpv.current > mpv.min);
-                window.set_engine_multipv_can_increase(mpv.current < mpv.max);
+                window.set_engine_multipv_value(i32::try_from(lines.current).unwrap_or(i32::MAX));
+                window.set_engine_multipv_can_decrease(lines.current > lines.min);
+                window.set_engine_multipv_can_increase(lines.current < lines.max);
             }
             None => {
                 window.set_engine_multipv_visible(false);
@@ -170,10 +169,15 @@ impl UiController {
                 window.set_engine_multipv_can_increase(false);
             }
         }
-        let row_limit = active_multipv
-            .as_ref()
-            .and_then(|mpv| usize::try_from(mpv.current).ok())
-            .map_or(MAX_ANALYSIS_ROWS, |n| MAX_ANALYSIS_ROWS.max(n));
+        let row_limit = match &displayed_analysis {
+            // Lc0 reports every legal move.
+            Some(analysis) if analysis.kind == EngineKind::Mcts => {
+                usize::try_from(self.state.analysis_config().mcts_lines).unwrap_or(1)
+            }
+            _ => self
+                .active_multipv()
+                .map_or(MAX_ANALYSIS_ROWS, |n| MAX_ANALYSIS_ROWS.max(n)),
+        };
         self.analysis_rows.clear();
         if let Some(analysis) = &displayed_analysis {
             // While the threat search runs, the threat pill carries the live progress instead.
@@ -353,9 +357,7 @@ impl UiController {
 
     /// Engine arrows (outlines and head labels) of the current node's displayed analysis.
     pub(crate) fn sync_engine_arrows(&mut self, _window: &MainWindow) {
-        let active_multipv = self
-            .active_multipv_state()
-            .and_then(|mpv| usize::try_from(mpv.current).ok());
+        let active_multipv = self.active_multipv();
         // A line preview shows another position: the arrows of the current one would mislead.
         let layer = self
             .current_node_analysis()

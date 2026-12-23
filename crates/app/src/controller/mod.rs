@@ -860,7 +860,7 @@ impl UiController {
             self.exclude_top_search_move(window);
         }
         if let Some(delta) = step_multipv {
-            self.step_active_multipv(delta, window);
+            self.step_line_count(delta, window);
         }
         self.sync_background_poll_timer();
         if close_window {

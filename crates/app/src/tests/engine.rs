@@ -870,7 +870,7 @@ fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and
     ));
     assert_eq!(window.get_engine_multipv_value(), 1);
 
-    // 6. Switching to an MCTS/Lc0 engine hides the stepper and ignores `+`/`-`.
+    // 6. With an MCTS/Lc0 engine, both change the listed moves and leave its `MultiPV` alone.
     controller
         .borrow_mut()
         .dispatch(&window, Action::SelectEngine("lc0".to_owned()));
@@ -895,7 +895,8 @@ fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and
             },
         },
     );
-    assert!(!window.get_engine_multipv_visible());
+    assert!(window.get_engine_multipv_visible());
+    assert_eq!(window.get_engine_multipv_value(), 12);
     assert!(window.invoke_key_pressed_event(
         SharedString::from("+"),
         false,
@@ -915,7 +916,86 @@ fn headless_engine_pane_multipv_stepper_and_plus_minus_shortcuts_update_live_and
             .is_empty()
     );
 
+    assert_eq!(window.get_engine_multipv_value(), 13);
+
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn headless_plus_and_minus_change_the_listed_moves_of_lc0_but_not_its_search() {
+    let rig = EngineRig::new("mcts_lines");
+    let window = &rig.window;
+    let config =
+        || std::fs::read_to_string(rig.config_dir.join("config.toml")).expect("read config");
+    let profile = rig.controller.borrow().config.config().engines[0].clone();
+    rig.dispatch(Action::UpdatePreference(
+        PreferenceUpdate::UpdateEngineProfile(EngineProfile {
+            kind: EngineKindOverride::Mcts,
+            ..profile
+        }),
+    ));
+    rig.dispatch(Action::ToggleAnalysis);
+    rig.ready(EngineKind::Mcts);
+    // Fifteen moves, each with more visits than the arrows need.
+    let moves = [
+        "a2a3", "a2a4", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3", "e2e4", "f2f3",
+        "f2f4", "g2g3", "g2g4", "h2h3",
+    ];
+    for (n, uci) in (1..).zip(moves) {
+        rig.output(&format!(
+            "info depth 7 nodes 3000 score cp {n} multipv {n} pv {uci}"
+        ));
+        rig.output(&format!(
+            "info string {uci}  (322 ) N:     {} (+ 1) (P: 5.0%) (WL: 0.06) (D: 0.552) \
+             (M: 184.9) (Q: 0.06) (U: 0.2) (S: 0.01) (V: 0.04) ",
+            300 - 10 * n
+        ));
+    }
+    let listed = || {
+        rig.controller.borrow_mut().sync_analysis_view(window);
+        window.get_analysis_rows().row_count()
+    };
+    let arrows = || {
+        rig.controller.borrow_mut().sync_engine_arrows(window);
+        rig.controller
+            .borrow()
+            .engine_arrow_labels_model
+            .row_count()
+    };
+    assert_eq!(listed(), 12);
+    let all_arrows = arrows();
+    assert!(all_arrows > 1);
+    rig.link.take();
+
+    // The moves with the most visits stay.
+    let first = window.get_analysis_rows().row_data(0).expect("row").uci;
+    for expected in (1..12).rev() {
+        rig.dispatch(Action::DecreaseMultiPv);
+        assert_eq!(listed(), expected);
+    }
+    assert_eq!(
+        window.get_analysis_rows().row_data(0).expect("row").uci,
+        first
+    );
+    assert!(!window.get_engine_multipv_can_decrease());
+    rig.dispatch(Action::DecreaseMultiPv);
+    assert_eq!(listed(), 1);
+    assert_eq!(arrows(), all_arrows);
+
+    // The buttons do the same, and more than twelve moves can be listed.
+    for _ in 0..13 {
+        window.invoke_engine_multipv_stepped(1);
+    }
+    assert_eq!(window.get_engine_multipv_value(), 14);
+    assert_eq!(listed(), 14);
+    assert!(config().contains("mcts_lines = 14"), "{}", config());
+    assert!(!config().contains("MultiPV = 14"), "{}", config());
+    assert_eq!(rig.link.take(), Vec::<String>::new(), "the search goes on");
+
+    // Without the engine, its analysis keeps the number of moves.
+    rig.dispatch(Action::ToggleAnalysis);
+    assert_eq!(listed(), 14);
+    rig.controller.borrow_mut().stop_all_timers();
 }
 
 #[test]
