@@ -8,8 +8,9 @@
 - Tests: 497 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
 ## Next: M20.8, main window on the shared parts
-- Ask first, because it would be visible: may text fields everywhere mark selected text in the blue of the dialogs, and may a click on a field's edge focus it? `TextField` does neither. `auto-focus` and Enter without focus loss are missing there, too.
-- Also visible: one shared dropdown (the board editor marks the selected entry in a brighter blue than Preferences).
+- Two visible changes are allowed (`DECISIONS.md`, M20.8): selection colour and edge click of the dialogs for every `TextField`, and one shared dropdown with the darker blue of Preferences. Ask before any other.
+- `TextField` also lacks `auto-focus` and Enter without focus loss, which the dialogs need.
+- The checker will report these two changes in all windows: put them into `merged`, too.
 - Rules for merging colours: `DECISIONS.md` (M20.6, M20.7). Disabled dialog buttons need `disabled-border: UiColors.control-border`; the colours of message boxes are in `UiColors`.
 - Checker: `target/m20.7` (not in git). Put the UI before M20.8 into `before` and `merged` (there with merged colours), add scenarios for the main window to `prefs_scenarios.rs`, and run `setup_harness.py`, which writes into `harness`. All 30 scenarios take 50 s; numbers as arguments run only those. `shots.py` compares two real apps; `app-before` holds the state after M20.7.
 
