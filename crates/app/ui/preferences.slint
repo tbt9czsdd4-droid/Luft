@@ -1,5 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Button, OptionRow, TextField, UiColors } from "shared.slint";
+import { Button, Divider, Dropdown, OptionRow, TextField, UiColors } from "shared.slint";
 
 export struct BoardArrow {
     commands: string,
@@ -138,11 +138,6 @@ component Hint inherits Text {
     color: #8b949e;
     font-size: 11px;
     wrap: word-wrap;
-}
-
-component Divider inherits Rectangle {
-    height: 1px;
-    background: UiColors.line;
 }
 
 component Switch inherits Rectangle {
@@ -315,109 +310,6 @@ component StepperRow inherits Rectangle {
     }
 }
 
-component PrefDropdown inherits Rectangle {
-    in property <[string]> options;
-    in property <int> current-index: 0;
-    in property <string> current-text: "";
-    in property <bool> modified: false;
-    callback selected(string);
-
-    width: 176px;
-    height: 26px;
-    border-radius: 4px;
-    background: trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : UiColors.inset);
-    border-width: 1px;
-    border-color: root.modified ? UiColors.accent-border : UiColors.control-border;
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 7px;
-        spacing: 6px;
-
-        Text {
-            horizontal-stretch: 1;
-            text: root.current-text != "" ? root.current-text : "—";
-            color: root.modified ? UiColors.text-title : UiColors.text-soft;
-            font-size: 12px;
-            font-weight: root.modified ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        Text {
-            text: "▾";
-            color: UiColors.text-muted;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-    }
-
-    trigger-touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            if (root.options.length > 0) {
-                combo-popup.show();
-            }
-        }
-    }
-
-    combo-popup := PopupWindow {
-        x: 0px;
-        y: root.height + 2px;
-        width: max(root.width, 190px);
-        height: min(root.options.length * 26px + 8px, 216px);
-
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            border-radius: 5px;
-            background: UiColors.panel;
-            border-width: 1px;
-            border-color: UiColors.accent-border;
-            clip: true;
-
-            ScrollView {
-                width: 100%;
-                height: 100%;
-
-                VerticalLayout {
-                    padding: 4px;
-                    spacing: 0px;
-
-                    for opt[idx] in root.options : Rectangle {
-                        height: 26px;
-                        border-radius: 4px;
-                        background: idx == root.current-index ? UiColors.accent-dim
-                            : (opt-touch.has-hover ? UiColors.chip-hover : transparent);
-
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-
-                            Text {
-                                text: opt;
-                                color: idx == root.current-index ? #ffffff : UiColors.text;
-                                font-size: 12px;
-                                font-weight: idx == root.current-index ? 600 : 400;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-
-                        opt-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.selected(opt);
-                                combo-popup.close();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Marks a changed option or shortcut.
 component ModifiedDot inherits Rectangle {
     width: 6px;
@@ -518,7 +410,8 @@ component UciOptionRowItem inherits Rectangle {
         }
 
         // 2 = combo
-        if item.kind == 2 : PrefDropdown {
+        if item.kind == 2 : Dropdown {
+            width: 176px;
             y: (parent.height - self.height) / 2;
             options: item.combo-vars;
             current-index: item.combo-index;

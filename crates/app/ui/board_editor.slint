@@ -1,5 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Button, OptionRow, TextField, UiColors } from "shared.slint";
+import { Button, Dropdown, OptionRow, TextField, UiColors } from "shared.slint";
 
 export struct EditorBoardSquare {
     col: int,
@@ -85,107 +85,6 @@ component EditorCastlingCheck inherits Rectangle {
         mouse-cursor: root.available ? pointer : default;
         clicked => {
             root.toggled(!root.checked);
-        }
-    }
-}
-
-component EditorDropdown inherits Rectangle {
-    in property <[string]> options;
-    in property <int> current-index: 0;
-    in property <string> current-text: "None";
-    in property <bool> enabled: true;
-    callback selected(string);
-
-    height: 26px;
-    border-radius: 4px;
-    background: !enabled ? UiColors.inset
-        : (trigger-touch.pressed ? #262d38 : (trigger-touch.has-hover ? #1e232c : UiColors.inset));
-    border-width: 1px;
-    border-color: !enabled ? UiColors.panel-border : (root.current-index > 0 ? UiColors.accent-border : UiColors.control-border);
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 7px;
-        spacing: 6px;
-
-        Text {
-            horizontal-stretch: 1;
-            text: root.current-text != "" ? root.current-text : "None";
-            color: !root.enabled ? UiColors.text-faint : (root.current-index > 0 ? UiColors.text-title : UiColors.text-soft);
-            font-size: 12px;
-            font-weight: root.current-index > 0 ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        Text {
-            text: "▾";
-            color: !root.enabled ? #475569 : UiColors.text-muted;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-    }
-
-    trigger-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            if (root.options.length > 0) {
-                ep-popup.show();
-            }
-        }
-    }
-
-    ep-popup := PopupWindow {
-        x: 0px;
-        y: root.height + 2px;
-        width: max(root.width, 110px);
-        height: min(root.options.length * 26px + 8px, 190px);
-
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            border-radius: 5px;
-            background: UiColors.panel;
-            border-width: 1px;
-            border-color: UiColors.accent-border;
-            clip: true;
-
-            ScrollView {
-                width: 100%;
-                height: 100%;
-
-                VerticalLayout {
-                    padding: 4px;
-                    spacing: 2px;
-
-                    for opt[idx] in root.options : Rectangle {
-                        height: 24px;
-                        border-radius: 3px;
-                        background: idx == root.current-index ? UiColors.accent
-                            : (opt-touch.has-hover ? UiColors.chip-hover : transparent);
-
-                        Text {
-                            x: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height;
-                            text: opt;
-                            color: idx == root.current-index ? #ffffff : UiColors.text;
-                            font-size: 12px;
-                            font-weight: idx == root.current-index ? 700 : 400;
-                            vertical-alignment: center;
-                        }
-
-                        opt-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.selected(opt);
-                                ep-popup.close();
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1317,11 +1216,15 @@ export component BoardEditorWindow inherits Window {
                                             vertical-alignment: center;
                                         }
 
-                                        EditorDropdown {
+                                        Dropdown {
                                             width: 98px;
+                                            list-min-width: 110px;
+                                            list-max-height: 190px;
                                             options: root.ep-options;
                                             current-index: root.ep-current-index;
                                             current-text: root.ep-current-label;
+                                            placeholder: "None";
+                                            modified: root.ep-current-index > 0;
                                             enabled: root.ep-options.length > 1 || root.ep-current-index > 0;
                                             selected(choice) => {
                                                 editor-keys.focus();
