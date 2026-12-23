@@ -560,13 +560,16 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
         });
     };
 
+    // The middle of the 8 px gap left of the panel; there is another one right of it.
+    let divider = |panel_width: f32| 1400.0 - 8.0 - panel_width - 4.0;
+
     // A click without a drag keeps the automatic width.
-    drag(1060.0, 1060.0);
+    drag(divider(340.0), divider(340.0));
     assert_eq!(window.get_custom_panel_width(), 0.0);
     std::thread::sleep(Duration::from_millis(600));
 
     // Dragging left widens the panel by the same distance and shows longer lines.
-    drag(1060.0, 760.0);
+    drag(divider(340.0), divider(640.0));
     assert_eq!(window.get_panel_width(), 640.0);
     assert_eq!(controller.borrow().pv_move_limit, 18);
     assert!(controller.borrow().is_window_geometry_timer_running());
@@ -585,10 +588,10 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
     assert_eq!(window.get_panel_width(), 640.0);
 
     // Both ends are limited: the board keeps at least 320 px, the panel 260 px.
-    drag(760.0, 5.0);
+    drag(divider(640.0), 5.0);
     let widest = window.get_panel_width();
     assert!((900.0..=1048.0).contains(&widest), "{widest}");
-    drag(1400.0 - widest, 1390.0);
+    drag(divider(widest), 1390.0);
     assert_eq!(window.get_panel_width(), 260.0);
 
     // The next launch restores the saved width.
@@ -602,8 +605,8 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
 
     // A double-click returns to the automatic width and removes the key.
     std::thread::sleep(Duration::from_millis(600));
-    drag(1140.0, 1140.0);
-    drag(1140.0, 1140.0);
+    drag(divider(260.0), divider(260.0));
+    drag(divider(260.0), divider(260.0));
     assert_eq!(window.get_custom_panel_width(), 0.0);
     assert_eq!(window.get_panel_width(), 340.0);
     controller.borrow_mut().save_window_geometry_now(&window);

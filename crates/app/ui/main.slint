@@ -758,7 +758,8 @@ export component MainWindow inherits Window {
     preferred-height: root.initial-height;
     min-width: 640px;
     min-height: 420px;
-    background: #1f2226;
+    // Darker than the two panes, so that they stand out from it.
+    background: #14171b;
 
     // Board state projected from Rust `AppState`.
     in property <[BoardSquare]> squares;
@@ -1098,8 +1099,14 @@ export component MainWindow inherits Window {
         root.side-panel-resized();
     }
 
-    property <length> board-padding: 16px;
     property <length> content-height: Math.max(0px, key-handler.height);
+    // The board and the side panel are two cards with a gap around and between them.
+    property <length> pane-gap: 8px;
+    property <length> pane-radius: 8px;
+    // A menu bar inside the window already leaves room above the cards, a native one does not.
+    property <length> pane-y: key-handler.absolute-position.y > 0px ? 0px : pane-gap;
+    property <length> pane-height: Math.max(0px, content-height - pane-y - pane-gap);
+    property <length> board-padding: 8px;
     // Side panel width chosen by dragging the divider (0 = automatic). Kept as chosen while a
     // narrow window temporarily limits `panel-width`.
     in-out property <length> custom-panel-width: 0px;
@@ -1108,12 +1115,12 @@ export component MainWindow inherits Window {
     property <length> min-board-size: 320px;
     property <length> max-panel-width: Math.max(
         min-panel-width,
-        key-handler.width - min-board-size - 2 * board-padding - eval-bar-space - coord-gutter
+        key-handler.width - 3 * pane-gap - min-board-size - 2 * board-padding - eval-bar-space - coord-gutter
     );
     out property <length> panel-width: custom-panel-width > 0px
         ? Math.max(min-panel-width, Math.min(max-panel-width, custom-panel-width))
         : Math.max(min-panel-width, Math.min(340px, key-handler.width * 0.31));
-    property <length> board-area-width: Math.max(0px, key-handler.width - panel-width);
+    property <length> board-pane-width: Math.max(0px, key-handler.width - 3 * pane-gap - panel-width);
     // Evaluation bar beside the board; its width depends only on the window height.
     property <length> eval-bar-width: Math.round(Math.max(18px, Math.min(30px, content-height * 0.035)) / 1px) * 1px;
     property <length> eval-bar-gap: 6px;
@@ -1123,16 +1130,16 @@ export component MainWindow inherits Window {
     property <length> available-size: Math.max(
         0px,
         Math.min(
-            board-area-width - 2 * board-padding - eval-bar-space - coord-gutter,
-            content-height - 2 * board-padding - coord-gutter - 2 * player-strip-height
+            board-pane-width - 2 * board-padding - eval-bar-space - coord-gutter,
+            pane-height - 2 * board-padding - coord-gutter - 2 * player-strip-height
         )
     );
     property <length> square-size: Math.floor(available-size / 8px) * 1px;
     out property <length> board-size: square-size * 8;
-    property <length> board-x: (board-area-width - board-size - eval-bar-space - coord-gutter) / 2
+    property <length> board-x: pane-gap + (board-pane-width - board-size - eval-bar-space - coord-gutter) / 2
         + (root.eval-bar.left ? eval-bar-space : 0px)
         + coord-gutter;
-    out property <length> board-y: (content-height - board-size - coord-gutter) / 2;
+    out property <length> board-y: pane-y + (pane-height - board-size - coord-gutter) / 2;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     // Row of the current move, and the height of the move list when it was last checked.
@@ -2125,11 +2132,23 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Left pane: card behind the board, evaluation bar, coordinates, and players.
+        Rectangle {
+            x: pane-gap;
+            y: pane-y;
+            width: board-pane-width;
+            height: pane-height;
+            border-radius: pane-radius;
+            border-width: 1px;
+            border-color: #333944;
+            background: #1f2226;
+        }
+
         // Scroll wheel over the board pane (margins, coordinates, eval bar) navigates moves.
         board-pane-scroll := TouchArea {
             x: 0px;
             y: 0px;
-            width: board-area-width;
+            width: board-pane-width + 2 * pane-gap;
             height: content-height;
 
             scroll-event(event) => {
@@ -2252,7 +2271,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Left pane: interactive chess board.
+        // Interactive chess board.
         board := Rectangle {
             width: board-size;
             height: board-size;
@@ -2534,31 +2553,30 @@ export component MainWindow inherits Window {
 
         // Right pane: Move list panel with nested variations and navigation bar.
         move-panel := Rectangle {
-            x: board-area-width;
-            y: 0px;
+            x: board-pane-width + 2 * pane-gap;
+            y: pane-y;
             width: panel-width;
-            height: content-height;
+            // In a low window, the card runs past the window's edge together with its content.
+            height: Math.max(pane-height, panel-layout.min-height + 2px);
+            border-radius: pane-radius;
+            border-width: 1px;
+            border-color: #333944;
             background: #242830;
 
-            // Subtle left divider.
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 1px;
-                height: parent.height;
-                background: #333944;
-            }
-
-            VerticalLayout {
+            panel-layout := VerticalLayout {
                 x: 1px;
-                y: 0px;
-                width: parent.width - 1px;
-                height: parent.height;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
                 spacing: 0px;
 
                 // Header with active engine selector dropdown (+ multi-game badge when applicable).
+                // Rounds the card's upper corners itself: `clip` would draw the whole panel through
+                // an extra texture.
                 Rectangle {
                     height: 40px;
+                    border-top-left-radius: pane-radius - 1px;
+                    border-top-right-radius: pane-radius - 1px;
                     background: #1c2027;
 
                     HorizontalLayout {
@@ -4273,9 +4291,11 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Bottom navigation bar + keyboard hint footer.
+                // Bottom navigation bar + keyboard hint footer; rounds the card's lower corners.
                 Rectangle {
                     height: 62px;
+                    border-bottom-left-radius: pane-radius - 1px;
+                    border-bottom-right-radius: pane-radius - 1px;
                     background: #1c2027;
 
                     Rectangle {
@@ -4359,15 +4379,15 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Divider between board and side panel: drag to resize, double-click for the automatic width.
+        // The gap between the panes: drag to resize, double-click for the automatic width.
         panel-divider := TouchArea {
             // A plain click must not turn the automatic width into a fixed one.
             property <bool> dragging: false;
 
-            x: board-area-width - self.width / 2;
-            y: 0px;
-            width: 6px;
-            height: content-height;
+            x: board-pane-width + pane-gap;
+            y: pane-y;
+            width: pane-gap;
+            height: pane-height;
             mouse-cursor: col-resize;
 
             moved => {
