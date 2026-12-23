@@ -2,7 +2,7 @@
 
 ## State
 - **M20: Fix and Slim Down:** M20.1 to M20.6 are done, M20.7 to M20.13 open.
-- **M20.6:** the engine log and the board editor use `crates/app/ui/shared.slint`. The user has not looked at them yet.
+- **M20.6:** the engine log and the board editor use `crates/app/ui/shared.slint`. The user confirmed the look of both windows on 2026-12-23.
 - **M21: Nibbler Layout** is planned and starts after M20. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype"). Prototype: `target/m21-prototype/` (not in git).
 - **Release v0.1.14 is not published:** `main` is pushed up to `84ae1aa`, without a tag. CI passed on Linux and Windows; macOS never got a machine. The user asked for the release, then stopped: ask before going on. Then `gh run rerun 51242766238`, and when all three pass, push an annotated tag `v0.1.14` on `84ae1aa`; that publishes it.
 - Tests: 497 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
