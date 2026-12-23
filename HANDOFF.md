@@ -2,7 +2,7 @@
 
 ## State
 - Milestone: **M20: Fix and Slim Down**, planned from a full code audit (`DECISIONS.md`, "M20 plan"). Done: M20.1 to M20.4, and the separate cards for board and side panel (extra task, confirmed by the user).
-- M20.4: files, paste, and link import open the readable games and name the skipped ones; Save never overwrites the original (`DECISIONS.md`, M20.4). Checked in the running app.
+- M20.4: files, paste, and link import open the readable games and name the skipped ones; Save never overwrites the original (`DECISIONS.md`, M20.4). User confirmed it with the real dialog.
 - Release: **v0.1.13** (M19) is out. Everything after it is committed but not pushed.
 - Build and tests: green (496 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
