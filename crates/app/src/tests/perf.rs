@@ -140,11 +140,11 @@ fn perf_stress_benchmark() {
 
     let rss_before_pgn = read_rss_kib().unwrap_or(0);
     let t0 = Instant::now();
-    let games = luft_core::parse_pgn_bytes(pgn_1000.as_bytes()).expect("parse 1000 games");
+    let games = luft_core::parse_pgn_games(&pgn_1000).expect("parse 1000 games");
     let d_parse = t0.elapsed();
     let rss_after_parse = read_rss_kib().unwrap_or(0);
     println!(
-        "parse_pgn_bytes(1000 games): {:?} ({} games) | RSS delta: +{:.1} MiB (total {:.1} MiB)",
+        "parse_pgn_games(1000 games): {:?} ({} games) | RSS delta: +{:.1} MiB (total {:.1} MiB)",
         d_parse,
         games.len(),
         (rss_after_parse.saturating_sub(rss_before_pgn)) as f64 / 1024.0,
@@ -157,6 +157,7 @@ fn perf_stress_benchmark() {
         Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/bench_1000.pgn"),
             games,
+            skipped: None,
         },
     );
     let d_load_dispatch = t0.elapsed();
@@ -227,6 +228,7 @@ fn perf_stress_benchmark() {
         Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/long_200ply.pgn"),
             games: vec![long_tree],
+            skipped: None,
         },
     );
     render_main(&mut framebuffer);

@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use anyhow::{Context, Result};
-use luft_core::{GameTree, parse_pgn_bytes};
+use luft_core::{GameTree, ParsedGames, SkippedGames, parse_pgn_bytes};
 
 use crate::atomic_write::write_atomically;
 use crate::pgn_store::SaveToken;
@@ -38,6 +38,8 @@ pub enum FileIoRequest {
     SavePgnDialog {
         initial_dir: Option<PathBuf>,
         suggested_name: String,
+        /// File that must not be chosen, as it holds games that are missing in `contents`.
+        partly_read_file: Option<PathBuf>,
         contents: String,
         token: SaveToken,
     },
@@ -75,8 +77,12 @@ impl FileIoRequest {
 /// Result emitted back to the UI thread when a [`FileIoRequest`] completes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileIoEvent {
-    /// A single- or multi-game PGN file was read and parsed successfully.
-    Opened { path: PathBuf, games: Vec<GameTree> },
+    /// A single- or multi-game PGN file was read and at least one of its games parsed.
+    Opened {
+        path: PathBuf,
+        games: Vec<GameTree>,
+        skipped: Option<SkippedGames>,
+    },
     /// An image file (PNG/JPEG/WebP) was selected for offline board recognition.
     ImagePathPicked { path: PathBuf },
     /// The PGN store captured as `token` was written to `path`.
@@ -288,11 +294,17 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
         FileIoRequest::SavePgnDialog {
             initial_dir,
             suggested_name,
+            partly_read_file,
             contents,
             token,
         } => {
+            let title = if partly_read_file.is_some() {
+                "Save Readable Games as New File"
+            } else {
+                "Save PGN"
+            };
             let mut dialog = rfd::FileDialog::new()
-                .set_title("Save PGN")
+                .set_title(title)
                 .add_filter("PGN Files", &["pgn"])
                 .add_filter("All Files", &["*"])
                 .set_file_name(&suggested_name);
@@ -302,19 +314,13 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
             let Some(path) = dialog.save_file() else {
                 return FileIoEvent::Cancelled;
             };
-            match write_pgn_file(&path, &contents) {
-                Ok(()) => FileIoEvent::Saved { path, token },
-                Err(err) => FileIoEvent::Failed(format!("{err:#}")),
-            }
+            save_to_chosen_file(path, partly_read_file.as_deref(), &contents, token)
         }
         FileIoRequest::WritePgnFile {
             path,
             contents,
             token,
-        } => match write_pgn_file(&path, &contents) {
-            Ok(()) => FileIoEvent::Saved { path, token },
-            Err(err) => FileIoEvent::Failed(format!("{err:#}")),
-        },
+        } => save_pgn_file(path, &contents, token),
         FileIoRequest::PickPath {
             target,
             title,
@@ -340,9 +346,42 @@ fn execute_request(request: FileIoRequest) -> FileIoEvent {
 
 fn open_pgn_file(path: PathBuf) -> FileIoEvent {
     match read_and_parse_pgn_file(&path) {
-        Ok(games) => FileIoEvent::Opened { path, games },
+        Ok(ParsedGames { games, skipped }) => FileIoEvent::Opened {
+            path,
+            games,
+            skipped,
+        },
         Err(err) => FileIoEvent::Failed(format!("{err:#}")),
     }
+}
+
+fn save_pgn_file(path: PathBuf, contents: &str, token: SaveToken) -> FileIoEvent {
+    match write_pgn_file(&path, contents) {
+        Ok(()) => FileIoEvent::Saved { path, token },
+        Err(err) => FileIoEvent::Failed(format!("{err:#}")),
+    }
+}
+
+/// Save to the file chosen in the Save As dialog, unless it is `partly_read_file`.
+fn save_to_chosen_file(
+    path: PathBuf,
+    partly_read_file: Option<&Path>,
+    contents: &str,
+    token: SaveToken,
+) -> FileIoEvent {
+    if partly_read_file.is_some_and(|original| is_same_file(original, &path)) {
+        return FileIoEvent::Failed(format!(
+            "`{}` also contains games that could not be read, and saving would delete them — \
+             choose another file name",
+            path.display()
+        ));
+    }
+    save_pgn_file(path, contents, token)
+}
+
+/// True if both paths name the same file, also through links or with another spelling.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Format a filesystem [`std::io::Error`] into a concise, user-friendly phrase.
@@ -359,8 +398,9 @@ pub fn describe_io_error(err: &std::io::Error) -> String {
     }
 }
 
-/// Read raw PGN bytes from `path` (supporting UTF-8 and ISO-8859-1 fallback) and parse all games.
-pub fn read_and_parse_pgn_file(path: &Path) -> Result<Vec<GameTree>> {
+/// Read raw PGN bytes from `path` (supporting UTF-8 and ISO-8859-1 fallback) and parse the
+/// readable games.
+pub fn read_and_parse_pgn_file(path: &Path) -> Result<ParsedGames> {
     let bytes = fs::read(path).map_err(|err| {
         anyhow::anyhow!(
             "failed to read `{}`: {}",
@@ -404,9 +444,9 @@ mod tests {
         let fixture_path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lichess_study.pgn");
         let loaded = read_and_parse_pgn_file(&fixture_path).expect("fixture must parse");
-        assert_eq!(loaded.len(), 2);
+        assert_eq!((loaded.games.len(), &loaded.skipped), (2, &None));
 
-        let serialized = serialize_pgn_games(&loaded);
+        let serialized = serialize_pgn_games(&loaded.games);
         let out_path = unique_temp_path("roundtrip.pgn");
         write_pgn_file(&out_path, &serialized).expect("write_pgn_file must succeed");
 
@@ -432,6 +472,49 @@ mod tests {
             "unexpected error: {msg}"
         );
         let _ = fs::remove_file(&bad_path);
+    }
+
+    #[test]
+    fn a_partly_read_file_opens_and_cannot_be_chosen_for_saving() {
+        let dir = unique_temp_path("partly_read");
+        fs::create_dir_all(&dir).expect("create folder");
+        let original = dir.join("club.pgn");
+        let contents = "[White \"A\"]\n\n1. Ke3 *\n\n[White \"B\"]\n\n1. d4 *\n";
+        fs::write(&original, contents).expect("write original");
+
+        let FileIoEvent::Opened { games, skipped, .. } = open_pgn_file(original.clone()) else {
+            panic!("a file with one readable game must open");
+        };
+        assert_eq!(games.len(), 1);
+        assert_eq!(skipped.map(|skipped| skipped.count), Some(1));
+
+        let token = SaveToken {
+            store_id: 1,
+            revision: 1,
+        };
+        let save = |path: &Path| {
+            save_to_chosen_file(path.to_path_buf(), Some(&original), "1. d4 *\n", token)
+        };
+        // Another spelling of the same path must not get around it.
+        for same_file in [original.clone(), dir.join(".").join("club.pgn")] {
+            let FileIoEvent::Failed(message) = save(&same_file) else {
+                panic!("saving over the original must fail");
+            };
+            assert!(message.contains("choose another file name"), "{message}");
+        }
+        assert_eq!(fs::read_to_string(&original).expect("read"), contents);
+
+        let copy = dir.join("club_readable.pgn");
+        assert_eq!(
+            save(&copy),
+            FileIoEvent::Saved {
+                path: copy.clone(),
+                token
+            }
+        );
+        assert_eq!(fs::read_to_string(&copy).expect("read copy"), "1. d4 *\n");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

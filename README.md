@@ -75,6 +75,8 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 Run `luft game.pgn` to start with a file, or use your file manager. Each file opens in its own window.
 
+If Luft cannot read some games of a file, it opens the others and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
+
 - **Linux:** after `./install.sh`, Luft is offered under **Open With** for `.pgn` files. To make it the default: `xdg-mime default luft.desktop application/vnd.chess-pgn`.
 - **Windows:** right-click a `.pgn` file → **Open with** → **Choose another app**, and pick `luft.exe`.
 - **macOS:** Finder's **Open With** is not supported yet; use `open -n -a Luft --args /full/path/game.pgn` or `Cmd+O`.

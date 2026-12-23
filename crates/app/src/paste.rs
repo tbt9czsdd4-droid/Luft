@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use luft_core::{CastlingMode, GameTree, parse_pgn_games};
+use luft_core::{CastlingMode, GameTree, ParsedGames, parse_pgn_bytes};
 
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 
@@ -20,8 +20,8 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"]
 pub enum ParsedPaste {
     /// A single position parsed from a 4- or 6-field Standard/Chess960 FEN.
     Fen(GameTree),
-    /// One or more games parsed from a single- or multi-game PGN.
-    Pgn(Vec<GameTree>),
+    /// The readable games of a single- or multi-game PGN.
+    Pgn(ParsedGames),
     /// A validated Lichess or Chess.com link ready for background HTTP import.
     Link(ChessLink),
     /// A local PNG/JPEG/WebP image file path (or decoded `file://` URI) for offline board vision.
@@ -97,8 +97,8 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         };
     }
 
-    match parse_pgn_games(trimmed) {
-        Ok(games) => Ok(ParsedPaste::Pgn(games)),
+    match parse_pgn_bytes(trimmed.as_bytes()) {
+        Ok(parsed) => Ok(ParsedPaste::Pgn(parsed)),
         Err(err) => Err(PasteError::Unrecognized(err.to_string())),
     }
 }
@@ -458,7 +458,7 @@ mod tests {
     fn parses_single_and_multi_game_pgns_even_when_headers_contain_urls() {
         let headerless = "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 *";
         match parse_smart_paste(headerless).expect("headerless PGN must parse") {
-            ParsedPaste::Pgn(games) => {
+            ParsedPaste::Pgn(ParsedGames { games, .. }) => {
                 assert_eq!(games.len(), 1);
                 assert_eq!(games[0].main_line().len(), 7);
             }
@@ -470,7 +470,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lichess_study.pgn");
         let study_text = std::fs::read_to_string(&study_path).expect("fixture must read");
         match parse_smart_paste(&study_text).expect("study PGN must parse") {
-            ParsedPaste::Pgn(games) => assert_eq!(games.len(), 2),
+            ParsedPaste::Pgn(parsed) => assert_eq!(parsed.games.len(), 2),
             other => panic!("expected multi-game Pgn, got {other:?}"),
         }
 
@@ -479,7 +479,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/chesscom_game.pgn");
         let chesscom_text = std::fs::read_to_string(&chesscom_path).expect("fixture must read");
         match parse_smart_paste(&chesscom_text).expect("chess.com PGN must parse") {
-            ParsedPaste::Pgn(games) => assert_eq!(games.len(), 2),
+            ParsedPaste::Pgn(parsed) => assert_eq!(parsed.games.len(), 2),
             other => panic!("expected multi-game Pgn, got {other:?}"),
         }
     }

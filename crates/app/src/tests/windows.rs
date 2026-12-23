@@ -262,10 +262,11 @@ fn headless_closing_during_a_save_waits_until_the_file_is_written() {
     window.show().expect("show MainWindow");
 
     let dispatch = |action| controller.borrow_mut().dispatch(&window, action);
-    let games = luft_core::parse_pgn_bytes(b"1. e4 *").expect("parse");
+    let games = luft_core::parse_pgn_games("1. e4 *").expect("parse");
     dispatch(Action::PgnFileLoaded {
         path: path.clone(),
         games,
+        skipped: None,
     });
     dispatch(Action::PlaySanMove("e4".to_owned()));
     dispatch(Action::PlaySanMove("e5".to_owned()));
@@ -696,7 +697,8 @@ fn headless_startup_file_loads_in_the_background_and_reports_problems() {
         &window,
         Action::PgnFileLoaded {
             path: good.clone(),
-            games: luft_core::parse_pgn_bytes(b"1. d4 *").expect("parse"),
+            games: luft_core::parse_pgn_games("1. d4 *").expect("parse"),
+            skipped: None,
         },
     );
     assert_eq!(

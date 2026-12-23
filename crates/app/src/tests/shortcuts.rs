@@ -296,11 +296,13 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     // Simulate background worker loading the 2-chapter lichess study fixture.
     let fixture_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lichess_study.pgn");
-    let loaded_games =
-        luft::read_and_parse_pgn_file(&fixture_path).expect("study fixture must parse");
+    let loaded_games = luft::read_and_parse_pgn_file(&fixture_path)
+        .expect("study fixture must parse")
+        .games;
     file_events.borrow_mut().push(FileIoEvent::Opened {
         path: fixture_path.clone(),
         games: loaded_games,
+        skipped: None,
     });
     controller.borrow_mut().poll_file_io(&window);
 
@@ -901,6 +903,7 @@ fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
                 path: PathBuf::from("game.pgn"),
                 games: luft_core::parse_pgn_games("1. e4 e5 $6 2. Nf3 Nc6 3. Bc4 Nd4 $4 4. c3 *")
                     .expect("valid PGN"),
+                skipped: None,
             },
         );
         ctrl.dispatch(&window, Action::FirstMove);

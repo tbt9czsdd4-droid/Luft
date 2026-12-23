@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use luft_core::{GameTree, parse_pgn_games};
+use luft_core::{GameTree, ParsedGames, SkippedGames, parse_pgn_bytes};
 use serde::Deserialize;
 use ureq::Agent;
 
@@ -73,6 +73,8 @@ pub fn chesscom_archive_url(username: &str, year: u16, month: u8) -> String {
 pub struct FetchedLink {
     pub link: ChessLink,
     pub games: Vec<GameTree>,
+    /// Games in the response that could not be read, if any.
+    pub skipped: Option<SkippedGames>,
     /// Index in `games` to select initially (e.g. matching chapter of a Lichess study).
     pub initial_game_index: usize,
 }
@@ -617,10 +619,11 @@ where
                 || format!("Lichess refused access to game {id}"),
             )?;
 
-            let games = parse_fetched_pgn("Lichess", &resp.body)?;
+            let ParsedGames { games, skipped } = parse_fetched_pgn("Lichess", &resp.body)?;
             Ok(FetchedLink {
                 link: link.clone(),
                 games,
+                skipped,
                 initial_game_index: 0,
             })
         }
@@ -637,7 +640,7 @@ where
                 || format!("Lichess study {study_id} is private or requires login"),
             )?;
 
-            let games = parse_fetched_pgn("Lichess", &resp.body)?;
+            let ParsedGames { games, skipped } = parse_fetched_pgn("Lichess", &resp.body)?;
             let initial_game_index = chapter_id
                 .as_deref()
                 .and_then(|target| find_study_chapter_index(&games, target))
@@ -646,6 +649,7 @@ where
             Ok(FetchedLink {
                 link: link.clone(),
                 games,
+                skipped,
                 initial_game_index,
             })
         }
@@ -697,10 +701,12 @@ where
                             if let Some(pgn) =
                                 find_chesscom_game_pgn_in_archive(&archive_resp.body, *kind, id)?
                             {
-                                let games = parse_fetched_pgn("Chess.com", &pgn)?;
+                                let ParsedGames { games, skipped } =
+                                    parse_fetched_pgn("Chess.com", &pgn)?;
                                 return Ok(FetchedLink {
                                     link: link.clone(),
                                     games,
+                                    skipped,
                                     initial_game_index: 0,
                                 });
                             }
@@ -757,7 +763,7 @@ fn check_lichess_status(
     }
 }
 
-fn parse_fetched_pgn(site: &'static str, body: &str) -> Result<Vec<GameTree>, LinkFetchError> {
+fn parse_fetched_pgn(site: &'static str, body: &str) -> Result<ParsedGames, LinkFetchError> {
     if body.trim().is_empty() {
         return Err(LinkFetchError::InvalidResponse {
             site,
@@ -765,7 +771,7 @@ fn parse_fetched_pgn(site: &'static str, body: &str) -> Result<Vec<GameTree>, Li
         });
     }
 
-    parse_pgn_games(body).map_err(|err| LinkFetchError::PgnParse {
+    parse_pgn_bytes(body.as_bytes()).map_err(|err| LinkFetchError::PgnParse {
         site,
         detail: err.to_string(),
     })
@@ -1171,6 +1177,23 @@ mod tests {
         assert_eq!(fetched_study.games.len(), 2);
         assert_eq!(fetched_study.initial_game_index, 1);
 
+        // An unreadable chapter is skipped, and the linked one behind it is still found.
+        let variant_study = "[Variant \"Horde\"]\n\n1. e4 *\n\n\
+            [Site \"https://lichess.org/study/Mixed123/ChApTeR2\"]\n\n1. d4 *\n\n\
+            [Site \"https://lichess.org/study/Mixed123/ChApTeR3\"]\n\n1. c4 *\n";
+        let mut variant_transport = MockTransport::new();
+        variant_transport.insert_ok(
+            "https://lichess.org/api/study/Mixed123.pgn",
+            200,
+            variant_study.to_owned(),
+        );
+        let variant_link =
+            parse_chess_url("https://lichess.org/study/Mixed123/ChApTeR3").expect("valid study");
+        let fetched = fetch_chess_link_with(&variant_transport, &variant_link, |_| {})
+            .expect("readable chapters are imported");
+        assert_eq!((fetched.games.len(), fetched.initial_game_index), (2, 1));
+        assert_eq!(fetched.skipped.map(|skipped| skipped.count), Some(1));
+
         let requests = transport.recorded_requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].1, ACCEPT_PGN);
@@ -1343,7 +1366,8 @@ mod tests {
             match link {
                 ChessLink::LichessGame { id } if id == "AbCdEfGh" => Ok(FetchedLink {
                     link: link.clone(),
-                    games: parse_pgn_games(&game_pgn).expect("fixture parses"),
+                    games: luft_core::parse_pgn_games(&game_pgn).expect("fixture parses"),
+                    skipped: None,
                     initial_game_index: 0,
                 }),
                 _ => Err(LinkFetchError::NotFound {

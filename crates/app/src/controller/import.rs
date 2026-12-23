@@ -291,8 +291,19 @@ impl UiController {
         self.state.set_save_in_flight(self.file_io.save_in_flight());
         for event in events {
             match event {
-                FileIoEvent::Opened { path, games } => {
-                    self.dispatch(window, Action::PgnFileLoaded { path, games });
+                FileIoEvent::Opened {
+                    path,
+                    games,
+                    skipped,
+                } => {
+                    self.dispatch(
+                        window,
+                        Action::PgnFileLoaded {
+                            path,
+                            games,
+                            skipped,
+                        },
+                    );
                     self.restore_startup_warning(window);
                 }
                 FileIoEvent::ImagePathPicked { path } => {

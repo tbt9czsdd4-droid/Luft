@@ -2,7 +2,7 @@
 //! variations, comments, NAGs, and `[%...]` comment commands (`[%clk]`,
 //! `[%eval]`, `[%cal]`, `[%csl]`, plus unknown commands).
 
-use std::io::Cursor;
+use std::io::{Cursor, Seek, SeekFrom};
 use std::ops::ControlFlow;
 
 use pgn_reader::{RawComment, RawTag, Reader, SanPlus, Skip, Visitor};
@@ -51,6 +51,24 @@ pub enum PgnError {
     VariationWithoutMove { game: usize },
 }
 
+/// The readable games of a PGN input that may also contain unreadable ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedGames {
+    /// Readable games in input order; never empty.
+    pub games: Vec<GameTree>,
+    /// What had to be left out, or `None` when every game was readable.
+    pub skipped: Option<SkippedGames>,
+}
+
+/// Games left out of [`ParsedGames`] because they could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedGames {
+    /// Number of skipped games; at least 1.
+    pub count: usize,
+    /// Reason for the first skipped game, naming its 1-based position in the input.
+    pub first_error: PgnError,
+}
+
 /// Parse the first game from a PGN string into a [`GameTree`].
 ///
 /// Use [`parse_pgn_games`] to parse all games in a multi-game PGN.
@@ -58,40 +76,102 @@ pub fn parse_pgn(input: &str) -> Result<GameTree, PgnError> {
     parse_pgn_first_bytes(input.as_bytes())
 }
 
-/// Parse all games from a single- or multi-game PGN string.
+/// Parse all games from a single- or multi-game PGN string, failing if any of them is unreadable.
+///
+/// Use [`parse_pgn_bytes`] to keep the readable games of a damaged PGN.
 pub fn parse_pgn_games(input: &str) -> Result<Vec<GameTree>, PgnError> {
-    parse_pgn_bytes(input.as_bytes())
+    let parsed = parse_pgn_bytes(input.as_bytes())?;
+    match parsed.skipped {
+        Some(skipped) => Err(skipped.first_error),
+        None => Ok(parsed.games),
+    }
 }
 
-/// Parse all games from raw PGN bytes (supporting UTF-8 and ISO-8859-1 fallback).
-pub fn parse_pgn_bytes(input: &[u8]) -> Result<Vec<GameTree>, PgnError> {
+/// Parse the readable games from raw PGN bytes (supporting UTF-8 and ISO-8859-1 fallback).
+///
+/// Unreadable games are skipped and reported in [`ParsedGames::skipped`]. If no game is readable,
+/// the error of the first one is returned.
+pub fn parse_pgn_bytes(input: &[u8]) -> Result<ParsedGames, PgnError> {
     let mut reader = make_reader(input);
     let mut games = Vec::new();
-    let mut game_index = 1usize;
+    let mut skipped: Option<SkippedGames> = None;
 
-    loop {
-        let mut visitor = GameTreeVisitor::new(game_index);
-        match reader.read_game(&mut visitor) {
+    for game_index in 1usize.. {
+        let to_error = |err: std::io::Error| reader_error(game_index, &err);
+        if !reader.has_more().map_err(to_error)? {
+            break;
+        }
+        let game_start = reader.stream_position().map_err(to_error)?;
+
+        let (error, reader_gave_up) = match reader.read_game(&mut GameTreeVisitor::new(game_index))
+        {
             Ok(Some(Ok(tree))) => {
                 games.push(tree);
-                game_index += 1;
+                continue;
             }
-            Ok(Some(Err(err))) => return Err(err),
+            Ok(Some(Err(err))) => (err, false),
             Ok(None) => break,
-            Err(io_err) => {
-                return Err(PgnError::Syntax {
-                    game: game_index,
-                    message: io_err.to_string(),
+            Err(io_err) => (to_error(io_err), true),
+        };
+        match &mut skipped {
+            Some(skipped) => skipped.count += 1,
+            None => {
+                skipped = Some(SkippedGames {
+                    count: 1,
+                    first_error: error,
                 });
             }
         }
+
+        // The reader normally continues after the skipped game. But an unclosed comment runs on
+        // into the games behind it, up to their next `}` or the end of the input, and an
+        // overlong header leaves the reader inside the game.
+        let next_headers = next_game_headers(input, game_start);
+        reader.has_more().map_err(to_error)?;
+        if reader_gave_up || reader.stream_position().map_err(to_error)? > next_headers {
+            reader
+                .seek(SeekFrom::Start(next_headers))
+                .map_err(to_error)?;
+        }
     }
 
+    if skipped.is_some() {
+        // Without headers and moves this is the tail of a skipped game or plain text with a
+        // stray `?`, not a game worth opening.
+        games.retain(|tree| !tree.headers().is_empty() || tree.main_line_len() > 1);
+    }
     if games.is_empty() {
-        return Err(PgnError::EmptyInput);
+        return Err(skipped.map_or(PgnError::EmptyInput, |skipped| skipped.first_error));
     }
 
-    Ok(games)
+    Ok(ParsedGames { games, skipped })
+}
+
+fn reader_error(game: usize, err: &std::io::Error) -> PgnError {
+    PgnError::Syntax {
+        game,
+        message: err.to_string(),
+    }
+}
+
+/// Offset of the first header line after the moves of the game that starts at `game_start`, or
+/// the end of `input`.
+fn next_game_headers(input: &[u8], game_start: u64) -> u64 {
+    let mut offset =
+        usize::try_from(game_start).map_or(input.len(), |start| start.min(input.len()));
+    let mut in_moves = false;
+    for line in input[offset..].split_inclusive(|&byte| byte == b'\n') {
+        // Unlike `[Event "..."]`, a `[%clk ...]` at the start of a line belongs to a comment.
+        let is_header = line.first() == Some(&b'[')
+            && line.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && line.contains(&b'"');
+        if is_header && in_moves {
+            break;
+        }
+        in_moves |= !is_header && !line.trim_ascii().is_empty();
+        offset += line.len();
+    }
+    offset as u64
 }
 
 fn parse_pgn_first_bytes(input: &[u8]) -> Result<GameTree, PgnError> {
@@ -100,10 +180,7 @@ fn parse_pgn_first_bytes(input: &[u8]) -> Result<GameTree, PgnError> {
     match reader.read_game(&mut visitor) {
         Ok(Some(result)) => result,
         Ok(None) => Err(PgnError::EmptyInput),
-        Err(io_err) => Err(PgnError::Syntax {
-            game: 1,
-            message: io_err.to_string(),
-        }),
+        Err(io_err) => Err(reader_error(1, &io_err)),
     }
 }
 
@@ -1289,7 +1366,7 @@ mod tests {
 
         // ISO-8859-1 encoded player name (Müller) and comment (café)
         let latin1: &[u8] = b"[White \"M\xfcller\"]\n\n1. e4 { caf\xe9 } *\n";
-        let games = parse_pgn_bytes(latin1).expect("latin1 pgn");
+        let games = parse_pgn_bytes(latin1).expect("latin1 pgn").games;
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].header("White"), Some("Müller"));
         let e4 = games[0]
@@ -1361,6 +1438,116 @@ mod tests {
             parse_pgn("1. e4 { unterminated comment"),
             Err(PgnError::Syntax { game: 1, .. })
         ));
+    }
+
+    /// Names of the readable White players, then the number of skipped games and the first reason.
+    fn readable(pgn: &str) -> (Vec<String>, usize, String) {
+        let parsed = parse_pgn_bytes(pgn.as_bytes()).expect("some games are readable");
+        let names = parsed
+            .games
+            .iter()
+            .map(|game| game.header("White").unwrap_or("-").to_owned())
+            .collect();
+        let skipped = parsed.skipped.expect("some games are skipped");
+        (names, skipped.count, skipped.first_error.to_string())
+    }
+
+    #[test]
+    fn unreadable_games_are_skipped_and_reported_with_their_number() {
+        let pgn = "\
+[White \"A\"]
+
+1. e4 e5 *
+
+[White \"B\"]
+
+1. e4 e5 2. Ke3 { [%clk 0:01:00] } (2. Nf3 { still
+[%clk 0:02:00] skipped }) Nc6 *
+
+[White \"C\"]
+[Variant \"Crazyhouse\"]
+
+1. e4 e5 *
+
+[White \"D\"]
+
+1. d4 d5 *
+";
+        let expected = (
+            vec!["A".to_owned(), "D".to_owned()],
+            2,
+            "game 2, ply 3: illegal move `Ke3`".to_owned(),
+        );
+        assert_eq!(readable(pgn), expected);
+        assert_eq!(readable(&pgn.replace('\n', "\r\n")), expected);
+        assert_eq!(
+            parse_pgn_games(pgn),
+            Err(PgnError::IllegalMove {
+                game: 2,
+                ply: 3,
+                san: "Ke3".to_owned()
+            })
+        );
+
+        // The reader stops inside these games, or reads on into the ones behind them.
+        let overlong = format!(
+            "[Event \"{}\"]\n[White \"B\"]\n\n1. c4 *",
+            "x".repeat(20_000)
+        );
+        for (bad, reason) in [
+            (
+                "[White \"B\"]\n\n1. e4 { never closed *",
+                "game 2: malformed PGN syntax: unterminated comment",
+            ),
+            (&overlong, "game 2: malformed PGN syntax: unterminated tag"),
+        ] {
+            let pgn = format!(
+                "[White \"A\"]\n\n1. e4 *\n\n{bad}\n\n[White \"C\"]\n\n1. d4 *\n\n[White \"D\"]\n\n1. c4 *\n"
+            );
+            assert_eq!(
+                readable(&pgn),
+                (
+                    vec!["A".to_owned(), "C".to_owned(), "D".to_owned()],
+                    1,
+                    reason.to_owned()
+                )
+            );
+        }
+        let closed_by_next_game = "[White \"A\"]\n\n1. e4 { never closed *\n\n\
+            [White \"B\"]\n\n1. d4 { a comment } d5 2. Qd3 *\n\n[White \"C\"]\n\n1. c4 *\n";
+        assert_eq!(
+            readable(closed_by_next_game),
+            (
+                vec!["B".to_owned(), "C".to_owned()],
+                1,
+                "game 1, ply 3: illegal move `Qd3`".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn leftovers_and_plain_text_are_no_games() {
+        // The blank line cuts off the result of the unreadable game.
+        let pgn = "[White \"A\"]\n\n1. e4 Ke3\n\n1-0\n\n[White \"B\"]\n\n1. d4 *\n";
+        let (names, count, _) = readable(pgn);
+        assert_eq!((names, count), (vec!["B".to_owned()], 1));
+
+        // A `?` alone reads as a move mark.
+        assert!(matches!(
+            parse_pgn_bytes(b"Hello,\n\nhow are you?\n\nBye"),
+            Err(PgnError::Syntax { game: 1, .. })
+        ));
+
+        // With nothing readable, the first error counts.
+        assert_eq!(
+            parse_pgn_bytes(b"1. Ke3 *\n\n1. e4 ) *\n"),
+            Err(PgnError::IllegalMove {
+                game: 1,
+                ply: 1,
+                san: "Ke3".to_owned()
+            })
+        );
+        assert_eq!(parse_pgn_bytes(b" \n"), Err(PgnError::EmptyInput));
     }
 
     #[test]

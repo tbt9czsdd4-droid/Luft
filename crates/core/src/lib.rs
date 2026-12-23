@@ -35,8 +35,8 @@ pub use eval::{
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
 pub use openings::{OpeningError, OpeningIndex, OpeningInfo, OpeningLoadStats, position_zobrist};
 pub use pgn::{
-    PgnError, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes, parse_pgn_games,
-    serialize_pgn, serialize_pgn_games,
+    ParsedGames, PgnError, SkippedGames, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes,
+    parse_pgn_games, serialize_pgn, serialize_pgn_games,
 };
 pub use report::{GameReport, SideReport, game_report, move_accuracy};
 pub use shakmaty::zobrist::Zobrist64;

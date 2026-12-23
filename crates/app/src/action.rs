@@ -16,7 +16,8 @@ use crate::preferences::PreferenceUpdate;
 use crate::retry::AnalysedLines;
 use crate::vision_worker::VisionImageSource;
 use luft_core::{
-    BoardDrawing, CastlingMode, Color, GameTree, Nag, NodeId, PositionState, Role, Square,
+    BoardDrawing, CastlingMode, Color, GameTree, Nag, NodeId, PositionState, Role, SkippedGames,
+    Square,
 };
 use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
 
@@ -37,7 +38,12 @@ pub enum Action {
     /// Prompt for a destination path and save the in-memory PGN store there.
     SavePgnAs,
     /// Apply a parsed single- or multi-game PGN loaded off the UI thread.
-    PgnFileLoaded { path: PathBuf, games: Vec<GameTree> },
+    PgnFileLoaded {
+        path: PathBuf,
+        games: Vec<GameTree>,
+        /// Games of the file that could not be read, if any.
+        skipped: Option<SkippedGames>,
+    },
     /// Record completion of a background PGN save of the store and revision in `token`.
     PgnFileSaved { path: PathBuf, token: SaveToken },
     /// Report a non-fatal file dialog or disk I/O failure from the background worker.

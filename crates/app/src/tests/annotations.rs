@@ -456,7 +456,9 @@ fn headless_annotation_ui_comment_editor_nags_context_menu_and_pgn_round_trip() 
     // Full M6 gate round-trip: serialize -> write PGN file -> read back -> Copy PGN -> Smart Paste.
     let saved_pgn = controller.borrow().state.store().serialize_all();
     luft::write_pgn_file(&pgn_path, &saved_pgn).expect("write PGN file");
-    let reloaded_games = luft::read_and_parse_pgn_file(&pgn_path).expect("read PGN file");
+    let reloaded_games = luft::read_and_parse_pgn_file(&pgn_path)
+        .expect("read PGN file")
+        .games;
     assert_eq!(reloaded_games.len(), 1);
     assert_eq!(reloaded_games[0].to_pgn(), saved_pgn);
 

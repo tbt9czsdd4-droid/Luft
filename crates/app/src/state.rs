@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use luft_core::{
-    CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId,
-    PositionState, Role, Square, has_auto_annotations, strip_auto_annotations,
+    CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId, ParsedGames,
+    PositionState, Role, SkippedGames, Square, has_auto_annotations, strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
 use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
@@ -177,6 +177,8 @@ pub enum Effect {
     SavePgnDialog {
         initial_dir: Option<PathBuf>,
         suggested_name: String,
+        /// File that must not be chosen, as it holds games that are missing in `contents`.
+        partly_read_file: Option<PathBuf>,
         contents: String,
         token: SaveToken,
     },
@@ -791,31 +793,20 @@ impl AppState {
                 initial_dir: self.current_file_dir(),
             }],
             Action::OpenPgnFile(path) => vec![Effect::ReadPgnFile(path)],
-            Action::SavePgn => {
-                let contents = self.store.serialize_all();
-                let token = self.save_token();
-                if let Some(path) = self.store.file_path().map(Path::to_path_buf) {
-                    vec![Effect::WritePgnFile {
-                        path,
-                        contents,
-                        token,
-                    }]
-                } else {
-                    vec![Effect::SavePgnDialog {
-                        initial_dir: None,
-                        suggested_name: self.store.suggested_filename(),
-                        contents,
-                        token,
-                    }]
-                }
-            }
-            Action::SavePgnAs => vec![Effect::SavePgnDialog {
-                initial_dir: self.current_file_dir(),
-                suggested_name: self.store.suggested_filename(),
-                contents: self.store.serialize_all(),
-                token: self.save_token(),
-            }],
-            Action::PgnFileLoaded { path, games } => self.load_pgn_games(path, games),
+            Action::SavePgn => match self.store.save_target() {
+                Some(path) => vec![Effect::WritePgnFile {
+                    path: path.to_path_buf(),
+                    contents: self.store.serialize_all(),
+                    token: self.save_token(),
+                }],
+                None => vec![self.save_dialog()],
+            },
+            Action::SavePgnAs => vec![self.save_dialog()],
+            Action::PgnFileLoaded {
+                path,
+                games,
+                skipped,
+            } => self.load_pgn_games(path, games, skipped),
             Action::PgnFileSaved { path, token } => self.handle_pgn_saved(path, token),
             Action::FileIoFailed(msg) => {
                 let mut effects = self.abort_pending_close();
@@ -1471,6 +1462,16 @@ impl AppState {
         effects
     }
 
+    fn save_dialog(&self) -> Effect {
+        Effect::SavePgnDialog {
+            initial_dir: self.current_file_dir(),
+            suggested_name: self.store.suggested_filename(),
+            partly_read_file: self.store.partly_read_file().map(Path::to_path_buf),
+            contents: self.store.serialize_all(),
+            token: self.save_token(),
+        }
+    }
+
     fn current_file_dir(&self) -> Option<PathBuf> {
         self.store
             .file_path()
@@ -1825,10 +1826,18 @@ impl AppState {
         ]
     }
 
-    fn load_pgn_games(&mut self, path: PathBuf, games: Vec<GameTree>) -> Vec<Effect> {
-        let Some(store) = PgnStore::from_games(games, Some(path.clone())) else {
+    fn load_pgn_games(
+        &mut self,
+        path: PathBuf,
+        games: Vec<GameTree>,
+        skipped: Option<SkippedGames>,
+    ) -> Vec<Effect> {
+        let Some(mut store) = PgnStore::from_games(games, Some(path.clone())) else {
             return vec![Effect::ShowError("PGN file contains no games".to_string())];
         };
+        if skipped.is_some() {
+            store.mark_partly_read();
+        }
 
         let multi = store.is_multi_game();
         let count = store.len();
@@ -1858,7 +1867,7 @@ impl AppState {
             Effect::SyncMoveList,
             Effect::SyncGamePicker,
             Effect::SyncWindowTitle,
-            Effect::ShowStatus(status),
+            loaded_message(status, skipped.as_ref()),
         ]
     }
 
@@ -1992,7 +2001,7 @@ impl AppState {
                 effects.push(Effect::ShowStatus("Pasted FEN".to_string()));
                 effects
             }
-            Ok(ParsedPaste::Pgn(games)) => {
+            Ok(ParsedPaste::Pgn(ParsedGames { games, skipped })) => {
                 let Some(store) = PgnStore::from_games(games, None) else {
                     return vec![Effect::ShowError("PGN contains no games".to_string())];
                 };
@@ -2018,7 +2027,7 @@ impl AppState {
                     Effect::SyncMoveList,
                     Effect::SyncGamePicker,
                     Effect::SyncWindowTitle,
-                    Effect::ShowStatus(status),
+                    loaded_message(status, skipped.as_ref()),
                 ]
             }
             Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
@@ -2108,7 +2117,7 @@ impl AppState {
             Effect::SyncMoveList,
             Effect::SyncGamePicker,
             Effect::SyncWindowTitle,
-            Effect::ShowStatus(status),
+            loaded_message(status, fetched.skipped.as_ref()),
         ]
     }
 
@@ -2507,6 +2516,22 @@ impl AppState {
     }
 }
 
+/// Message for newly loaded games, with a warning if some of them could not be read.
+fn loaded_message(status: String, skipped: Option<&SkippedGames>) -> Effect {
+    match skipped {
+        None => Effect::ShowStatus(status),
+        Some(SkippedGames {
+            count: 1,
+            first_error,
+        }) => Effect::ShowError(format!(
+            "{status} — skipped 1 unreadable game ({first_error})"
+        )),
+        Some(SkippedGames { count, first_error }) => Effect::ShowError(format!(
+            "{status} — skipped {count} unreadable games (first: {first_error})"
+        )),
+    }
+}
+
 fn format_link_parse_error(err: &LinkParseError) -> String {
     match err {
         LinkParseError::Empty => {
@@ -2539,6 +2564,7 @@ mod tests {
         Action::PgnFileLoaded {
             path: PathBuf::from("game.pgn"),
             games: luft_core::parse_pgn_games(pgn).expect("valid PGN"),
+            skipped: None,
         }
     }
 
@@ -3436,6 +3462,7 @@ mod tests {
             vec![Effect::SavePgnDialog {
                 initial_dir: None,
                 suggested_name: "game.pgn".to_string(),
+                partly_read_file: None,
                 contents: "*".to_string(),
                 token: state.save_token(),
             }]
@@ -3448,6 +3475,7 @@ mod tests {
         let empty_err = state.apply(Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/empty.pgn"),
             games: Vec::new(),
+            skipped: None,
         });
         assert!(matches!(empty_err.as_slice(), [Effect::ShowError(_)]));
         assert_eq!(state.current_file_path(), None);
@@ -3473,6 +3501,7 @@ mod tests {
         let load_effects = state.apply(Action::PgnFileLoaded {
             path: path.clone(),
             games,
+            skipped: None,
         });
         assert!(load_effects.contains(&Effect::GameReplaced));
         assert!(load_effects.contains(&Effect::SyncGamePicker));
@@ -3585,6 +3614,120 @@ mod tests {
         assert_eq!(state.current_file_path(), None);
         assert!(!state.game_picker_open());
         assert!(!state.is_dirty());
+    }
+
+    /// Three games, of which the second and third cannot be read.
+    const PARTLY_READABLE_PGN: &str = "\
+[White \"Alpha\"]
+
+1. e4 e5 *
+
+[White \"Beta\"]
+
+1. e4 e5 2. Ke3 *
+
+[White \"Gamma\"]
+[Variant \"Crazyhouse\"]
+
+1. d4 *
+";
+    const SKIP_NOTE: &str = "skipped 2 unreadable games (first: game 2, ply 3: illegal move `Ke3`)";
+
+    #[test]
+    fn saving_a_partly_read_file_never_targets_the_original() {
+        let parsed = luft_core::parse_pgn_bytes(PARTLY_READABLE_PGN.as_bytes()).expect("one game");
+        let original = PathBuf::from("/tmp/club/round 1.pgn");
+        let mut state = AppState::new();
+        let effects = state.apply(Action::PgnFileLoaded {
+            path: original.clone(),
+            games: parsed.games,
+            skipped: parsed.skipped,
+        });
+        assert!(effects.contains(&Effect::ShowError(format!(
+            "Opened round 1.pgn — {SKIP_NOTE}"
+        ))));
+        assert_eq!(state.current_file_path(), Some(original.as_path()));
+
+        let asks_for_new_file = |state: &mut AppState, action: Action| {
+            let effects = state.apply(action);
+            let [
+                Effect::SavePgnDialog {
+                    initial_dir: Some(dir),
+                    suggested_name,
+                    partly_read_file: Some(protected),
+                    token,
+                    ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("expected a Save As dialog, got {effects:?}");
+            };
+            assert_eq!(dir, Path::new("/tmp/club"));
+            assert_eq!(protected, &original);
+            (suggested_name.clone(), *token)
+        };
+        state.apply(Action::PlaySanMove("d4".into()));
+        for action in [Action::SavePgn, Action::SavePgnAs] {
+            let (name, _) = asks_for_new_file(&mut state, action);
+            assert_eq!(name, "round 1_readable.pgn");
+        }
+
+        // Undoing a replacement brings the protection back as well.
+        state.apply(Action::NewGame);
+        state.apply(Action::Undo);
+        let (_, token) = asks_for_new_file(&mut state, Action::SavePgn);
+
+        // Once saved elsewhere, Save writes there, and Save As still protects the original.
+        let copy = PathBuf::from("/tmp/club/readable.pgn");
+        state.apply(Action::PgnFileSaved {
+            path: copy.clone(),
+            token,
+        });
+        assert!(!state.is_dirty());
+        assert!(matches!(
+            state.apply(Action::SavePgn).as_slice(),
+            [Effect::WritePgnFile { path, .. }] if path == &copy
+        ));
+        let (name, _) = asks_for_new_file(&mut state, Action::SavePgnAs);
+        assert_eq!(name, "readable.pgn");
+    }
+
+    #[test]
+    fn paste_and_link_import_open_the_readable_games_and_name_the_skipped_ones() {
+        let mut state = AppState::new();
+        let effects = state.apply(Action::ApplySmartPaste(PARTLY_READABLE_PGN.to_owned()));
+        assert!(effects.contains(&Effect::ShowError(format!("Pasted PGN — {SKIP_NOTE}"))));
+        assert_eq!(state.tree().header("White"), Some("Alpha"));
+
+        let parsed = luft_core::parse_pgn_bytes(
+            b"1. e4 *\n\n[Variant \"Horde\"]\n\n1. e4 *\n\n[White \"C\"]\n\n1. d4 *\n",
+        )
+        .expect("two games");
+        let effects = state.apply(Action::LinkImported(FetchedLink {
+            link: ChessLink::LichessStudy {
+                study_id: "XyZ98765".to_owned(),
+                chapter_id: None,
+            },
+            games: parsed.games,
+            skipped: parsed.skipped,
+            initial_game_index: 0,
+        }));
+        assert!(
+            effects.contains(&Effect::ShowError(
+                "Imported Lichess study XyZ98765 (2 chapters) — skipped 1 unreadable game \
+             (game 2: unsupported chess variant `Horde`)"
+                    .to_owned()
+            ))
+        );
+        assert!(state.game_picker_open());
+
+        // Without any readable game, the loaded ones stay.
+        let effects = state.apply(Action::ApplySmartPaste("1. Ke3 *\n\n1. Qd5 *".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::ShowError(message)] if message.contains("game 1, ply 1: illegal move `Ke3`")
+        ));
+        assert_eq!(state.game_count(), 2);
     }
 
     /// Everything undo and redo must bring back: content, displayed node, and dirty flag.
@@ -3752,6 +3895,7 @@ mod tests {
         state.apply(Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/two.pgn"),
             games: vec![GameTree::new(), GameTree::new()],
+            skipped: None,
         });
         state.apply(Action::PlaySanMove("e4".into()));
         state.apply(Action::SelectGame(1));
@@ -3806,6 +3950,7 @@ mod tests {
         state.apply(Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/old.pgn"),
             games: vec![GameTree::new()],
+            skipped: None,
         });
         state.apply(Action::PlaySanMove("e4".to_string()));
         assert!(state.is_dirty());
@@ -3819,6 +3964,7 @@ mod tests {
             Action::PgnFileLoaded {
                 path: PathBuf::from("/tmp/other.pgn"),
                 games: vec![GameTree::new(), GameTree::new()],
+                skipped: None,
             },
             Action::ApplySmartPaste("1. d4 d5 *".to_owned()),
             Action::ApplySmartPaste("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1".to_owned()),
@@ -3840,6 +3986,7 @@ mod tests {
                     id: "abcdefgh".to_owned(),
                 },
                 games: vec![GameTree::new()],
+                skipped: None,
                 initial_game_index: 0,
             }),
         ]
@@ -3862,6 +4009,7 @@ mod tests {
             state.apply(Action::PgnFileLoaded {
                 path: PathBuf::from("/tmp/two.pgn"),
                 games: vec![GameTree::new(), GameTree::new()],
+                skipped: None,
             });
             state.apply(Action::SelectGame(1));
             state.apply(Action::PlaySanMove("e4".into()));
@@ -3901,6 +4049,7 @@ mod tests {
         state.apply(Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/empty.pgn"),
             games: Vec::new(),
+            skipped: None,
         });
         state.apply(Action::ApplySmartPaste("not chess".into()));
         state.apply(Action::LoadFen {
@@ -4157,6 +4306,7 @@ mod tests {
                 Action::PgnFileLoaded {
                     path: PathBuf::from("/tmp/other.pgn"),
                     games: vec![GameTree::new()],
+                    skipped: None,
                 },
                 Some(Path::new("/tmp/other.pgn")),
             ),
@@ -4370,6 +4520,7 @@ mod tests {
                 chapter_id: Some("ChApTeR2".to_string()),
             },
             games: chapter_games,
+            skipped: None,
             initial_game_index: 1,
         }));
         assert!(chapter_effects.contains(&Effect::GameReplaced));
@@ -4389,6 +4540,7 @@ mod tests {
                 chapter_id: None,
             },
             games: study_games,
+            skipped: None,
             initial_game_index: 0,
         }));
         assert!(study_effects.contains(&Effect::ShowStatus(

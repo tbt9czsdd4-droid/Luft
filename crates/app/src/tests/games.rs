@@ -83,6 +83,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         result: luft::FetchedLink {
             link: link1,
             games: chesscom_games,
+            skipped: None,
             initial_game_index: 0,
         },
     });
@@ -163,6 +164,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         result: luft::FetchedLink {
             link: link2,
             games: study_games,
+            skipped: None,
             initial_game_index: 1,
         },
     });
@@ -187,6 +189,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         result: luft::FetchedLink {
             link: link3,
             games: whole_study,
+            skipped: None,
             initial_game_index: 0,
         },
     });
@@ -215,6 +218,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         result: luft::FetchedLink {
             link: link4,
             games: late_games,
+            skipped: None,
             initial_game_index: 0,
         },
     });
@@ -287,12 +291,13 @@ fn headless_multi_game_picker_and_incremental_move_list_stay_consistent() {
     controller.borrow_mut().sync_all(&window);
 
     let pgn = generate_thousand_game_pgn(50);
-    let games = luft_core::parse_pgn_bytes(pgn.as_bytes()).expect("parse 50 games");
+    let games = luft_core::parse_pgn_games(&pgn).expect("parse 50 games");
     controller.borrow_mut().dispatch(
         &window,
         Action::PgnFileLoaded {
             path: PathBuf::from("/tmp/fifty_games.pgn"),
             games,
+            skipped: None,
         },
     );
 
@@ -454,6 +459,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
         Action::PgnFileLoaded {
             path: dir.join("ruy.pgn"),
             games: vec![ruy],
+            skipped: None,
         },
     );
     // Still at ply 0 (root): strip stays hidden and dataset still not loaded.
@@ -505,6 +511,7 @@ fn headless_opening_strip_lazy_load_transpositions_view_and_preferences() {
         Action::PgnFileLoaded {
             path: dir.join("transposed.pgn"),
             games: vec![transposed],
+            skipped: None,
         },
     );
     controller.borrow_mut().dispatch(&window, Action::LastMove);
@@ -640,6 +647,7 @@ fn headless_player_lines_follow_the_game_and_take_height_only_when_shown() {
     dispatch(Action::PgnFileLoaded {
         path: dir.join("lichess.pgn"),
         games,
+        skipped: None,
     });
     assert!(window.get_players_visible());
     let (top, bottom) = (window.get_top_player(), window.get_bottom_player());
@@ -758,13 +766,14 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
     };
     let banner = || window.get_status_banner_text().to_string();
 
-    let games = luft_core::parse_pgn_bytes(generate_thousand_game_pgn(50).as_bytes())
-        .expect("parse 50 games");
+    let games =
+        luft_core::parse_pgn_games(&generate_thousand_game_pgn(50)).expect("parse 50 games");
     controller.borrow_mut().dispatch(
         &window,
         Action::PgnFileLoaded {
             path: PathBuf::from("fifty.pgn"),
             games,
+            skipped: None,
         },
     );
     render();

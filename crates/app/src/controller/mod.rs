@@ -721,12 +721,14 @@ impl UiController {
                 Effect::SavePgnDialog {
                     initial_dir,
                     suggested_name,
+                    partly_read_file,
                     contents,
                     token,
                 } => {
                     self.file_io.submit(FileIoRequest::SavePgnDialog {
                         initial_dir: initial_dir.clone(),
                         suggested_name: suggested_name.clone(),
+                        partly_read_file: partly_read_file.clone(),
                         contents: contents.clone(),
                         token: *token,
                     });

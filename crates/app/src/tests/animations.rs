@@ -77,6 +77,7 @@ fn headless_board_move_animations_overlay_preemption_and_snap_rules() {
         Action::PgnFileLoaded {
             path: dir.join("game.pgn"),
             games: vec![tree],
+            skipped: None,
         },
     );
     assert!(!window.get_anim_0_active());
@@ -564,6 +565,7 @@ fn headless_batch_analysis_follow_animates_single_ply_and_snaps_jumps() {
         Action::PgnFileLoaded {
             path: dir.join("ruy.pgn"),
             games: vec![tree],
+            skipped: None,
         },
     );
 

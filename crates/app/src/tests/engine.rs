@@ -1039,6 +1039,7 @@ fn headless_engine_dropdown_and_scroll_wheel_navigation_with_preference_toggle()
         Action::PgnFileLoaded {
             path: dir.join("game.pgn"),
             games: vec![tree],
+            skipped: None,
         },
     );
     assert!(window.get_move_is_at_root());

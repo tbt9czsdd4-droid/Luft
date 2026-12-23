@@ -45,6 +45,8 @@ pub struct PgnStore {
     games: Vec<GameTree>,
     active_index: usize,
     file_path: Option<PathBuf>,
+    /// The opened file, if it also holds games that could not be read. It must not be overwritten.
+    partly_read_file: Option<PathBuf>,
 }
 
 impl Default for PgnStore {
@@ -65,6 +67,7 @@ impl PgnStore {
             games: vec![tree],
             active_index: 0,
             file_path: None,
+            partly_read_file: None,
         }
     }
 
@@ -79,6 +82,7 @@ impl PgnStore {
             games,
             active_index: 0,
             file_path,
+            partly_read_file: None,
         })
     }
 
@@ -135,6 +139,23 @@ impl PgnStore {
         self.file_path = path;
     }
 
+    /// Protect the associated file from being overwritten, as it also holds games that could not
+    /// be read and are missing here.
+    pub fn mark_partly_read(&mut self) {
+        self.partly_read_file = self.file_path.clone();
+    }
+
+    /// The opened file that must not be overwritten because games of it are missing here.
+    pub fn partly_read_file(&self) -> Option<&Path> {
+        self.partly_read_file.as_deref()
+    }
+
+    /// File that can be saved to without asking for a new one.
+    pub fn save_target(&self) -> Option<&Path> {
+        self.file_path()
+            .filter(|path| Some(*path) != self.partly_read_file())
+    }
+
     /// File name of the associated PGN file, if any.
     pub fn file_name(&self) -> Option<&str> {
         self.file_path
@@ -179,14 +200,13 @@ impl PgnStore {
 
     /// Build a descriptive default filename for the Save As dialog.
     pub fn suggested_filename(&self) -> String {
-        if let Some(name) = self
-            .file_path
-            .as_deref()
-            .and_then(Path::file_name)
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-        {
-            return name.to_string();
+        if let Some(name) = self.file_name() {
+            return if self.save_target().is_some() {
+                name.to_string()
+            } else {
+                let stem = Path::new(name).file_stem().and_then(|s| s.to_str());
+                format!("{}_readable.pgn", stem.unwrap_or(name))
+            };
         }
 
         let active = self.active_game();
