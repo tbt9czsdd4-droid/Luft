@@ -14,6 +14,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use std::time::Duration;
 use luft_core::{GameTree, ParsedGames, SkippedGames, parse_pgn_bytes};
 use serde::Deserialize;
 use ureq::Agent;
+use ureq::tls::TlsConfig;
 
 use crate::link_import::{ChessComGameKind, ChessLink, parse_chess_url};
 
@@ -511,11 +513,25 @@ impl UreqTransport {
             .user_agent(LINK_IMPORT_USER_AGENT)
             .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
             .timeout_global(Some(HTTP_REQUEST_TIMEOUT))
+            .tls_config(tls_config())
             .build();
         Self {
             agent: Agent::new_with_config(config),
         }
     }
+}
+
+/// HTTPS settings with `ring` for the cryptography. `ureq` is built without a provider
+/// of its own, so a request without this one would panic.
+#[expect(
+    deprecated,
+    reason = "`ring` has no post-quantum key exchange, which public games do not need; \
+              the alternative `aws-lc-rs` adds 2 MB"
+)]
+fn tls_config() -> TlsConfig {
+    TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build()
 }
 
 impl HttpTransport for UreqTransport {
@@ -1452,6 +1468,31 @@ mod tests {
             "Lichess",
         );
         assert_eq!(timeout_io, LinkFetchError::Timeout { site: "Lichess" });
+    }
+
+    #[test]
+    fn https_requests_start_a_tls_handshake() {
+        use std::io::Read;
+
+        // Without a crypto provider, `ureq` panics here instead of saying hello.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local port");
+        let url = format!("https://{}/", listener.local_addr().expect("local address"));
+        let (sender, first_byte) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut byte = [0_u8; 1];
+            stream.read_exact(&mut byte).expect("read client hello");
+            sender.send(byte[0]).expect("report first byte");
+        });
+
+        let result = UreqTransport::new().get(&url, ACCEPT_JSON, "Lichess");
+
+        const TLS_HANDSHAKE_RECORD: u8 = 0x16;
+        assert_eq!(
+            first_byte.recv_timeout(HTTP_CONNECT_TIMEOUT),
+            Ok(TLS_HANDSHAKE_RECORD)
+        );
+        assert!(matches!(result, Err(LinkFetchError::Network { .. })));
     }
 
     #[test]

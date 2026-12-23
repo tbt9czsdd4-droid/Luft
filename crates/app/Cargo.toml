@@ -2,6 +2,7 @@
 name = "luft"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -13,12 +14,21 @@ luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }
 luft-vision = { path = "../vision" }
 rfd = "0.16"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = "1.19"
+# The default features without `system-tray`.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-default",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+] }
 toml = "1"
 toml_edit = "0.25"
-ureq = { version = "3", features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
 [build-dependencies]
 slint-build = "1.19"

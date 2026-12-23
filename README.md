@@ -85,7 +85,7 @@ Dropping a file onto the window is not supported yet.
 
 ### Build from source (Cargo)
 
-Requires **Rust 1.85+** (edition 2024) from [rustup.rs](https://rustup.rs/). On macOS and Windows no extra libraries are needed; on Linux install font/windowing headers:
+Requires **Rust 1.97+** from [rustup.rs](https://rustup.rs/). On macOS and Windows no extra libraries are needed; on Linux install font/windowing headers:
 
 - **Ubuntu / Debian:** `sudo apt install pkg-config libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev`
 - **Fedora:** `sudo dnf install pkg-config fontconfig-devel freetype-devel libxkbcommon-devel wayland-devel`

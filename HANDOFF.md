@@ -1,21 +1,22 @@
-# Handoff: 2026-12-23, M20.4 done, v0.1.13
+# Handoff: 2026-12-23, M20.5 done, v0.1.13
 
 ## State
-- Milestone: **M20: Fix and Slim Down**, planned from a full code audit (`DECISIONS.md`, "M20 plan"). Done: M20.1 to M20.4, and the separate cards for board and side panel (extra task, confirmed by the user).
-- M20.4: files, paste, and link import open the readable games and name the skipped ones; Save never overwrites the original (`DECISIONS.md`, M20.4). User confirmed it with the real dialog.
+- Milestone: **M20: Fix and Slim Down** (`DECISIONS.md`, "M20 plan"). Done: M20.1 to M20.5, and the separate cards for board and side panel.
+- M20.5: the Linux binary shrank from 36.97 to 30.14 MB without getting slower (`DECISIONS.md`, M20.5). Live imports from Lichess and Chess.com work.
 - Release: **v0.1.13** (M19) is out. Everything after it is committed but not pushed.
-- Build and tests: green (496 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
+- Build and tests: green (497 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## Next
-- **M20.5**: smaller binary. Tested settings: `DECISIONS.md`, "M20.5 measurements". It needs a live link import from Lichess and Chess.com.
+- **User decision:** release now, or cleanup first? Pushing and tagging need their explicit request.
+- Then **M20.6**: shared UI parts (`crates/app/ui`). Compare screenshots of every window before and after.
 
 ## For M20
 - The chess and engine code needs no cleanup. Repetition sits in `crates/app/ui/*.slint` (41% of lines) and `crates/app/src/wiring/`.
 - M20.13: the message about skipped games is an error-coloured warning and must not disappear.
-- After M20.5, offer the user a release. Pushing and tagging need their explicit request.
 - Open question, for M20.13 only: where recent files are stored.
 
 ## Open issues and gotchas
+- M20.5 was built only on Linux; the first CI run after a push builds it for Windows and macOS.
 - To confirm on a Windows computer: starting an engine opens no console window (M20.2, checked only under Wine), the engine search (M18.8, also untried on macOS), saving (M20.3, also on macOS), and the gap above the two cards (also on macOS).
 - `cargo clippy --all-targets` covers only `crates/app` (M20.12).
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`. It speaks JSON-RPC at `http://127.0.0.1:<port>/mcp` (`take_screenshot`, `click_element`, `drag_element`, `dispatch_key_event`, ...). Rows further down a page exist only once they are scrolled into view.
