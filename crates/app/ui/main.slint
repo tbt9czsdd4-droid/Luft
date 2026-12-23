@@ -1403,6 +1403,10 @@ export component MainWindow inherits Window {
         + (root.eval-bar.left ? eval-bar-space : 0px)
         + coord-gutter;
     out property <length> board-y: pane-y + (pane-height - board-size - coord-gutter) / 2;
+    // Parts of `game-area` that come and go.
+    property <bool> graph-shown: root.eval-graph.visible && !root.retry-active;
+    property <length> report-height: root.report-visible ? 43px : 0px;
+    property <length> graph-height: graph-shown ? 100px : 0px;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     // Row of the current move, and the height of the move list when it was last checked.
@@ -3024,433 +3028,10 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Passive ECO opening strip (when placed above the move list).
-                if root.opening-name != "" && !root.opening-below-moves : OpeningStrip {
-                    eco: root.opening-eco;
-                    name: root.opening-name;
-                    top-divider: false;
-                }
-
-                // Scrollable move list body.
-                Rectangle {
+                // Empty place of `game-area`, which lies over it.
+                game-slot := Rectangle {
                     vertical-stretch: 1;
-                    clip: true;
-
-                    if root.move-rows.length == 0 && !root.retry-active : Text {
-                        width: parent.width - 24px;
-                        x: 12px;
-                        y: 24px;
-                        text: "Play moves on the board to build a game tree.";
-                        color: UiColors.text-hint;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                    }
-
-                    if root.retry-active : RetryPanel {
-                        width: parent.width;
-                        height: parent.height;
-                        card: root.retry-card;
-                        next => {
-                            key-handler.focus();
-                            root.retry-continued();
-                        }
-                        leave => {
-                            key-handler.focus();
-                            root.retry-left();
-                        }
-                    }
-
-                    move-scroll := ScrollView {
-                        visible: !root.retry-active;
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        content-width: self.visible-width;
-                        content-height: Math.max(self.visible-height, root.move-list-content-height * 1px);
-                        changed visible-height => {
-                            root.move-list-resized();
-                        }
-
-                        for row in root.move-rows : Rectangle {
-                            x: 0px;
-                            y: row.y-px * 1px;
-                            width: move-scroll.visible-width;
-                            height: row.height-px * 1px;
-                            background: row.is-variation ? #1e2229 : (row.zebra ? #282d36 : #242830);
-
-                            // Main-line 3-column move pair row.
-                            if !row.is-variation : HorizontalLayout {
-                                width: parent.width;
-                                height: parent.height;
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 4px;
-
-                                Text {
-                                    width: 34px;
-                                    text: row.move-number;
-                                    color: #8b949e;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: right;
-                                }
-
-                                MoveCell {
-                                    y: 2px;
-                                    height: parent.height - 4px;
-                                    text: row.white-text;
-                                    node-id: row.white-node-id;
-                                    active: row.white-active;
-                                    has-comment: row.white-has-comment;
-                                    clicked => {
-                                        key-handler.focus();
-                                        root.move-selected(row.white-node-id);
-                                    }
-                                    right-clicked(x, y) => {
-                                        root.open-move-context-menu(row.white-node-id, x, y);
-                                    }
-                                }
-
-                                MoveCell {
-                                    y: 2px;
-                                    height: parent.height - 4px;
-                                    text: row.black-text;
-                                    node-id: row.black-node-id;
-                                    active: row.black-active;
-                                    has-comment: row.black-has-comment;
-                                    clicked => {
-                                        key-handler.focus();
-                                        root.move-selected(row.black-node-id);
-                                    }
-                                    right-clicked(x, y) => {
-                                        root.open-move-context-menu(row.black-node-id, x, y);
-                                    }
-                                }
-                            }
-
-                            // Indented variation row with clickable move chips.
-                            if row.is-variation : Rectangle {
-                                x: Math.min(row.indent-level, 6) * 12px;
-                                y: 0px;
-                                width: Math.max(0px, parent.width - self.x - 6px);
-                                height: parent.height;
-
-                                // Left branch guide bar.
-                                Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: 2px;
-                                    height: parent.height;
-                                    background: row.indent-level == 1 ? #4b5563 : (row.indent-level == 2 ? #64748b : #7c8aa0);
-                                }
-
-                                HorizontalLayout {
-                                    x: 6px;
-                                    y: 2px;
-                                    height: parent.height - 4px;
-                                    spacing: 4px;
-                                    alignment: start;
-
-                                    for tok in row.tokens : Rectangle {
-                                        height: parent.height;
-                                        border-radius: 3px;
-                                        background: tok.is-active ? UiColors.accent : (tok-touch.has-hover ? UiColors.control-hover : transparent);
-
-                                        HorizontalLayout {
-                                            padding-left: 5px;
-                                            padding-right: tok.has-comment ? 9px : 5px;
-
-                                            Text {
-                                                text: tok.text;
-                                                color: tok.is-active ? #ffffff : UiColors.text-soft;
-                                                font-size: 12px;
-                                                font-weight: tok.is-active ? 700 : 500;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        if tok.has-comment : Rectangle {
-                                            width: 4px;
-                                            height: 4px;
-                                            x: parent.width - 6px;
-                                            y: 3px;
-                                            border-radius: 2px;
-                                            background: tok.is-active ? #ffffffcc : #60a5fa;
-                                        }
-
-                                        tok-touch := RightClickArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                key-handler.focus();
-                                                root.move-selected(tok.node-id);
-                                            }
-                                            right-clicked(x, y) => {
-                                                root.open-move-context-menu(tok.node-id, x, y);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Passive ECO opening strip (when placed below the move list).
-                if root.opening-name != "" && root.opening-below-moves : OpeningStrip {
-                    eco: root.opening-eco;
-                    name: root.opening-name;
-                    top-divider: true;
-                }
-
-                // How both sides played, once the whole game is evaluated.
-                if root.report-visible : Rectangle {
-                    height: 43px;
-                    background: UiColors.panel;
-
-                    Divider {
-                        y: 0px;
-                    }
-
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-
-                        SideReportRow {
-                            report: root.report-white;
-                            is-white: true;
-                            retry => {
-                                key-handler.focus();
-                                root.retry-requested(true);
-                            }
-                        }
-                        SideReportRow {
-                            report: root.report-black;
-                            is-white: false;
-                            retry => {
-                                key-handler.focus();
-                                root.retry-requested(false);
-                            }
-                        }
-                    }
-                }
-
-                // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
-                // evaluation bar during a retry session, as it shows the same evaluation.
-                if root.eval-graph.visible && !root.retry-active : eval-graph-panel := Rectangle {
-                    height: 100px;
-                    background: UiColors.panel;
-
-                    if !root.report-visible : Divider {
-                        y: 0px;
-                    }
-
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 5px;
-                        padding-bottom: 4px;
-                        spacing: 3px;
-
-                        // Compact readout header: active or hovered move on left, White-POV score + E% on right.
-                        HorizontalLayout {
-                            height: 14px;
-                            spacing: 6px;
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.eval-graph.header-left;
-                                color: root.eval-graph.hover-active ? UiColors.text : UiColors.text-muted;
-                                font-size: 10px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-
-                            if root.eval-graph.header-right != "" : Text {
-                                text: root.eval-graph.header-right;
-                                color: root.eval-graph.hover-active ? #ffffff : UiColors.text-soft;
-                                font-size: 10px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
-                        eval-plot := Rectangle {
-                            height: 60px;
-                            border-radius: 4px;
-                            background: #232833;
-                            border-width: 1px;
-                            border-color: UiColors.line;
-                            clip: true;
-
-                            property <length> pad-x: 6px;
-                            property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
-                            property <bool> dragging: false;
-
-                            // Subtle 75% and 25% expected-score guide lines (when inside the dynamic Y scale).
-                            if root.eval-graph.guide-75-visible : Rectangle {
-                                x: 0px;
-                                y: Math.round(parent.height * root.eval-graph.guide-75-y / 1px) * 1px;
-                                width: parent.width;
-                                height: 1px;
-                                background: #2d3442;
-                            }
-
-                            if root.eval-graph.guide-25-visible : Rectangle {
-                                x: 0px;
-                                y: Math.round(parent.height * root.eval-graph.guide-25-y / 1px) * 1px;
-                                width: parent.width;
-                                height: 1px;
-                                background: #2d3442;
-                            }
-
-                            // 50% (equal) midline positioned by the dynamic Y scale.
-                            Rectangle {
-                                x: 0px;
-                                y: Math.round(parent.height * root.eval-graph.midline-y / 1px) * 1px;
-                                width: parent.width;
-                                height: 1px;
-                                background: #4b5563aa;
-                            }
-
-                            // White advantage fill (E > 0.5).
-                            if root.eval-graph.white-area-commands != "" : GraphPath {
-                                x: eval-plot.pad-x;
-                                width: eval-plot.plot-w;
-                                commands: root.eval-graph.white-area-commands;
-                                fill: #e2e8f052;
-                            }
-
-                            // Black advantage fill (E < 0.5).
-                            if root.eval-graph.black-area-commands != "" : GraphPath {
-                                x: eval-plot.pad-x;
-                                width: eval-plot.plot-w;
-                                commands: root.eval-graph.black-area-commands;
-                                fill: #0c0f16b0;
-                            }
-
-                            // Main evaluation curve stroke.
-                            if root.eval-graph.line-commands != "" : GraphPath {
-                                x: eval-plot.pad-x;
-                                width: eval-plot.plot-w;
-                                commands: root.eval-graph.line-commands;
-                                stroke: #cbd5e1;
-                                stroke-width: 1.5px;
-                                fill: transparent;
-                            }
-
-                            // Error-NAG and isolated-point markers.
-                            for marker in root.eval-graph-markers : Rectangle {
-                                width: marker.kind == 0 ? 4px : 5px;
-                                height: self.width;
-                                border-radius: self.width / 2;
-                                x: eval-plot.pad-x + marker.x * eval-plot.plot-w - self.width / 2;
-                                y: marker.y * parent.height - self.height / 2;
-                                background: marker.kind == 3 ? #ef4444
-                                    : (marker.kind == 2 ? #f97316
-                                    : (marker.kind == 1 ? #f59e0b : #cbd5e1));
-                            }
-
-                            // Hover vertical guide line & dot.
-                            if root.eval-graph.hover-active : Rectangle {
-                                x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 0.5px;
-                                y: 0px;
-                                width: 1px;
-                                height: parent.height;
-                                background: #94a3b888;
-                            }
-
-                            if root.eval-graph.hover-active && root.eval-graph.hover-has-y : Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 3px;
-                                y: root.eval-graph.hover-y * parent.height - 3px;
-                                background: #f8fafc;
-                                border-width: 1px;
-                                border-color: #1e293b;
-                            }
-
-                            // Active position vertical cursor & dot.
-                            Rectangle {
-                                x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 0.75px;
-                                y: 0px;
-                                width: 1.5px;
-                                height: parent.height;
-                                background: root.eval-graph.cursor-on-main-line ? #3b82f6 : #64748baa;
-                            }
-
-                            if root.eval-graph.cursor-has-y : Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 3.5px;
-                                x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 3.5px;
-                                y: root.eval-graph.cursor-y * parent.height - 3.5px;
-                                background: #3b82f6;
-                                border-width: 1.5px;
-                                border-color: #ffffff;
-                            }
-
-                            TouchArea {
-                                // From the first (0) to the last move (1).
-                                property <float> pointer-share: Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w));
-
-                                mouse-cursor: pointer;
-
-                                pointer-event(event) => {
-                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                        eval-plot.dragging = true;
-                                        key-handler.focus();
-                                        root.eval-graph-clicked(self.pointer-share);
-                                    } else if (event.kind == PointerEventKind.move) {
-                                        if (eval-plot.dragging) {
-                                            root.eval-graph-clicked(self.pointer-share);
-                                        }
-                                        root.eval-graph-hovered(self.pointer-share);
-                                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                                        eval-plot.dragging = false;
-                                        if (!self.has-hover) {
-                                            root.eval-graph-unhovered();
-                                        }
-                                    }
-                                }
-
-                                changed has-hover => {
-                                    if (!self.has-hover && !eval-plot.dragging) {
-                                        root.eval-graph-unhovered();
-                                    }
-                                }
-                            }
-                        }
-
-                        // Move-number axis ticks under the plot.
-                        Rectangle {
-                            height: 12px;
-
-                            property <length> pad-x: 6px;
-                            property <length> axis-w: Math.max(1px, self.width - 2 * pad-x);
-
-                            for tick in root.eval-graph-ticks : Text {
-                                text: tick.label;
-                                color: UiColors.text-hint;
-                                font-size: 9px;
-                                y: 0px;
-                                height: parent.height;
-                                vertical-alignment: center;
-                                x: Math.max(
-                                    0px,
-                                    Math.min(
-                                        parent.width - self.preferred-width,
-                                        parent.pad-x + tick.x * parent.axis-w - self.preferred-width / 2
-                                    )
-                                );
-                            }
-                        }
-                    }
+                    min-height: moves-layout.min-height + report-height + graph-height;
                 }
 
                 // Node comment editor & quick NAG bar.
@@ -3646,6 +3227,453 @@ export component MainWindow inherits Window {
                             font-size: 10px;
                             horizontal-alignment: center;
                             overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Opening name, moves, report, and graph. Each part exists only once, because layouts cannot
+        // share one, so the area is not inside the column but placed over a slot in it.
+        game-area := Rectangle {
+            x: move-panel.x + panel-layout.x + game-slot.x;
+            y: move-panel.y + panel-layout.y + game-slot.y;
+            width: game-slot.width;
+            height: game-slot.height;
+
+            moves-layout := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height - report-height - graph-height;
+
+                // Passive ECO opening strip (when placed above the move list).
+                if root.opening-name != "" && !root.opening-below-moves : OpeningStrip {
+                    eco: root.opening-eco;
+                    name: root.opening-name;
+                    top-divider: false;
+                }
+
+                // Scrollable move list body.
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    if root.move-rows.length == 0 && !root.retry-active : Text {
+                        width: parent.width - 24px;
+                        x: 12px;
+                        y: 24px;
+                        text: "Play moves on the board to build a game tree.";
+                        color: UiColors.text-hint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    if root.retry-active : RetryPanel {
+                        width: parent.width;
+                        height: parent.height;
+                        card: root.retry-card;
+                        next => {
+                            key-handler.focus();
+                            root.retry-continued();
+                        }
+                        leave => {
+                            key-handler.focus();
+                            root.retry-left();
+                        }
+                    }
+
+                    move-scroll := ScrollView {
+                        visible: !root.retry-active;
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.visible-width;
+                        content-height: Math.max(self.visible-height, root.move-list-content-height * 1px);
+                        changed visible-height => {
+                            root.move-list-resized();
+                        }
+
+                        for row in root.move-rows : Rectangle {
+                            x: 0px;
+                            y: row.y-px * 1px;
+                            width: move-scroll.visible-width;
+                            height: row.height-px * 1px;
+                            background: row.is-variation ? #1e2229 : (row.zebra ? #282d36 : #242830);
+
+                            // Main-line 3-column move pair row.
+                            if !row.is-variation : HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                Text {
+                                    width: 34px;
+                                    text: row.move-number;
+                                    color: #8b949e;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                }
+
+                                MoveCell {
+                                    y: 2px;
+                                    height: parent.height - 4px;
+                                    text: row.white-text;
+                                    node-id: row.white-node-id;
+                                    active: row.white-active;
+                                    has-comment: row.white-has-comment;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.move-selected(row.white-node-id);
+                                    }
+                                    right-clicked(x, y) => {
+                                        root.open-move-context-menu(row.white-node-id, x, y);
+                                    }
+                                }
+
+                                MoveCell {
+                                    y: 2px;
+                                    height: parent.height - 4px;
+                                    text: row.black-text;
+                                    node-id: row.black-node-id;
+                                    active: row.black-active;
+                                    has-comment: row.black-has-comment;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.move-selected(row.black-node-id);
+                                    }
+                                    right-clicked(x, y) => {
+                                        root.open-move-context-menu(row.black-node-id, x, y);
+                                    }
+                                }
+                            }
+
+                            // Indented variation row with clickable move chips.
+                            if row.is-variation : Rectangle {
+                                x: Math.min(row.indent-level, 6) * 12px;
+                                y: 0px;
+                                width: Math.max(0px, parent.width - self.x - 6px);
+                                height: parent.height;
+
+                                // Left branch guide bar.
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: 2px;
+                                    height: parent.height;
+                                    background: row.indent-level == 1 ? #4b5563 : (row.indent-level == 2 ? #64748b : #7c8aa0);
+                                }
+
+                                HorizontalLayout {
+                                    x: 6px;
+                                    y: 2px;
+                                    height: parent.height - 4px;
+                                    spacing: 4px;
+                                    alignment: start;
+
+                                    for tok in row.tokens : Rectangle {
+                                        height: parent.height;
+                                        border-radius: 3px;
+                                        background: tok.is-active ? UiColors.accent : (tok-touch.has-hover ? UiColors.control-hover : transparent);
+
+                                        HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: tok.has-comment ? 9px : 5px;
+
+                                            Text {
+                                                text: tok.text;
+                                                color: tok.is-active ? #ffffff : UiColors.text-soft;
+                                                font-size: 12px;
+                                                font-weight: tok.is-active ? 700 : 500;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        if tok.has-comment : Rectangle {
+                                            width: 4px;
+                                            height: 4px;
+                                            x: parent.width - 6px;
+                                            y: 3px;
+                                            border-radius: 2px;
+                                            background: tok.is-active ? #ffffffcc : #60a5fa;
+                                        }
+
+                                        tok-touch := RightClickArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                key-handler.focus();
+                                                root.move-selected(tok.node-id);
+                                            }
+                                            right-clicked(x, y) => {
+                                                root.open-move-context-menu(tok.node-id, x, y);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Passive ECO opening strip (when placed below the move list).
+                if root.opening-name != "" && root.opening-below-moves : OpeningStrip {
+                    eco: root.opening-eco;
+                    name: root.opening-name;
+                    top-divider: true;
+                }
+            }
+
+            // How both sides played, once the whole game is evaluated.
+            if root.report-visible : Rectangle {
+                y: parent.height - graph-height - self.height;
+                height: report-height;
+                background: UiColors.panel;
+
+                Divider {
+                    y: 0px;
+                }
+
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+
+                    SideReportRow {
+                        report: root.report-white;
+                        is-white: true;
+                        retry => {
+                            key-handler.focus();
+                            root.retry-requested(true);
+                        }
+                    }
+                    SideReportRow {
+                        report: root.report-black;
+                        is-white: false;
+                        retry => {
+                            key-handler.focus();
+                            root.retry-requested(false);
+                        }
+                    }
+                }
+            }
+
+            // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
+            // evaluation bar during a retry session, as it shows the same evaluation.
+            if graph-shown : eval-graph-panel := Rectangle {
+                y: parent.height - self.height;
+                height: graph-height;
+                background: UiColors.panel;
+
+                if !root.report-visible : Divider {
+                    y: 0px;
+                }
+
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 5px;
+                    padding-bottom: 4px;
+                    spacing: 3px;
+
+                    // Compact readout header: active or hovered move on left, White-POV score + E% on right.
+                    HorizontalLayout {
+                        height: 14px;
+                        spacing: 6px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.eval-graph.header-left;
+                            color: root.eval-graph.hover-active ? UiColors.text : UiColors.text-muted;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.eval-graph.header-right != "" : Text {
+                            text: root.eval-graph.header-right;
+                            color: root.eval-graph.hover-active ? #ffffff : UiColors.text-soft;
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
+                    eval-plot := Rectangle {
+                        height: 60px;
+                        border-radius: 4px;
+                        background: #232833;
+                        border-width: 1px;
+                        border-color: UiColors.line;
+                        clip: true;
+
+                        property <length> pad-x: 6px;
+                        property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
+                        property <bool> dragging: false;
+
+                        // Subtle 75% and 25% expected-score guide lines (when inside the dynamic Y scale).
+                        if root.eval-graph.guide-75-visible : Rectangle {
+                            x: 0px;
+                            y: Math.round(parent.height * root.eval-graph.guide-75-y / 1px) * 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #2d3442;
+                        }
+
+                        if root.eval-graph.guide-25-visible : Rectangle {
+                            x: 0px;
+                            y: Math.round(parent.height * root.eval-graph.guide-25-y / 1px) * 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #2d3442;
+                        }
+
+                        // 50% (equal) midline positioned by the dynamic Y scale.
+                        Rectangle {
+                            x: 0px;
+                            y: Math.round(parent.height * root.eval-graph.midline-y / 1px) * 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #4b5563aa;
+                        }
+
+                        // White advantage fill (E > 0.5).
+                        if root.eval-graph.white-area-commands != "" : GraphPath {
+                            x: eval-plot.pad-x;
+                            width: eval-plot.plot-w;
+                            commands: root.eval-graph.white-area-commands;
+                            fill: #e2e8f052;
+                        }
+
+                        // Black advantage fill (E < 0.5).
+                        if root.eval-graph.black-area-commands != "" : GraphPath {
+                            x: eval-plot.pad-x;
+                            width: eval-plot.plot-w;
+                            commands: root.eval-graph.black-area-commands;
+                            fill: #0c0f16b0;
+                        }
+
+                        // Main evaluation curve stroke.
+                        if root.eval-graph.line-commands != "" : GraphPath {
+                            x: eval-plot.pad-x;
+                            width: eval-plot.plot-w;
+                            commands: root.eval-graph.line-commands;
+                            stroke: #cbd5e1;
+                            stroke-width: 1.5px;
+                            fill: transparent;
+                        }
+
+                        // Error-NAG and isolated-point markers.
+                        for marker in root.eval-graph-markers : Rectangle {
+                            width: marker.kind == 0 ? 4px : 5px;
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            x: eval-plot.pad-x + marker.x * eval-plot.plot-w - self.width / 2;
+                            y: marker.y * parent.height - self.height / 2;
+                            background: marker.kind == 3 ? #ef4444
+                                : (marker.kind == 2 ? #f97316
+                                : (marker.kind == 1 ? #f59e0b : #cbd5e1));
+                        }
+
+                        // Hover vertical guide line & dot.
+                        if root.eval-graph.hover-active : Rectangle {
+                            x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 0.5px;
+                            y: 0px;
+                            width: 1px;
+                            height: parent.height;
+                            background: #94a3b888;
+                        }
+
+                        if root.eval-graph.hover-active && root.eval-graph.hover-has-y : Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 3px;
+                            y: root.eval-graph.hover-y * parent.height - 3px;
+                            background: #f8fafc;
+                            border-width: 1px;
+                            border-color: #1e293b;
+                        }
+
+                        // Active position vertical cursor & dot.
+                        Rectangle {
+                            x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 0.75px;
+                            y: 0px;
+                            width: 1.5px;
+                            height: parent.height;
+                            background: root.eval-graph.cursor-on-main-line ? #3b82f6 : #64748baa;
+                        }
+
+                        if root.eval-graph.cursor-has-y : Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 3.5px;
+                            y: root.eval-graph.cursor-y * parent.height - 3.5px;
+                            background: #3b82f6;
+                            border-width: 1.5px;
+                            border-color: #ffffff;
+                        }
+
+                        TouchArea {
+                            // From the first (0) to the last move (1).
+                            property <float> pointer-share: Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w));
+
+                            mouse-cursor: pointer;
+
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                    eval-plot.dragging = true;
+                                    key-handler.focus();
+                                    root.eval-graph-clicked(self.pointer-share);
+                                } else if (event.kind == PointerEventKind.move) {
+                                    if (eval-plot.dragging) {
+                                        root.eval-graph-clicked(self.pointer-share);
+                                    }
+                                    root.eval-graph-hovered(self.pointer-share);
+                                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                    eval-plot.dragging = false;
+                                    if (!self.has-hover) {
+                                        root.eval-graph-unhovered();
+                                    }
+                                }
+                            }
+
+                            changed has-hover => {
+                                if (!self.has-hover && !eval-plot.dragging) {
+                                    root.eval-graph-unhovered();
+                                }
+                            }
+                        }
+                    }
+
+                    // Move-number axis ticks under the plot.
+                    Rectangle {
+                        height: 12px;
+
+                        property <length> pad-x: 6px;
+                        property <length> axis-w: Math.max(1px, self.width - 2 * pad-x);
+
+                        for tick in root.eval-graph-ticks : Text {
+                            text: tick.label;
+                            color: UiColors.text-hint;
+                            font-size: 9px;
+                            y: 0px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            x: Math.max(
+                                0px,
+                                Math.min(
+                                    parent.width - self.preferred-width,
+                                    parent.pad-x + tick.x * parent.axis-w - self.preferred-width / 2
+                                )
+                            );
                         }
                     }
                 }
