@@ -601,6 +601,24 @@ fn slint_keys_conversion_covers_every_default_binding_and_special_key() {
         );
     }
 
+    // The keys an open menu needs look like any other shortcut there, but never match a key press.
+    for (key, name) in [
+        (Key::Left, "LeftArrow"),
+        (Key::Right, "RightArrow"),
+        (Key::Up, "UpArrow"),
+        (Key::Down, "DownArrow"),
+    ] {
+        let matching = Keys::from_parts([name]).expect("a key of Slint");
+        let shown = key_chord_to_slint_keys(Some(KeyChord::unmodified(key)));
+        assert_ne!(shown, matching, "{name}");
+        assert_eq!(shown.to_string(), matching.to_string(), "{name}");
+        let with_shift = Keys::from_parts(["Shift", name]).expect("a key of Slint");
+        assert_eq!(
+            key_chord_to_slint_keys(Some(KeyChord::shift(key))),
+            with_shift
+        );
+    }
+
     assert_eq!(key_chord_to_slint_keys(None), Keys::default());
     assert_eq!(
         slint_text_to_key(&char::from(SlintKey::Shift).to_string(), false),
@@ -838,6 +856,110 @@ fn headless_shortcuts_remapping_persistence_and_cheat_sheet_overlay() {
     assert!(!on_disk.contains("[shortcuts]"), "{on_disk}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn headless_an_open_menu_gets_the_arrow_keys_before_the_board() {
+    use slint::LogicalPosition;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("menu_arrows");
+    let recent = dir.join("recent.pgn");
+    let mut config = ConfigStore::load_from_path(dir.join("config.toml"));
+    config
+        .update_recent_files(|config| config.add_recent_file(&recent))
+        .expect("config saved");
+    let file_requests = Rc::new(RefCell::new(Vec::new()));
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        config,
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::clone(&file_requests),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    let window = MainWindow::new().expect("MainWindow must instantiate headlessly");
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    window.show().expect("show");
+
+    let press = |key: SlintKey| {
+        let text = SharedString::from(key);
+        let send = |event| window.window().dispatch_event(event);
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+    let open_file_menu = || {
+        let position = LogicalPosition::new(20.0, 18.0);
+        let button = PointerEventButton::Left;
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    };
+    let current_san = || {
+        let ctrl = controller.borrow();
+        let incoming = ctrl.state.current_node().incoming();
+        incoming.map(|m| m.san.clone()).unwrap_or_default()
+    };
+
+    // On 1... c5 every arrow key has something to do on the board.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::ApplySmartPaste("1. e4 e5 (1... c5 2. Nf3) (1... e6) 2. Nf3 *".to_owned()),
+    );
+    for action in [Action::FirstMove, Action::NextMove, Action::NextMove] {
+        controller.borrow_mut().dispatch(&window, action);
+    }
+    press(SlintKey::DownArrow);
+    assert_eq!(current_san(), "c5");
+    for id in ["prev-move", "next-move", "prev-variation", "next-variation"] {
+        assert!(menu_row(&window, id).enabled, "{id}");
+    }
+
+    // File -> Open Recent: Right opens the submenu, Left closes it, and Enter chooses its file.
+    open_file_menu();
+    for _ in 0..5 {
+        press(SlintKey::DownArrow);
+    }
+    press(SlintKey::UpArrow);
+    press(SlintKey::RightArrow);
+    press(SlintKey::LeftArrow);
+    press(SlintKey::RightArrow);
+    press(SlintKey::DownArrow);
+    assert_eq!(current_san(), "c5", "the board must not move below a menu");
+    assert_eq!(file_requests.borrow().as_slice(), []);
+    press(SlintKey::Return);
+    assert_eq!(
+        file_requests.borrow().as_slice(),
+        [FileIoRequest::ReadPgnFile {
+            path: recent.clone()
+        }]
+    );
+
+    // With the menu closed, by choosing or with Esc, the keys belong to the board again.
+    press(SlintKey::RightArrow);
+    assert_eq!(current_san(), "Nf3");
+    open_file_menu();
+    press(SlintKey::LeftArrow);
+    assert_eq!(current_san(), "Nf3", "Left closes a menu without a parent");
+    open_file_menu();
+    press(SlintKey::Escape);
+    press(SlintKey::LeftArrow);
+    assert_eq!(current_san(), "c5");
+    press(SlintKey::DownArrow);
+    assert_eq!(current_san(), "e6");
+    press(SlintKey::UpArrow);
+    assert_eq!(current_san(), "c5");
+
+    controller.borrow_mut().stop_all_timers();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -124,8 +124,32 @@ pub(crate) fn key_chord_to_slint_keys(chord: Option<KeyChord>) -> Keys {
         Key::Char(ch) if ch.is_ascii_alphabetic() => ch.to_ascii_uppercase().to_string(),
         Key::Char(ch) => ch.to_lowercase().to_string(),
     };
-    parts.push(key_part);
+    parts.push(match open_menu_key(chord) {
+        // Slint reads only the first character for the label and for native menus, but compares
+        // all of them with a pressed key. The invisible second one keeps it from matching.
+        Some(key) => format!("{}\u{FE0F}", char::from(key)),
+        None => key_part,
+    });
     Keys::from_parts(parts.iter().map(String::as_str)).unwrap_or_default()
+}
+
+/// The Slint key of `chord` if an open menu needs it to move around.
+///
+/// Slint 1.19 offers a pressed key to the shortcuts of the menu bar before the open menu sees it,
+/// so these must not match there. `key-handler` in `main.slint` runs their actions instead.
+fn open_menu_key(chord: KeyChord) -> Option<SlintKey> {
+    if !chord.modifiers.is_empty() {
+        return None;
+    }
+    match chord.key {
+        Key::Left => Some(SlintKey::LeftArrow),
+        Key::Right => Some(SlintKey::RightArrow),
+        Key::Up => Some(SlintKey::UpArrow),
+        Key::Down => Some(SlintKey::DownArrow),
+        // Enter needs this too, but Slint refuses a line break with a second character. It matters
+        // only if the user gives Enter to a menu command; no command has it by default.
+        _ => None,
+    }
 }
 
 fn menu_row(entry: &MenuEntry) -> MenuBarRow {

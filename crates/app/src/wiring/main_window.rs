@@ -10,6 +10,7 @@ use luft::{
     promotion_role_from_index, sides_from_index,
 };
 use luft_core::{Color, Nag};
+use slint::private_unstable_api::re_exports::WindowInner;
 use slint::{CloseRequestResponse, ComponentHandle, Timer};
 
 use super::{Context, Wire};
@@ -50,6 +51,16 @@ pub(crate) fn wire_ui_callbacks(win: &MainWindow, controller: Rc<RefCell<UiContr
     wire_game_analysis(win, &wire);
 
     // --- Menu, keyboard, and window ---
+    let win_weak = win.as_weak();
+    win.on_any_popup_open(move || {
+        win_weak.upgrade().is_some_and(|win| {
+            let inner = WindowInner::from_pub(win.window());
+            // Reading the counter makes Slint ask again when a popup opens or closes.
+            inner.popups_generation();
+            !inner.active_popups().is_empty()
+        })
+    });
+    win.set_callbacks_ready(true);
     on!(wire, win.on_menu_action, |cx, id| {
         if let Some(action) = cx.ctrl.menu_action(&id) {
             cx.dispatch(action);

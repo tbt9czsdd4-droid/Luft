@@ -1325,6 +1325,11 @@ export component MainWindow inherits Window {
     callback side-panel-resized();
     callback key-pressed-event(string, bool, bool, bool, bool, bool) -> bool;
 
+    // Whether a menu is open. Slint has no property for it, so `wire_ui_callbacks` answers.
+    pure callback any-popup-open() -> bool;
+    in property <bool> callbacks-ready: false;
+    property <bool> popup-open: root.callbacks-ready && root.any-popup-open();
+
     // Some panels hidden during the session take their space only after this (`move-list-resized`).
     changed retry-active => {
         if (!root.retry-active && root.retry-restores-scroll) {
@@ -1333,6 +1338,12 @@ export component MainWindow inherits Window {
     }
     changed modal-open => {
         if (root.modal-open && comment-input.has-focus) {
+            key-handler.focus();
+        }
+    }
+    // A menu that closes together with its submenu leaves the keyboard to nobody (Slint 1.19).
+    changed popup-open => {
+        if (!root.popup-open && !root.modal-open && !key-handler.has-focus && !comment-input.has-focus) {
             key-handler.focus();
         }
     }
