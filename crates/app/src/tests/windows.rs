@@ -622,6 +622,77 @@ fn headless_side_panel_divider_drags_clamps_persists_and_resets() {
 }
 
 #[test]
+fn headless_eval_graph_curve_spans_the_plot_at_any_panel_width() {
+    use slint::platform::WindowEvent;
+
+    let rig = EngineRig::new("eval_graph_width");
+    let window = &rig.window;
+    window.show().expect("show");
+    let size = slint::LogicalSize::new(1409.0, 1058.0);
+    window.window().set_size(size);
+    window
+        .window()
+        .dispatch_event(WindowEvent::Resized { size });
+    let moves: String = (1..=10)
+        .map(|n| {
+            let (white, black) = if n % 2 == 1 {
+                ("Nf3", "Nf6")
+            } else {
+                ("Ng1", "Ng8")
+            };
+            format!("{n}. {white} {{ [%eval 0.3] }} {black} {{ [%eval 0.3] }} ")
+        })
+        .collect();
+    rig.dispatch(Action::ApplySmartPaste(format!("{moves}*")));
+
+    // Columns of the cursor and of both ends of the curve, read from the painted window.
+    let columns = || {
+        settle();
+        let picture = window.window().take_snapshot().expect("repaint");
+        let (width, height) = (picture.width() as usize, picture.height() as usize);
+        let pixels = picture.as_slice();
+        let panel_left = width - 8 - window.get_panel_width() as usize;
+        let cursor_rows = |x: usize| {
+            let is_cursor = |y: &usize| {
+                let p = pixels[y * width + x];
+                (p.r, p.g, p.b) == (0x3b, 0x82, 0xf6)
+            };
+            (0..height).filter(is_cursor).collect::<Vec<_>>()
+        };
+        let (cursor, rows) = (panel_left..width)
+            .map(|x| (x, cursor_rows(x)))
+            .find(|(_, rows)| rows.len() >= 40)
+            .expect("cursor of the graph");
+        let is_curve = |x: &usize| {
+            (rows[0]..=rows[rows.len() - 1]).any(|y| {
+                let p = pixels[y * width + x];
+                p.r.min(p.g).min(p.b) > 150
+            })
+        };
+        let mut curve = (panel_left..width).filter(is_curve);
+        let first = curve.next().expect("curve");
+        (cursor, first, curve.next_back().expect("curve"))
+    };
+
+    // 0 is the automatic width.
+    for panel_width in [0.0, 260.0, 700.0] {
+        window.set_custom_panel_width(panel_width);
+        // The start position has no evaluation, so the curve begins at the first move. The dot of
+        // the cursor hides the end of the curve that it stands on.
+        rig.dispatch(Action::FirstMove);
+        rig.dispatch(Action::NextMove);
+        let (first_move, _, curve_end) = columns();
+        rig.dispatch(Action::LastMove);
+        let (last_move, curve_start, _) = columns();
+        assert!(last_move > first_move + 200, "{first_move} {last_move}");
+        assert!(
+            curve_start.abs_diff(first_move) <= 2 && curve_end.abs_diff(last_move) <= 2,
+            "panel {panel_width}: curve {curve_start}..{curve_end}, moves {first_move}..{last_move}"
+        );
+    }
+}
+
+#[test]
 fn headless_startup_file_loads_in_the_background_and_reports_problems() {
     init_headless_slint_platform();
     let dir = make_temp_test_dir("startup_file");
