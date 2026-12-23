@@ -91,6 +91,13 @@ fn update_model_in_place<T: Clone + PartialEq + 'static>(
     }
 }
 
+/// Empties `model`. An empty one is left alone, because Slint counts every `clear` as a change.
+fn clear_model<T: Clone + 'static>(model: &VecModel<T>) {
+    if model.row_count() > 0 {
+        model.clear();
+    }
+}
+
 pub(crate) fn initial_dir_for_path(path: &Path) -> Option<PathBuf> {
     if path.is_dir() {
         return Some(path.to_path_buf());
@@ -218,6 +225,7 @@ impl UiController {
             squares_model: Rc::new(VecModel::default()),
             move_rows_model: Rc::new(VecModel::default()),
             move_rows_initialized: false,
+            running_moves_model: Rc::new(VecModel::default()),
             user_drawings_model: Rc::new(VecModel::default()),
             engine_arrows_model: Rc::new(VecModel::default()),
             engine_arrow_labels_model: Rc::new(VecModel::default()),
@@ -299,6 +307,7 @@ impl UiController {
     fn bind_persistent_models(&self, window: &MainWindow) {
         window.set_squares(ModelRc::from(Rc::clone(&self.squares_model)));
         window.set_move_rows(ModelRc::from(Rc::clone(&self.move_rows_model)));
+        window.set_running_moves(ModelRc::from(Rc::clone(&self.running_moves_model)));
         window.set_user_drawings(ModelRc::from(Rc::clone(&self.user_drawings_model)));
         window.set_engine_arrows(ModelRc::from(Rc::clone(&self.engine_arrows_model)));
         window.set_engine_arrow_labels(ModelRc::from(Rc::clone(&self.engine_arrow_labels_model)));

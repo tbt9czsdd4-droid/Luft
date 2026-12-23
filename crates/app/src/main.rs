@@ -35,7 +35,7 @@ use crate::ui::{
     AnalysisRow, ArrowHeadLabel, BoardArrow, BoardEditorWindow, BoardSquare, EditorBoardSquare,
     EditorCastlingOption, EditorPaletteItem, EngineLogRow, EngineLogWindow, EvalBar,
     EvalGraphMarkerItem, EvalGraphTickItem, GamePickerItem, MainWindow, MoveListRow,
-    PreferencesWindow, PvMove, UciOptionRow,
+    PreferencesWindow, PvMove, RunningMove, UciOptionRow,
 };
 use crate::wiring::{wire_main_window_close, wire_ui_callbacks};
 
@@ -548,6 +548,8 @@ struct UiController {
     squares_model: Rc<VecModel<BoardSquare>>,
     move_rows_model: Rc<VecModel<MoveListRow>>,
     move_rows_initialized: bool,
+    /// The same moves as running text; only the list of the displayed layout is filled.
+    running_moves_model: Rc<VecModel<RunningMove>>,
     user_drawings_model: Rc<VecModel<BoardArrow>>,
     engine_arrows_model: Rc<VecModel<BoardArrow>>,
     engine_arrow_labels_model: Rc<VecModel<ArrowHeadLabel>>,

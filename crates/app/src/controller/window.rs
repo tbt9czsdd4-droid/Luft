@@ -156,7 +156,13 @@ impl UiController {
         layout: WindowLayout,
         window: &MainWindow,
     ) -> anyhow::Result<()> {
-        window.set_nibbler_layout(layout == WindowLayout::Nibbler);
+        let nibbler = layout == WindowLayout::Nibbler;
+        if self.state.retry().is_some() && window.get_nibbler_layout() != nibbler {
+            // The scroll position from before the session belongs to the other layout.
+            self.last_comment_node = None;
+        }
+        window.set_nibbler_layout(nibbler);
+        self.sync_move_list_only(window);
         let saved = self.config.update(|config| config.window.layout = layout);
         // Also without a change: choosing the current layout has toggled its check mark.
         self.sync_menu(window);

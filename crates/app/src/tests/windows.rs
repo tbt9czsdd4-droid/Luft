@@ -653,6 +653,275 @@ fn evaluated_game(count: usize) -> String {
     format!("{moves}*")
 }
 
+/// Height of a move in the running text.
+const MOVE_HEIGHT: u32 = 23;
+
+/// Pixels in a picture of the window, including the last row and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PixelBox {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl PixelBox {
+    fn height(&self) -> u32 {
+        self.bottom - self.top + 1
+    }
+
+    fn contains(&self, x: u32, y: u32) -> bool {
+        (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
+    }
+
+    fn center(&self) -> slint::LogicalPosition {
+        let middle = |a: u32, b: u32| (a + b) as f32 / 2.0;
+        slint::LogicalPosition::new(middle(self.left, self.right), middle(self.top, self.bottom))
+    }
+}
+
+/// The card below the board in the Nibbler layout, as painted.
+struct LowerCard {
+    picture: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    top: u32,
+}
+
+impl LowerCard {
+    /// Paints the window like the event loop: `changed` callbacks run before and after.
+    fn paint(window: &MainWindow) -> Self {
+        settle();
+        window.window().take_snapshot().expect("repaint");
+        settle();
+        let picture = window.window().take_snapshot().expect("repaint");
+        let top = picture.height() - 8 - window.get_bottom_height() as u32;
+        Self { picture, top }
+    }
+
+    fn pixels(&self) -> impl Iterator<Item = (u32, u32, slint::Rgba8Pixel)> + '_ {
+        let width = self.picture.width();
+        let rows = self.picture.as_slice().chunks(width as usize);
+        (0_u32..)
+            .zip(rows)
+            .skip(self.top as usize)
+            .flat_map(|(y, row)| (0_u32..).zip(row).map(move |(x, pixel)| (x, y, *pixel)))
+    }
+
+    /// The current move: nothing else in the card has the colour behind it.
+    fn current_move(&self) -> Option<PixelBox> {
+        let accent = slint::Rgba8Pixel::new(0x25, 0x63, 0xeb, 0xff);
+        self.pixels().filter(|(_, _, pixel)| *pixel == accent).fold(
+            None,
+            |found: Option<PixelBox>, (x, y, _)| {
+                Some(found.map_or(
+                    PixelBox {
+                        left: x,
+                        top: y,
+                        right: x,
+                        bottom: y,
+                    },
+                    |b| PixelBox {
+                        left: b.left.min(x),
+                        top: b.top.min(y),
+                        right: b.right.max(x),
+                        bottom: b.bottom.max(y),
+                    },
+                ))
+            },
+        )
+    }
+}
+
+#[test]
+fn headless_running_text_shows_the_current_move_and_takes_clicks() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let rig = EngineRig::new("running_text");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 560.0, 480.0);
+    window.invoke_menu_action("layout-nibbler".into());
+    // The opening names are read in the background, so this test sets one itself.
+    rig.dispatch(Action::UpdatePreference(PreferenceUpdate::OpeningName {
+        show: false,
+        position: None,
+    }));
+    let moves: String = (2..=60)
+        .map(|n| match n % 4 {
+            0 => format!("{n}. Nf3 Nh6 ({n}... Na6 {}. Ng1) ", n + 1),
+            1 | 3 => format!("{n}. Ng1 Ng8 "),
+            _ => format!("{n}. Nf3 Nh6 "),
+        })
+        .collect();
+    rig.dispatch(Action::ApplySmartPaste(format!(
+        "1. e4 f6? {{ Mistake. e5 was best. }} (1... e5) {moves}*"
+    )));
+    let current = || rig.controller.borrow().state.current_node_id();
+    let assert_in_view = |when: &str| -> PixelBox {
+        let shown = LowerCard::paint(window).current_move();
+        let shown = shown.unwrap_or_else(|| panic!("{when}: out of view"));
+        assert_eq!(shown.height(), MOVE_HEIGHT, "{when}");
+        shown
+    };
+
+    // Only the list of the displayed layout is filled.
+    let count = rig.controller.borrow().state.tree().len() - 1;
+    assert_eq!(window.get_running_moves().row_count(), count);
+    assert_eq!(window.get_move_rows().row_count(), 0);
+
+    rig.dispatch(Action::FirstMove);
+    let start = LowerCard::paint(window);
+    assert_eq!(start.current_move(), None);
+    assert_eq!(window.get_move_list_scroll_y(), 0.0);
+    rig.dispatch(Action::NextMove);
+    let first = assert_in_view("first move");
+    let first_node = current();
+    // Being the current move leaves the text around it where it is, also in a variation.
+    let assert_text_stays = |shown: PixelBox| {
+        let now = LowerCard::paint(window);
+        let changed = start.pixels().zip(now.pixels());
+        let changed = changed.filter(|((x, y, a), (_, _, b))| a != b && !shown.contains(*x, *y));
+        assert_eq!(changed.count(), 0, "{shown:?}");
+    };
+    assert_text_stays(first);
+    rig.dispatch(Action::NextMove);
+    let second = assert_in_view("second move");
+    assert!(second.left > first.right && second.top == first.top);
+    assert_text_stays(second);
+    rig.dispatch(Action::NextVariation);
+    let variation = assert_in_view("variation");
+    assert!(variation.left > second.right);
+    assert_text_stays(variation);
+    rig.dispatch(Action::PrevVariation);
+
+    // Line by line down and up again.
+    window.set_custom_bottom_height(110.0);
+    for step in 0..40 {
+        rig.dispatch(Action::NextMove);
+        assert_in_view(&format!("step {step}"));
+    }
+    assert!(window.get_move_list_scroll_y() < 0.0);
+    for step in 0..40 {
+        rig.dispatch(Action::PrevMove);
+        assert_in_view(&format!("step {step} back"));
+    }
+    assert_eq!(window.get_move_list_scroll_y(), 0.0);
+    window.set_custom_bottom_height(0.0);
+    rig.dispatch(Action::LastMove);
+    let last = assert_in_view("last move");
+    let bottom = window.get_move_list_scroll_y();
+
+    // The opening name appears a moment later, and the area gets lower or narrower.
+    for below in [false, true] {
+        window.set_opening_below_moves(below);
+        window.set_opening_name("Some Opening".into());
+        assert_in_view("opening name");
+        window.set_opening_name("".into());
+        assert_in_view("no opening name");
+    }
+    window.set_custom_bottom_height(110.0);
+    assert_in_view("lowest area");
+    assert!(window.get_move_list_scroll_y() < bottom);
+    resize(window, 460.0, 480.0);
+    assert_in_view("narrower window");
+    resize(window, 900.0, 480.0);
+    assert_in_view("wider window");
+    window.set_custom_bottom_height(0.0);
+    resize(window, 560.0, 480.0);
+    assert_in_view("as before");
+
+    // A text that was scrolled to other moves stays there, also after a retry session.
+    let wheel = |delta_y: f32| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: last.center(),
+                delta_x: 0.0,
+                delta_y,
+            });
+    };
+    wheel(5000.0);
+    assert_eq!(LowerCard::paint(window).current_move(), None);
+    assert_eq!(window.get_move_list_scroll_y(), 0.0);
+    window.set_custom_bottom_height(110.0);
+    assert_eq!(LowerCard::paint(window).current_move(), None);
+    window.set_custom_bottom_height(0.0);
+    LowerCard::paint(window);
+    rig.dispatch(Action::RetryMistakes(Color::Black));
+    LowerCard::paint(window);
+    assert!(window.get_retry_active());
+    rig.dispatch(Action::StopRetry);
+    assert_eq!(LowerCard::paint(window).current_move(), None);
+    assert_eq!(window.get_move_list_scroll_y(), 0.0);
+
+    // A click selects a move without scrolling; a right click opens its menu.
+    let press = |position, button| {
+        let window = window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    press(second.center(), PointerEventButton::Right);
+    let second_node = i32::try_from(current().raw()).expect("small id");
+    assert_ne!(window.get_context_menu_node_id(), -1);
+    assert_ne!(window.get_context_menu_node_id(), second_node);
+    window.window().dispatch_event(WindowEvent::KeyPressed {
+        text: SlintKey::Escape.into(),
+    });
+    settle();
+    press(first.center(), PointerEventButton::Left);
+    assert_eq!(current(), first_node);
+    assert_eq!(assert_in_view("clicked"), first);
+
+    // Every change of the game shows its move, and a sign or a comment can make the text longer.
+    wheel(-5000.0);
+    assert_eq!(LowerCard::paint(window).current_move(), None);
+    rig.dispatch(Action::SetMoveNag(Some(luft_core::Nag::GOOD)));
+    let wider = assert_in_view("sign");
+    assert!(wider.right > first.right);
+    rig.dispatch(Action::SetComment("Best by test".to_owned()));
+    assert!(assert_in_view("comment").right > wider.right);
+    rig.dispatch(Action::PlaySanMove("d5".to_owned()));
+    assert_in_view("new variation");
+    let running = window.get_running_moves();
+    let new_move = running.iter().find(|m| m.text == "1... d5");
+    let new_move = new_move.expect("the new variation");
+    assert_eq!((new_move.opening.as_str(), new_move.is_main), ("(", false));
+
+    // The Classic layout gets its rows back, also when it is chosen during a retry session. The
+    // other layout was scrolled differently, so that position does not come back.
+    rig.dispatch(Action::FirstMove);
+    LowerCard::paint(window);
+    rig.dispatch(Action::RetryMistakes(Color::Black));
+    window.invoke_menu_action("layout-classic".into());
+    LowerCard::paint(window);
+    rig.dispatch(Action::StopRetry);
+    LowerCard::paint(window);
+    rig.dispatch(Action::LastMove);
+    LowerCard::paint(window);
+    assert_eq!(window.get_running_moves().row_count(), 0);
+    let view = project_move_list(&rig.controller.borrow().state);
+    assert_eq!(window.get_move_rows().row_count(), view.rows.len());
+    let classic_scroll = window.get_move_list_scroll_y();
+    assert!(classic_scroll < -500.0, "{classic_scroll}");
+    rig.dispatch(Action::RetryMistakes(Color::Black));
+    window.invoke_menu_action("layout-nibbler".into());
+    LowerCard::paint(window);
+    rig.dispatch(Action::StopRetry);
+    assert_in_view("Nibbler chosen during a retry session");
+    let nibbler_scroll = window.get_move_list_scroll_y();
+    rig.dispatch(Action::RetryMistakes(Color::Black));
+    window.invoke_menu_action("layout-classic".into());
+    LowerCard::paint(window);
+    rig.dispatch(Action::StopRetry);
+    LowerCard::paint(window);
+    let scroll = window.get_move_list_scroll_y();
+    assert!(scroll < nibbler_scroll, "{scroll} {nibbler_scroll}");
+    let (y, height) = view.active_scroll_target();
+    window.invoke_ensure_move_visible(y, height);
+    assert_eq!(window.get_move_list_scroll_y(), scroll);
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
 #[test]
 fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() {
     use slint::platform::WindowEvent;
@@ -677,6 +946,11 @@ fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() 
     let assert_in_view = |when: &str| {
         let before = window.get_move_list_scroll_y();
         assert!(before < 0.0, "{when}: the list is long enough to scroll");
+        if window.get_nibbler_layout() {
+            let shown = LowerCard::paint(window).current_move();
+            assert_eq!(shown.map(|b| b.height()), Some(MOVE_HEIGHT), "{when}");
+            return;
+        }
         let (y, height) = project_move_list(&rig.controller.borrow().state).active_scroll_target();
         window.invoke_ensure_move_visible(y, height);
         assert_eq!(window.get_move_list_scroll_y(), before, "{when}");
@@ -696,7 +970,7 @@ fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() 
     assert_eq!(checked_titles(window, "Layout"), ["Classic"]);
     assert_eq!(pref.get_window_layout_index(), 0);
 
-    rig.dispatch(Action::ApplySmartPaste(evaluated_game(40)));
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(200)));
     rig.dispatch(Action::LastMove);
     window.invoke_focus_comment_editor();
     for letter in ["h", "a", "l", "f"] {

@@ -4,13 +4,13 @@ use std::rc::Rc;
 
 use luft::{
     Action, MoveContextCommand, MoveRowKind, OpeningNamePosition, project_move_context_menu,
-    project_move_list,
+    project_move_list, project_running_text,
 };
 use luft_core::{CastlingMode, OpeningIndex};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::UiController;
-use crate::ui::{MainWindow, MoveListRow, MoveToken};
+use crate::ui::{MainWindow, MoveListRow, MoveToken, RunningMove};
 
 fn build_move_list_row(row: &luft::MoveListRowView, zebra: bool) -> MoveListRow {
     match &row.kind {
@@ -80,22 +80,12 @@ fn build_move_list_row(row: &luft::MoveListRowView, zebra: bool) -> MoveListRow 
 }
 
 impl UiController {
-    pub(super) fn sync_move_list_only(&mut self, window: &MainWindow) {
-        if self.state.retry().is_some() {
-            // The card covers the move list, which keeps its scroll position for the way back.
-            window.set_move_can_go_back(false);
-            window.set_move_can_go_forward(false);
-            self.sync_opening_strip(window);
-            return;
-        }
-        let view = project_move_list(&self.state);
-        let (scroll_y, scroll_h) = view.active_scroll_target();
-        let current_node = self.state.current_node_id();
-        let root_raw_id = i32::try_from(self.state.tree().root().raw()).unwrap_or(0);
-
+    /// Fills the list of the Classic layout, where each move pair has a row.
+    fn sync_move_rows(&mut self, rows: &[luft::MoveListRowView]) {
+        super::clear_model(&self.running_moves_model);
         let mut new_main_pair_idx = 0usize;
         let mut old_main_pair_idx = 0usize;
-        for (i, row) in view.rows.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             let is_main = matches!(row.kind, MoveRowKind::MainPair { .. });
             let new_zebra = is_main && new_main_pair_idx % 2 == 1;
             if is_main {
@@ -126,17 +116,61 @@ impl UiController {
                 self.move_rows_model.push(slint_row);
             }
         }
-        while self.move_rows_model.row_count() > view.rows.len() {
+        while self.move_rows_model.row_count() > rows.len() {
             self.move_rows_model
                 .remove(self.move_rows_model.row_count() - 1);
         }
         self.move_rows_initialized = true;
+    }
+
+    /// Fills the running text of the Nibbler layout.
+    fn sync_running_text(&mut self) {
+        super::clear_model(&self.move_rows_model);
+        self.move_rows_initialized = false;
+        let moves = project_running_text(self.state.tree());
+        super::update_model_in_place(
+            &self.running_moves_model,
+            moves.into_iter().map(|m| RunningMove {
+                node_id: m.raw_id,
+                text: m.text.into(),
+                opening: m.opening.into(),
+                closing: m.closing.into(),
+                is_main: m.is_main,
+                has_comment: m.has_comment,
+            }),
+        );
+    }
+
+    pub(super) fn sync_move_list_only(&mut self, window: &MainWindow) {
+        if self.state.retry().is_some() {
+            // The card covers the move list, which keeps its scroll position for the way back.
+            window.set_move_can_go_back(false);
+            window.set_move_can_go_forward(false);
+            self.sync_opening_strip(window);
+            return;
+        }
+        let view = project_move_list(&self.state);
+        let (scroll_y, scroll_h) = view.active_scroll_target();
+        let current_node = self.state.current_node_id();
+        let root_raw_id = i32::try_from(self.state.tree().root().raw()).unwrap_or(0);
+
+        let running_text = window.get_nibbler_layout();
+        if running_text {
+            self.sync_running_text();
+        } else {
+            self.sync_move_rows(&view.rows);
+        }
 
         window.set_move_list_content_height(view.total_height_px);
         window.set_move_status_title(SharedString::from(view.status_title.as_str()));
         window.set_move_status_subtitle(SharedString::from(view.status_subtitle.as_str()));
         window.set_move_is_at_root(view.is_at_root);
         window.set_move_root_node_id(root_raw_id);
+        window.set_current_move_id(if view.is_at_root {
+            -1
+        } else {
+            i32::try_from(current_node.raw()).unwrap_or(-1)
+        });
         window.set_move_can_go_back(view.can_go_back);
         window.set_move_can_go_forward(view.can_go_forward);
         window.set_current_move_nag(view.current_move_nag.map_or(0, |nag| i32::from(nag.0)));
@@ -152,7 +186,12 @@ impl UiController {
         }
         self.last_comment_node = Some(current_node);
 
-        window.invoke_ensure_move_visible(scroll_y, scroll_h);
+        if !running_text || view.is_at_root {
+            window.invoke_ensure_move_visible(scroll_y, scroll_h);
+        } else if !switched_node {
+            // Only the running text knows where its moves are, and shows a new current move itself.
+            window.invoke_show_current_move();
+        }
 
         self.move_list = view;
         self.sync_opening_strip(window);

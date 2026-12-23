@@ -136,8 +136,8 @@ pub use menu::{
     Submenu, menu_bar, project_move_context_menu,
 };
 pub use movelist::{
-    MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView,
-    VARIATION_ROW_HEIGHT_PX, project_move_list,
+    MAIN_ROW_HEIGHT_PX, MoveListRowView, MoveListView, MoveRowKind, MoveTokenView, RunningMoveView,
+    VARIATION_ROW_HEIGHT_PX, project_move_list, project_running_text,
 };
 pub use paste::{
     ParsedPaste, PasteError, SUPPORTED_IMAGE_EXTENSIONS, has_supported_image_extension,

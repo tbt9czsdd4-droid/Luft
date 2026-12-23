@@ -1,5 +1,6 @@
 //! Pure-Rust projection of a [`GameTree`] into a presentational move list with
-//! nested variations, wrapped variation lines, NAG glyphs, and click-to-jump lookup.
+//! nested variations, wrapped variation lines, NAG glyphs, and click-to-jump lookup,
+//! and into the running text of the Nibbler layout.
 
 use std::collections::HashMap;
 
@@ -476,6 +477,80 @@ fn flush_wrapped_variation_tokens(
     }
 }
 
+/// One move of the running text. Which move is the current one is not part of it, so a step
+/// through the game leaves the text and its line breaks alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningMoveView {
+    pub raw_id: i32,
+    pub text: String,
+    /// Bracket of the variation that starts with this move, otherwise empty.
+    pub opening: String,
+    /// Brackets of all variations that end with this move.
+    pub closing: String,
+    pub is_main: bool,
+    pub has_comment: bool,
+}
+
+/// Project all moves of `tree` in PGN order: variations stand in brackets after the move they
+/// replace.
+pub fn project_running_text(tree: &GameTree) -> Vec<RunningMoveView> {
+    let mut moves = Vec::with_capacity(tree.len().saturating_sub(1));
+    let root = tree.node(tree.root());
+    if let Some(&first) = root.and_then(|root| root.children().first()) {
+        push_running_line(tree, first, true, &mut moves);
+    }
+    moves
+}
+
+/// Append the line that starts with `first`, with the variations inside it.
+fn push_running_line(
+    tree: &GameTree,
+    first: NodeId,
+    is_main: bool,
+    moves: &mut Vec<RunningMoveView>,
+) {
+    let mut next = Some(first);
+    let mut force_move_number = true;
+
+    while let Some(id) = next {
+        let Some(node) = tree.node(id) else {
+            return;
+        };
+        let Some((move_no, mover_color, san_text)) = move_display_parts(tree, node) else {
+            return;
+        };
+        moves.push(RunningMoveView {
+            raw_id: i32::try_from(id.raw()).unwrap_or(-1),
+            text: format_variation_token(move_no, mover_color, &san_text, force_move_number),
+            opening: String::new(),
+            closing: String::new(),
+            is_main,
+            has_comment: node_has_comment(node),
+        });
+        force_move_number = false;
+
+        // The first move of a variation is itself one of the alternatives, which the line around
+        // it lists.
+        let siblings = node
+            .parent()
+            .filter(|_| is_main || id != first)
+            .and_then(|parent| tree.node(parent))
+            .map_or(&[][..], GameNode::children);
+        for &variation in siblings.iter().skip(1) {
+            let start = moves.len();
+            push_running_line(tree, variation, false, moves);
+            if let Some(opening_move) = moves.get_mut(start) {
+                opening_move.opening.push('(');
+                if let Some(closing_move) = moves.last_mut() {
+                    closing_move.closing.push(')');
+                }
+                force_move_number = true;
+            }
+        }
+        next = node.children().first().copied();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -848,5 +923,115 @@ mod tests {
             }
             other => panic!("expected VariationLine for row 1, got {other:?}"),
         }
+    }
+    /// The running text as one string, like the user reads it.
+    fn running_text(state: &AppState) -> String {
+        let moves = project_running_text(state.tree());
+        let words: Vec<String> = moves
+            .iter()
+            .map(|m| format!("{}{}{}", m.opening, m.text, m.closing))
+            .collect();
+        words.join(" ")
+    }
+
+    fn pasted(pgn: &str) -> AppState {
+        let mut state = AppState::new();
+        state.apply(Action::ApplySmartPaste(pgn.to_owned()));
+        assert!(state.tree().len() > 1, "{pgn}");
+        state
+    }
+
+    #[test]
+    fn running_text_puts_nested_variations_in_brackets_with_their_move_numbers() {
+        assert_eq!(running_text(&AppState::new()), "");
+
+        for text in [
+            "1. e4",
+            "1. e4 e5 2. Nf3 Nc6",
+            // An alternative to White's or Black's first move, and to the last one.
+            "1. e4 (1. d4 d5) 1... e5 2. Nf3",
+            "1. e4 e5 (1... c5) 2. Nf3 (2. Nc3)",
+            // Two alternatives to the same move.
+            "1. e4 e5 (1... c5 2. Nf3) (1... e6 2. d4 d5) 2. Nf3 Nc6",
+            // Variations in variations: closed inside, at the end, and two at the same move.
+            "1. e4 e5 (1... c5 2. Nf3 (2. Nc3 Nc6) 2... d6 3. d4) 2. Nf3",
+            "1. e4 e5 (1... c5 2. Nf3 d6 (2... Nc6 3. d4 (3. Bb5))) 2. Nf3",
+            "1. e4 (1. d4 d5 2. c4 (2. Nf3 Nf6) (2. Bf4 c5 (2... Nf6)) 2... e6) 1... e5",
+        ] {
+            assert_eq!(running_text(&pasted(&format!("{text} *"))), text);
+        }
+
+        // A position with Black to move keeps its number.
+        let mut state = AppState::new();
+        state.apply(Action::ApplySmartPaste(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 17".to_owned(),
+        ));
+        for san in ["c5", "Nf3", "d6"] {
+            state.apply(Action::PlaySanMove(san.to_owned()));
+        }
+        assert_eq!(running_text(&state), "17... c5 18. Nf3 d6");
+    }
+
+    #[test]
+    fn running_text_has_every_move_once_in_the_order_of_the_saved_file() {
+        for fixture in ["retry_check.pgn", "lichess_game.pgn", "lichess_study.pgn"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures")
+                .join(fixture);
+            let state = pasted(&std::fs::read_to_string(path).expect("read fixture"));
+            let tree = state.tree();
+            let moves = project_running_text(tree);
+            assert_eq!(moves.len(), tree.len() - 1, "{fixture}");
+            let view = project_move_list(&state);
+            let ids: HashSet<NodeId> = moves
+                .iter()
+                .map(|m| view.resolve_raw_id(m.raw_id).expect("known move"))
+                .collect();
+            assert_eq!(ids.len(), moves.len(), "{fixture}");
+            for m in &moves {
+                let id = view.resolve_raw_id(m.raw_id).expect("known move");
+                assert_eq!(m.is_main, tree.is_on_main_line(id).expect("in the tree"));
+            }
+
+            // Without move numbers, which follow other rules around comments in a file.
+            let words = |text: &str| -> Vec<String> {
+                text.replace('(', " ( ")
+                    .replace(')', " ) ")
+                    .split_whitespace()
+                    .filter(|word| !word.ends_with('.') && !word.starts_with('$'))
+                    .map(|word| match word {
+                        "(" | ")" => word,
+                        // Without check, mate, and NAG signs.
+                        _ => word.trim_end_matches(|c: char| !c.is_alphanumeric()),
+                    })
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let saved = luft_core::serialize_pgn(tree);
+            let (_, movetext) = saved.split_once("\n\n").expect("headers");
+            let without_comments: String = movetext
+                .split('{')
+                .map(|part| part.split_once('}').map_or(part, |(_, rest)| rest))
+                .collect();
+            let mut saved_words = words(&without_comments);
+            saved_words.pop(); // The result.
+            assert_eq!(words(&running_text(&state)), saved_words, "{fixture}");
+        }
+    }
+
+    #[test]
+    fn running_text_marks_the_main_line_comments_and_nags() {
+        let state =
+            pasted("1. e4! e5 $14 (1... c5?! { Sicilian } 2. Nf3) 2. Nf3 { [%eval 0.3] } *");
+        let moves = project_running_text(state.tree());
+        let marks: Vec<(&str, bool, bool)> = moves
+            .iter()
+            .map(|m| (m.text.as_str(), m.is_main, m.has_comment))
+            .collect();
+        assert_eq!(marks[0], ("1. e4!", true, false));
+        assert!(marks[1].0.starts_with("e5") && marks[1].0.len() > 2);
+        assert_eq!(marks[2], ("1... c5?!", false, true));
+        assert_eq!(marks[3], ("2. Nf3", false, false));
+        assert_eq!(marks[4], ("2. Nf3", true, false));
     }
 }
