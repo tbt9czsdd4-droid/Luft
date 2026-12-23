@@ -2,7 +2,7 @@
 
 ## State
 - Milestone: **M20: Fix and Slim Down**, planned from a full code audit (`DECISIONS.md`, "M20 plan"). Done: M20.1, M20.2.
-- Extra task from the user: the board and the side panel are now two cards (`DECISIONS.md`, "Separate panes"). The user has not confirmed the look yet.
+- Extra task from the user: the board and the side panel are now two cards (`DECISIONS.md`, "Separate panes"). The user confirmed the look and the resizing on 2026-12-23.
 - Release: **v0.1.13** (M19) is out. Everything after it is committed but not pushed.
 - Build and tests: green (485 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
@@ -15,7 +15,7 @@
 - Open question, for M20.13 only: where recent files are stored.
 
 ## Open issues and gotchas
-- To confirm on a Windows computer: starting an engine opens no console window (M20.2, checked only under Wine), and the engine search (M18.8, also untried on macOS).
+- To confirm on a Windows computer: starting an engine opens no console window (M20.2, checked only under Wine), the engine search (M18.8, also untried on macOS), and the gap above the two cards (also on macOS).
 - `cargo clippy --all-targets` covers only `crates/app` (M20.12).
 - For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`. It speaks JSON-RPC at `http://127.0.0.1:<port>/mcp` (`take_screenshot`, `click_element`, `drag_element`, `dispatch_key_event`, ...). Rows further down a page exist only once they are scrolled into view. It acts like a light desktop: a window that loses its dark palette shows black menu titles or scroll bars.
 - That backend uses Slint's software renderer. For the real one (FemtoVG), run the same build with `SLINT_BACKEND=winit` and `SLINT_SCALE_FACTOR` in a nested `kwin_wayland --virtual`. Give `dbus-run-session` a `--config-file` without service directories, or desktop portals start there, crash, and leave core dumps.
