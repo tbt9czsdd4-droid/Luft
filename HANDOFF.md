@@ -1,17 +1,16 @@
-# Handoff: 2026-12-23, M21 finished; waiting for the user
+# Handoff: 2026-12-23, release 0.2.0
 
 ## Next task
-None before the user has decided:
-1. **Review of M21** (milestone gate). The results are in `DECISIONS.md`, "M21 gate".
-2. **Release:** yes or no, and the version. `Cargo.toml` says 0.1.14, which is skipped and never gets a tag, so the number must go up (proposal: 0.2.0). Steps: set the version in `Cargo.toml`, `cargo build` (updates `Cargo.lock`), commit, push `main`, wait for CI, then push the tag `v<version>`; `.github/workflows/release.yml` builds and publishes. Push only when the user asks.
-3. The merged branch `graph-beside-board` still exists; ask before deleting it.
+None planned: M21 is accepted by the user, and `ROADMAP.md` has no milestone after it. Ask the user what comes next.
 
-There is no milestone after M21 in `ROADMAP.md`.
+## Release 0.2.0 (user, 2026-12-23)
+- The user asked for this release. It is the first one after v0.1.13; 0.1.14 never got a tag.
+- Order: push `main`, wait until CI has passed on all three systems, then push the tag `v0.2.0`. `.github/workflows/release.yml` builds and publishes.
+- Check with `gh release view v0.2.0`. If it does not exist, look at `gh run list`: GitHub sometimes has no free macOS runner; then start the job again (`gh run rerun <id> --failed`).
 
 ## State
-- `main` is pushed up to M20.10. CI passed there on Linux and Windows. The macOS job found no free runner twice, so nothing after v0.1.13 has been tested on macOS; the release needs such a runner too.
-- `README.md` is new, with new pictures. It gives the download size of the next release (16 MB); v0.1.13 has 19 MB.
-- The user's installed copy (`~/.local/bin/luft`) is the release build of M20.15; `target/release/luft` is M21.6, the current code. Both call themselves 0.1.14.
+- The user's installed copy (`~/.local/bin/luft`) is the release build of 0.2.0; its assets are the same as in the project.
+- For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`.
 - Tests: 526 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
 ## Tools in `target/` (not in git)
@@ -23,7 +22,7 @@ There is no milestone after M21 in `ROADMAP.md`.
 
 ## Gotchas
 - The user wants a finished release build whenever there is something to check by eye (3 minutes).
-- `scripts/install-linux.sh` first deletes the installed `assets` folder. Ask before anything outside the project is deleted.
+- `scripts/install-linux.sh` first deletes the installed `assets` folder. Ask before anything outside the project is deleted: if only the program changed, copy just that.
 - After a Slint update, check the menu keys (M20.15 in `DECISIONS.md`).
 - Tests that open or save a file need a config in a temporary folder, because this writes `recent_files`. Tests must not search the real computer for engines (`NoEngineFinder`).
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S overwrites the opened file.
