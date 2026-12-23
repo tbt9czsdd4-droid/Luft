@@ -698,12 +698,7 @@ impl LowerCard {
     }
 
     fn pixels(&self) -> impl Iterator<Item = (u32, u32, slint::Rgba8Pixel)> + '_ {
-        let width = self.picture.width();
-        let rows = self.picture.as_slice().chunks(width as usize);
-        (0_u32..)
-            .zip(rows)
-            .skip(self.top as usize)
-            .flat_map(|(y, row)| (0_u32..).zip(row).map(move |(x, pixel)| (x, y, *pixel)))
+        rows_of(&self.picture, self.top)
     }
 
     /// The current move: nothing else in the card has the colour behind it.
@@ -711,10 +706,46 @@ impl LowerCard {
         box_of(self.pixels(), 0x25_63_eb)
     }
 
-    /// Whether the graph is shown, by the cursor in it.
     fn has_graph(&self) -> bool {
-        box_of(self.pixels(), 0x3b_82_f6).is_some()
+        box_of(self.pixels(), GRAPH_PLOT).is_some()
     }
+
+    /// The box around all pixels of this colour beside the board, from this row of the window on and
+    /// in the first `width` pixels of the side panel's rows.
+    fn side_panel_box(
+        &self,
+        window: &MainWindow,
+        colour: u32,
+        from: u32,
+        width: u32,
+    ) -> Option<PixelBox> {
+        let left = self.picture.width() - 8 - window.get_panel_width() as u32;
+        let columns = left..left.saturating_add(width);
+        let panel = rows_of(&self.picture, from)
+            .filter(|(x, y, _)| columns.contains(x) && *y < self.top - 8);
+        box_of(panel, colour)
+    }
+
+    fn graph_place(&self, window: &MainWindow) -> Option<GraphPlace> {
+        let beside = self.side_panel_box(window, GRAPH_PLOT, 0, u32::MAX);
+        let above = box_of(self.pixels(), GRAPH_PLOT);
+        assert!(beside.is_none() || above.is_none(), "shown twice");
+        beside
+            .map(GraphPlace::BesideBoard)
+            .or(above.map(GraphPlace::AboveMoves))
+    }
+}
+
+/// All pixels from this row on.
+fn rows_of(
+    picture: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    from: u32,
+) -> impl Iterator<Item = (u32, u32, slint::Rgba8Pixel)> + '_ {
+    let rows = picture.as_slice().chunks(picture.width() as usize);
+    (0_u32..)
+        .zip(rows)
+        .skip(from as usize)
+        .flat_map(|(y, row)| (0_u32..).zip(row).map(move |(x, pixel)| (x, y, *pixel)))
 }
 
 /// The smallest box around all pixels of this colour (0xRRGGBB).
@@ -748,13 +779,64 @@ fn box_of(
 /// The box around all pixels of this colour in the side panel of the Nibbler layout, or in the
 /// first `width` pixels of its rows.
 fn side_panel_box(window: &MainWindow, colour: u32, width: u32) -> Option<PixelBox> {
+    LowerCard::paint(window).side_panel_box(window, colour, 0, width)
+}
+
+/// Where the graph is in the Nibbler layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphPlace {
+    BesideBoard(PixelBox),
+    AboveMoves(PixelBox),
+}
+
+/// The comment field, found by its border while it has the focus.
+fn comment_field(window: &MainWindow) -> PixelBox {
+    window.invoke_focus_comment_editor();
     let card = LowerCard::paint(window);
-    let left = card.picture.width() - 8 - window.get_panel_width() as u32;
-    let whole = LowerCard { top: 0, ..card };
-    let panel = whole
-        .pixels()
-        .filter(|(x, y, _)| (left..left.saturating_add(width)).contains(x) && *y < card.top - 8);
-    box_of(panel, colour)
+    window.invoke_focus_main_keys();
+    // The cursor of a graph above it has the same colour.
+    let from = match card.graph_place(window) {
+        Some(GraphPlace::BesideBoard(plot)) => plot.bottom + 1,
+        _ => 0,
+    };
+    card.side_panel_box(window, FOCUSED_FIELD_BORDER, from, FIELD_EDGE)
+        .expect("the comment field")
+}
+
+/// Checks that the buttons for stepping are at the edge of the side panel and not pushed under the
+/// lower card, and that the comment field above them is not squeezed.
+fn assert_buttons_in_view(window: &MainWindow, case: &str) {
+    let field = comment_field(window);
+    let card = window.window().size().height - 8 - window.get_bottom_height() as u32;
+    assert_eq!(card - field.bottom, 8 + 1 + 62 + 8 + 1, "{case}");
+    assert!(field.height() >= 30, "{case}: {field:?}");
+}
+
+/// The Nibbler layout with everything that takes height beside the board: report, graph, engine
+/// line, threat, and move filter. The message is set by the test, because each action clears it.
+fn crowded_nibbler_panel(name: &str) -> EngineRig {
+    let rig = EngineRig::new(name);
+    let window = &rig.window;
+    window.show().expect("show");
+    window.invoke_menu_action("layout-nibbler".into());
+    rig.dispatch(Action::UpdatePreference(PreferenceUpdate::OpeningName {
+        show: false,
+        position: None,
+    }));
+    rig.dispatch(Action::ApplySmartPaste(
+        "1. e4 { [%eval 0.3] } f6? { [%eval 1.5] } (1... e5) \
+         2. a4? { [%eval 0.1] } (2. d4) e5 { [%eval 0.2] } *"
+            .to_owned(),
+    ));
+    rig.dispatch(Action::FirstMove);
+    rig.dispatch(Action::NextMove);
+    assert!(window.get_report_visible() && window.get_eval_graph().visible);
+    rig.dispatch(Action::ToggleAnalysis);
+    rig.ready(EngineKind::AlphaBeta);
+    rig.output("info depth 9 multipv 1 score cp 0 pv e7e5 d2d4");
+    rig.dispatch(Action::ExcludeTopSearchMove);
+    rig.dispatch(Action::ToggleThreat);
+    rig
 }
 
 /// Presses and releases the left button at this place.
@@ -1061,6 +1143,8 @@ fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() 
     rig.controller.borrow_mut().stop_all_timers();
 }
 
+/// Behind the curve of the graph; nothing else in the window has it.
+const GRAPH_PLOT: u32 = 0x23_28_33;
 /// Colours that only one part of the side panel has.
 const FIRST_ENGINE_LINE: u32 = 0x22_29_34;
 const FOCUSED_FIELD_BORDER: u32 = 0x3b_82_f6;
@@ -1087,10 +1171,7 @@ fn headless_nibbler_side_panel_shares_its_height_between_lines_and_comment() {
     rig.dispatch(Action::ApplySmartPaste(evaluated_game(20)));
     let field_height = |comment: &str| {
         rig.dispatch(Action::SetComment(comment.to_owned()));
-        window.invoke_focus_comment_editor();
-        let field = side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE);
-        window.invoke_focus_main_keys();
-        field.expect("the comment field").height()
+        comment_field(window).height()
     };
     let sentence = "The knight goes back again, and nothing has changed on the board. ";
     assert_eq!(field_height(""), 68);
@@ -1098,7 +1179,7 @@ fn headless_nibbler_side_panel_shares_its_height_between_lines_and_comment() {
     let grown = field_height(&sentence.repeat(6));
     assert!((80..130).contains(&grown), "{grown}");
     let limited = field_height(&sentence.repeat(30));
-    assert!((grown..=140).contains(&limited), "{limited}");
+    assert!((grown..=170).contains(&limited), "{limited}");
     assert_eq!(field_height(&sentence.repeat(60)), limited);
     assert_eq!(field_height(""), 68);
 
@@ -1137,10 +1218,7 @@ fn headless_nibbler_side_panel_shares_its_height_between_lines_and_comment() {
             .collect()
     };
     let field_top = || {
-        window.invoke_focus_comment_editor();
-        let field =
-            side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE).expect("the comment field");
-        window.invoke_focus_main_keys();
+        let field = comment_field(window);
         assert!(field.height() >= 30, "{field:?}");
         field.top
     };
@@ -1273,39 +1351,15 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
 
 #[test]
 fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() {
-    let rig = EngineRig::new("report_beside_board");
+    let rig = crowded_nibbler_panel("report_beside_board");
     let window = &rig.window;
-    window.show().expect("show");
-    window.invoke_menu_action("layout-nibbler".into());
-    rig.dispatch(Action::UpdatePreference(PreferenceUpdate::OpeningName {
-        show: false,
-        position: None,
-    }));
-    rig.dispatch(Action::ApplySmartPaste(
-        "1. e4 { [%eval 0.3] } f6? { [%eval 1.5] } (1... e5) \
-         2. a4? { [%eval 0.1] } (2. d4) e5 { [%eval 0.2] } *"
-            .to_owned(),
-    ));
-    rig.dispatch(Action::FirstMove);
-    rig.dispatch(Action::NextMove);
-    assert!(window.get_report_visible());
-    // Everything that takes height beside the board.
-    rig.dispatch(Action::ToggleAnalysis);
-    rig.ready(EngineKind::AlphaBeta);
-    rig.output("info depth 9 multipv 1 score cp 0 pv e7e5 d2d4");
-    rig.dispatch(Action::ExcludeTopSearchMove);
-    rig.dispatch(Action::ToggleThreat);
 
-    // Height of the strips above the moves (graph: 92 px, report: 29 px), after checking that the
-    // buttons for stepping are at the edge of the panel and not pushed under the lower card.
+    // Height of the strips above the moves (graph: 92 px, report: 29 px).
     let strips = || {
         window.set_status_banner_text("Message".into());
-        window.invoke_focus_comment_editor();
-        let field = side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE).expect("the field");
-        window.invoke_focus_main_keys();
-        let card = LowerCard::paint(window);
         assert!(window.get_threat_active() && window.get_search_focus_active());
-        assert_eq!(card.top - field.bottom, 8 + 1 + 62 + 8 + 1);
+        assert_buttons_in_view(window, "report");
+        let card = LowerCard::paint(window);
         card.current_move().expect("the current move").top - card.top - 5
     };
     for (width, height, expected) in [
@@ -1326,7 +1380,7 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
         (1020.0, 580.0, 29),
         (1020.0, 590.0, 92),
         (640.0, 610.0, 92),
-        (1020.0, 720.0, 92),
+        (1020.0, 720.0, 0),
     ] {
         resize(window, width, height);
         assert_eq!(strips(), expected, "{width} x {height} with statistics");
@@ -1346,7 +1400,7 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     };
     let for_white = "You played 2. a4. Find a better move.";
     let for_black = "You played 1... f6. Find a better move.";
-    for (width, in_one_line) in [(1020.0, true), (640.0, false)] {
+    for (width, in_one_line) in [(1200.0, true), (1100.0, false), (640.0, false)] {
         resize(window, width, 700.0);
         let panel = window.get_panel_width() as u32;
         let left = width as u32 - 8 - panel;
@@ -1372,6 +1426,140 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     let row = card.top + 1 + 92 + 5 + 9;
     assert_eq!(retried(9 + 10 + 250 - 17, row), for_white);
     assert_eq!(retried(9 + 30 + 250 + 250 - 17, row), for_black);
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_nibbler_graph_is_beside_the_board_where_it_fits() {
+    let rig = crowded_nibbler_panel("graph_beside_board");
+    let window = &rig.window;
+    let is_beside = |case: &str| {
+        window.set_status_banner_text("Message".into());
+        assert!(window.get_threat_active() && window.get_search_focus_active());
+        assert_buttons_in_view(window, case);
+        matches!(
+            LowerCard::paint(window)
+                .graph_place(window)
+                .unwrap_or_else(|| panic!("no graph: {case}")),
+            GraphPlace::BesideBoard(_)
+        )
+    };
+
+    for statistics in [false, true] {
+        // The automatic height gives the board the height of the graph from the same size on.
+        for (width, height, beside, lower_card) in [
+            (1020.0, 680.0, false, 205.0),
+            (1020.0, 690.0, true, 116.0),
+            (640.0, 690.0, true, 116.0),
+            (1020.0, 1165.0, true, 248.0),
+        ] {
+            resize(window, width, height);
+            let case = format!("{width} x {height}, statistics: {statistics}");
+            assert_eq!(window.get_bottom_height(), lower_card, "{case}");
+            assert_eq!(is_beside(&case), beside, "{case}");
+        }
+        // Dragging the gap in the default window moves the graph, but never hides it.
+        resize(window, 1020.0, 700.0);
+        for (lower_card, beside) in [
+            (110.0, true),
+            (150.0, true),
+            (175.0, true),
+            (176.0, false),
+            (300.0, false),
+        ] {
+            window.set_custom_bottom_height(lower_card);
+            let case = format!("lower card {lower_card}, statistics: {statistics}");
+            assert_eq!(is_beside(&case), beside, "{case}");
+            assert_eq!(window.get_bottom_height(), lower_card, "kept as dragged");
+        }
+        // At the limit everything fits with the report in two lines as well.
+        resize(window, 640.0, 700.0);
+        window.set_custom_bottom_height(175.0);
+        assert!(is_beside("narrow panel at the limit"));
+        window.set_custom_bottom_height(0.0);
+        rig.dispatch(Action::ToggleEngineStats);
+    }
+
+    // The board does not change its size with the graph, and a retry session hides the graph.
+    rig.dispatch(Action::ToggleAnalysis);
+    for height in [640.0, 700.0, 1000.0] {
+        resize(window, 1020.0, height);
+        rig.dispatch(Action::ApplySmartPaste(evaluated_game(4)));
+        assert!(LowerCard::paint(window).graph_place(window).is_some());
+        let board = window.get_board_size();
+        rig.dispatch(Action::ApplySmartPaste("1. e4 e5 *".to_owned()));
+        assert_eq!(LowerCard::paint(window).graph_place(window), None);
+        assert_eq!(window.get_board_size(), board, "{height}");
+        rig.dispatch(Action::ApplySmartPaste(
+            "1. e4 { [%eval 0.3] } f6? { [%eval 1.5] } (1... e5) *".to_owned(),
+        ));
+        assert!(LowerCard::paint(window).graph_place(window).is_some());
+        window.invoke_retry_requested(false);
+        assert!(window.get_retry_active());
+        assert_eq!(LowerCard::paint(window).graph_place(window), None);
+        assert_eq!(window.get_board_size(), board, "{height}, retry");
+        window.invoke_retry_left();
+    }
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_graph_beside_the_board_takes_clicks_and_dragging() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let rig = EngineRig::new("graph_beside_board_clicks");
+    let window = &rig.window;
+    window.show().expect("show");
+    window.invoke_menu_action("layout-nibbler".into());
+    resize(window, 1020.0, 700.0);
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(20)));
+    let Some(GraphPlace::BesideBoard(plot)) = LowerCard::paint(window).graph_place(window) else {
+        panic!("the graph is not beside the board");
+    };
+    let half_moves = || {
+        let controller = rig.controller.borrow();
+        let tree = controller.state.tree();
+        let path = tree.path_to_node(controller.state.current_node_id());
+        path.expect("path").len() - 1
+    };
+    let middle = plot.center();
+    let last = slint::LogicalPosition::new(plot.right as f32, middle.y);
+    let first = slint::LogicalPosition::new(plot.left as f32, middle.y);
+
+    // A click goes to the move below the pointer and takes the focus from the comment.
+    window.invoke_focus_comment_editor();
+    click(window, middle.x as u32, middle.y as u32);
+    assert!((19..=22).contains(&half_moves()), "{}", half_moves());
+    assert!(side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE).is_none());
+    click(window, plot.right, plot.top + 2);
+    assert_eq!(half_moves(), 40);
+
+    // Dragging steps along, also outside the graph, until the button is released.
+    let send = |event: WindowEvent| {
+        window.window().dispatch_event(event);
+        settle();
+    };
+    let button = PointerEventButton::Left;
+    let position = first;
+    send(WindowEvent::PointerMoved { position });
+    assert_eq!(half_moves(), 40, "only hovered");
+    assert!(window.get_eval_graph().hover_active);
+    send(WindowEvent::PointerPressed { position, button });
+    let start = half_moves();
+    assert!(start <= 1, "{start}");
+    send(WindowEvent::PointerMoved { position: middle });
+    assert!((19..=22).contains(&half_moves()), "{}", half_moves());
+    let above = slint::LogicalPosition::new(last.x, plot.top as f32 - 60.0);
+    send(WindowEvent::PointerMoved { position: above });
+    assert_eq!(half_moves(), 40);
+    send(WindowEvent::PointerReleased {
+        position: above,
+        button,
+    });
+    send(WindowEvent::PointerMoved { position: first });
+    send(WindowEvent::PointerMoved { position: above });
+    assert_eq!(half_moves(), 40, "released");
+    assert!(!window.get_eval_graph().hover_active);
     rig.controller.borrow_mut().stop_all_timers();
 }
 
@@ -1426,7 +1614,7 @@ fn headless_lower_area_drags_clamps_persists_and_resets() {
     // The automatic height does not depend on the graph and the report, so the board stays.
     let automatic = window.get_bottom_height();
     let board = window.get_board_size();
-    assert!((230.0..=256.0).contains(&automatic), "{automatic}");
+    assert!((140.0..=164.0).contains(&automatic), "{automatic}");
     rig.dispatch(Action::ApplySmartPaste(evaluated_game(10)));
     settle();
     assert!(window.get_eval_graph().visible && window.get_report_visible());
@@ -1464,20 +1652,20 @@ fn headless_lower_area_drags_clamps_persists_and_resets() {
     std::thread::sleep(Duration::from_millis(600));
 
     // Dragging down makes the area lower by the same distance and the board bigger.
-    drag(divider(automatic), divider(180.0));
-    assert_eq!(window.get_bottom_height(), 180.0);
+    drag(divider(automatic), divider(120.0));
+    assert_eq!(window.get_bottom_height(), 120.0);
     assert!(window.get_board_size() > board);
     assert!(rig.controller.borrow().is_window_geometry_timer_running());
     let saved = save();
-    assert!(saved.contains("bottom_height = 180"), "{saved}");
+    assert!(saved.contains("bottom_height = 120"), "{saved}");
     assert!(saved.contains("layout = \"nibbler\""), "{saved}");
     assert!(!saved.contains("panel_width"), "{saved}");
     let next = restarted_window(&rig.config_dir);
     assert!(next.get_nibbler_layout());
-    assert_eq!(next.get_custom_bottom_height(), 180.0);
+    assert_eq!(next.get_custom_bottom_height(), 120.0);
 
     // Both ends are limited: the area keeps at least 110 px, the board about 250 px.
-    drag(divider(180.0), 790.0);
+    drag(divider(120.0), 790.0);
     assert_eq!(window.get_bottom_height(), 110.0);
     drag(divider(110.0), 5.0);
     let highest = window.get_bottom_height();

@@ -491,7 +491,7 @@ pub enum WindowLayout {
     /// Everything beside the board.
     #[default]
     Classic,
-    /// Evaluation graph and moves below the board, the rest beside it.
+    /// The moves below the board, across the full width, the rest beside it.
     Nibbler,
 }
 

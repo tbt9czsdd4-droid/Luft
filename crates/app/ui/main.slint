@@ -1046,6 +1046,228 @@ component ReportPanel inherits Rectangle {
     }
 }
 
+// Clickable graph of the evaluation (`E`) over the moves of the main line.
+component EvalGraphPanel inherits Rectangle {
+    in property <EvalGraph> graph;
+    in property <[EvalGraphMarkerItem]> markers;
+    in property <[EvalGraphTickItem]> ticks;
+    in property <bool> top-divider;
+    callback pressed();
+    // Places in the graph: from the first (0) to the last move (1).
+    callback selected(float);
+    callback hovered(float);
+    callback unhovered();
+
+    if root.top-divider : Divider {
+        y: 0px;
+    }
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 4px;
+        spacing: 3px;
+
+        // Compact readout header: active or hovered move on left, White-POV score + E% on right.
+        HorizontalLayout {
+            height: 14px;
+            spacing: 6px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.graph.header-left;
+                color: root.graph.hover-active ? UiColors.text : UiColors.text-muted;
+                font-size: 10px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.graph.header-right != "" : Text {
+                text: root.graph.header-right;
+                color: root.graph.hover-active ? #ffffff : UiColors.text-soft;
+                font-size: 10px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
+        eval-plot := Rectangle {
+            height: root.height - 40px;
+            border-radius: 4px;
+            background: #232833;
+            border-width: 1px;
+            border-color: UiColors.line;
+            clip: true;
+
+            property <length> pad-x: 6px;
+            property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
+            property <bool> dragging: false;
+
+            // Subtle 75% and 25% expected-score guide lines (when inside the dynamic Y scale).
+            if root.graph.guide-75-visible : Rectangle {
+                x: 0px;
+                y: Math.round(parent.height * root.graph.guide-75-y / 1px) * 1px;
+                width: parent.width;
+                height: 1px;
+                background: #2d3442;
+            }
+
+            if root.graph.guide-25-visible : Rectangle {
+                x: 0px;
+                y: Math.round(parent.height * root.graph.guide-25-y / 1px) * 1px;
+                width: parent.width;
+                height: 1px;
+                background: #2d3442;
+            }
+
+            // 50% (equal) midline positioned by the dynamic Y scale.
+            Rectangle {
+                x: 0px;
+                y: Math.round(parent.height * root.graph.midline-y / 1px) * 1px;
+                width: parent.width;
+                height: 1px;
+                background: #4b5563aa;
+            }
+
+            // White advantage fill (E > 0.5).
+            if root.graph.white-area-commands != "" : GraphPath {
+                x: eval-plot.pad-x;
+                width: eval-plot.plot-w;
+                commands: root.graph.white-area-commands;
+                fill: #e2e8f052;
+            }
+
+            // Black advantage fill (E < 0.5).
+            if root.graph.black-area-commands != "" : GraphPath {
+                x: eval-plot.pad-x;
+                width: eval-plot.plot-w;
+                commands: root.graph.black-area-commands;
+                fill: #0c0f16b0;
+            }
+
+            // Main evaluation curve stroke.
+            if root.graph.line-commands != "" : GraphPath {
+                x: eval-plot.pad-x;
+                width: eval-plot.plot-w;
+                commands: root.graph.line-commands;
+                stroke: #cbd5e1;
+                stroke-width: 1.5px;
+                fill: transparent;
+            }
+
+            // Error-NAG and isolated-point markers.
+            for marker in root.markers : Rectangle {
+                width: marker.kind == 0 ? 4px : 5px;
+                height: self.width;
+                border-radius: self.width / 2;
+                x: eval-plot.pad-x + marker.x * eval-plot.plot-w - self.width / 2;
+                y: marker.y * parent.height - self.height / 2;
+                background: marker.kind == 3 ? #ef4444
+                    : (marker.kind == 2 ? #f97316
+                    : (marker.kind == 1 ? #f59e0b : #cbd5e1));
+            }
+
+            // Hover vertical guide line & dot.
+            if root.graph.hover-active : Rectangle {
+                x: eval-plot.pad-x + root.graph.hover-x * eval-plot.plot-w - 0.5px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: #94a3b888;
+            }
+
+            if root.graph.hover-active && root.graph.hover-has-y : Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                x: eval-plot.pad-x + root.graph.hover-x * eval-plot.plot-w - 3px;
+                y: root.graph.hover-y * parent.height - 3px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #1e293b;
+            }
+
+            // Active position vertical cursor & dot.
+            Rectangle {
+                x: eval-plot.pad-x + root.graph.cursor-x * eval-plot.plot-w - 0.75px;
+                y: 0px;
+                width: 1.5px;
+                height: parent.height;
+                background: root.graph.cursor-on-main-line ? #3b82f6 : #64748baa;
+            }
+
+            if root.graph.cursor-has-y : Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                x: eval-plot.pad-x + root.graph.cursor-x * eval-plot.plot-w - 3.5px;
+                y: root.graph.cursor-y * parent.height - 3.5px;
+                background: #3b82f6;
+                border-width: 1.5px;
+                border-color: #ffffff;
+            }
+
+            TouchArea {
+                // From the first (0) to the last move (1).
+                property <float> pointer-share: Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w));
+
+                mouse-cursor: pointer;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        eval-plot.dragging = true;
+                        root.pressed();
+                        root.selected(self.pointer-share);
+                    } else if (event.kind == PointerEventKind.move) {
+                        if (eval-plot.dragging) {
+                            root.selected(self.pointer-share);
+                        }
+                        root.hovered(self.pointer-share);
+                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                        eval-plot.dragging = false;
+                        if (!self.has-hover) {
+                            root.unhovered();
+                        }
+                    }
+                }
+
+                changed has-hover => {
+                    if (!self.has-hover && !eval-plot.dragging) {
+                        root.unhovered();
+                    }
+                }
+            }
+        }
+
+        // Move-number axis ticks under the plot.
+        Rectangle {
+            height: 12px;
+
+            property <length> pad-x: 6px;
+            property <length> axis-w: Math.max(1px, self.width - 2 * pad-x);
+
+            for tick in root.ticks : Text {
+                text: tick.label;
+                color: UiColors.text-hint;
+                font-size: 9px;
+                y: 0px;
+                height: parent.height;
+                vertical-alignment: center;
+                x: Math.max(
+                    0px,
+                    Math.min(
+                        parent.width - self.preferred-width,
+                        parent.pad-x + tick.x * parent.axis-w - self.preferred-width / 2
+                    )
+                );
+            }
+        }
+    }
+}
+
 // Card of a retry session in place of the engine lines and move list.
 component RetryPanel inherits Rectangle {
     in property <RetryCard> card;
@@ -1489,13 +1711,19 @@ export component MainWindow inherits Window {
     property <length> pane-height: Math.max(0px, content-height - pane-y - pane-gap);
     property <length> board-padding: 8px;
 
-    // Classic: everything beside the board. Nibbler: graph and moves in a third card below it.
+    // Classic: everything beside the board. Nibbler: the moves in a third card below it.
     in property <bool> nibbler-layout: false;
     // Height of that card chosen by dragging the gap above it (0 = automatic), kept as chosen while
     // a low window temporarily limits `bottom-height`.
     in-out property <length> custom-bottom-height: 0px;
     property <length> min-bottom-height: 110px;
-    property <length> auto-bottom-height: Math.round(Math.max(min-bottom-height, Math.min(340px, content-height * 0.32)) / 1px) * 1px;
+    property <length> strip-graph-height: 92px;
+    // Automatic heights with and without room for the graph. The card has none where three engine
+    // lines in two rows, the graph, and a report in two lines fit beside the board. This depends only
+    // on the window, so the board keeps its size when a game gets or loses its graph.
+    property <length> high-bottom-height: Math.round(Math.max(min-bottom-height, Math.min(340px, content-height * 0.32)) / 1px) * 1px;
+    property <length> low-bottom-height: Math.max(min-bottom-height, high-bottom-height - strip-graph-height);
+    property <length> auto-bottom-height: pane-height - low-bottom-height - pane-gap >= 515px ? low-bottom-height : high-bottom-height;
     // Dragging the gap leaves room for a board of about 250 px.
     property <length> max-bottom-height: Math.max(auto-bottom-height, content-height - 330px);
     out property <length> bottom-height: !root.nibbler-layout ? 0px
@@ -1548,26 +1776,31 @@ export component MainWindow inherits Window {
         + coord-gutter;
     out property <length> board-y: pane-y + (top-height - board-size - coord-gutter) / 2;
     // Parts of `game-area` that come and go. Classic: below the moves, one under the other.
-    // Nibbler: in a strip above the moves; the graph gives way when fewer than two lines of moves
-    // would fit below it.
-    property <bool> graph-fits: !root.nibbler-layout || bottom-height - strip-report-height >= 174px;
+    // Nibbler: in a strip above the moves, unless they fit beside the board; the graph gives way when
+    // fewer than two lines of moves would fit below it.
+    property <bool> graph-fits: !root.nibbler-layout || graph-beside-board || bottom-height - strip-report-height >= 174px;
     property <bool> graph-shown: root.eval-graph.visible && !root.retry-active && graph-fits;
-    property <length> graph-height: !graph-shown ? 0px : root.nibbler-layout ? 90px : 100px;
+    property <length> graph-height: !graph-shown || graph-beside-board ? 0px : root.nibbler-layout ? 90px : 100px;
     property <length> below-moves-height: root.nibbler-layout ? 0px : (root.report-visible ? 43px : 0px) + graph-height;
-    property <length> strip-height: strip-report-height + (root.nibbler-layout && graph-shown ? 92px : 0px);
+    property <length> strip-height: strip-report-height + (root.nibbler-layout && graph-height > 0px ? strip-graph-height : 0px);
     // The Nibbler layout has the report beside the board, above the comment, unless the side panel
     // is too low for it. Then it is one line of the strip.
-    property <bool> side-report-in-one-line: panel-width >= 480px;
+    // Narrower, both sides in one line would cut off a label.
+    property <bool> side-report-in-one-line: panel-width >= 542px;
     property <length> side-report-height: side-report-in-one-line ? 28px : 43px;
     property <bool> report-beside-board: root.nibbler-layout && top-height >= 312px + side-report-height + engine-stats-height;
     property <length> strip-report-height: root.nibbler-layout && root.report-visible && !report-beside-board ? 29px : 0px;
+    // The graph is above the report there, where one engine line, its statistics, the threat, the
+    // move filter, a message, and a report in two lines fit as well.
+    property <bool> graph-beside-board: root.nibbler-layout && top-height >= 469px;
+    property <length> side-graph-height: graph-shown && graph-beside-board ? 100px : 0px;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     property <length> engine-stats-height: root.menu-show-engine-stats ? 14px : 0px;
     // Text rows of an engine line. The Nibbler layout has two where three such lines fit beside the
     // board together with everything else in the side panel.
     out property <int> engine-line-rows: root.nibbler-layout
-        && top-height >= 372px + 3 * engine-stats-height + (root.report-visible ? side-report-height : 0px) ? 2 : 1;
+        && top-height >= 372px + 3 * engine-stats-height + side-graph-height + (root.report-visible ? side-report-height : 0px) ? 2 : 1;
 
     // A side panel this low needs every pixel.
     property <bool> low-panel: root.nibbler-layout && top-height < 320px;
@@ -3259,7 +3492,28 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // How both sides played, in the Nibbler layout.
+                // Evaluation of the whole game and how both sides played, in the Nibbler layout.
+                if side-graph-height > 0px : EvalGraphPanel {
+                    height: side-graph-height;
+                    background: UiColors.panel;
+                    top-divider: true;
+                    graph: root.eval-graph;
+                    markers: root.eval-graph-markers;
+                    ticks: root.eval-graph-ticks;
+                    pressed => {
+                        key-handler.focus();
+                    }
+                    selected(place) => {
+                        root.eval-graph-clicked(place);
+                    }
+                    hovered(place) => {
+                        root.eval-graph-hovered(place);
+                    }
+                    unhovered => {
+                        root.eval-graph-unhovered();
+                    }
+                }
+
                 if root.report-visible && report-beside-board : ReportPanel {
                     white: root.report-white;
                     black: root.report-black;
@@ -3769,220 +4023,27 @@ export component MainWindow inherits Window {
 
             // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
             // evaluation bar during a retry session, as it shows the same evaluation.
-            if graph-shown : eval-graph-panel := Rectangle {
+            if graph-height > 0px : EvalGraphPanel {
                 x: 0px;
                 y: root.nibbler-layout ? 0px : parent.height - self.height;
                 width: parent.width;
                 height: graph-height;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
-
-                if !root.report-visible && !root.nibbler-layout : Divider {
-                    y: 0px;
+                top-divider: !root.report-visible && !root.nibbler-layout;
+                graph: root.eval-graph;
+                markers: root.eval-graph-markers;
+                ticks: root.eval-graph-ticks;
+                pressed => {
+                    key-handler.focus();
                 }
-
-                VerticalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 5px;
-                    padding-bottom: 4px;
-                    spacing: 3px;
-
-                    // Compact readout header: active or hovered move on left, White-POV score + E% on right.
-                    HorizontalLayout {
-                        height: 14px;
-                        spacing: 6px;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.eval-graph.header-left;
-                            color: root.eval-graph.hover-active ? UiColors.text : UiColors.text-muted;
-                            font-size: 10px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        if root.eval-graph.header-right != "" : Text {
-                            text: root.eval-graph.header-right;
-                            color: root.eval-graph.hover-active ? #ffffff : UiColors.text-soft;
-                            font-size: 10px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    // Plot area with White/Black midline-split fills, E curve, markers, cursor, and click/drag scrub.
-                    eval-plot := Rectangle {
-                        height: graph-height - 40px;
-                        border-radius: 4px;
-                        background: #232833;
-                        border-width: 1px;
-                        border-color: UiColors.line;
-                        clip: true;
-
-                        property <length> pad-x: 6px;
-                        property <length> plot-w: Math.max(1px, self.width - 2 * pad-x);
-                        property <bool> dragging: false;
-
-                        // Subtle 75% and 25% expected-score guide lines (when inside the dynamic Y scale).
-                        if root.eval-graph.guide-75-visible : Rectangle {
-                            x: 0px;
-                            y: Math.round(parent.height * root.eval-graph.guide-75-y / 1px) * 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: #2d3442;
-                        }
-
-                        if root.eval-graph.guide-25-visible : Rectangle {
-                            x: 0px;
-                            y: Math.round(parent.height * root.eval-graph.guide-25-y / 1px) * 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: #2d3442;
-                        }
-
-                        // 50% (equal) midline positioned by the dynamic Y scale.
-                        Rectangle {
-                            x: 0px;
-                            y: Math.round(parent.height * root.eval-graph.midline-y / 1px) * 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: #4b5563aa;
-                        }
-
-                        // White advantage fill (E > 0.5).
-                        if root.eval-graph.white-area-commands != "" : GraphPath {
-                            x: eval-plot.pad-x;
-                            width: eval-plot.plot-w;
-                            commands: root.eval-graph.white-area-commands;
-                            fill: #e2e8f052;
-                        }
-
-                        // Black advantage fill (E < 0.5).
-                        if root.eval-graph.black-area-commands != "" : GraphPath {
-                            x: eval-plot.pad-x;
-                            width: eval-plot.plot-w;
-                            commands: root.eval-graph.black-area-commands;
-                            fill: #0c0f16b0;
-                        }
-
-                        // Main evaluation curve stroke.
-                        if root.eval-graph.line-commands != "" : GraphPath {
-                            x: eval-plot.pad-x;
-                            width: eval-plot.plot-w;
-                            commands: root.eval-graph.line-commands;
-                            stroke: #cbd5e1;
-                            stroke-width: 1.5px;
-                            fill: transparent;
-                        }
-
-                        // Error-NAG and isolated-point markers.
-                        for marker in root.eval-graph-markers : Rectangle {
-                            width: marker.kind == 0 ? 4px : 5px;
-                            height: self.width;
-                            border-radius: self.width / 2;
-                            x: eval-plot.pad-x + marker.x * eval-plot.plot-w - self.width / 2;
-                            y: marker.y * parent.height - self.height / 2;
-                            background: marker.kind == 3 ? #ef4444
-                                : (marker.kind == 2 ? #f97316
-                                : (marker.kind == 1 ? #f59e0b : #cbd5e1));
-                        }
-
-                        // Hover vertical guide line & dot.
-                        if root.eval-graph.hover-active : Rectangle {
-                            x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 0.5px;
-                            y: 0px;
-                            width: 1px;
-                            height: parent.height;
-                            background: #94a3b888;
-                        }
-
-                        if root.eval-graph.hover-active && root.eval-graph.hover-has-y : Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            border-radius: 3px;
-                            x: eval-plot.pad-x + root.eval-graph.hover-x * eval-plot.plot-w - 3px;
-                            y: root.eval-graph.hover-y * parent.height - 3px;
-                            background: #f8fafc;
-                            border-width: 1px;
-                            border-color: #1e293b;
-                        }
-
-                        // Active position vertical cursor & dot.
-                        Rectangle {
-                            x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 0.75px;
-                            y: 0px;
-                            width: 1.5px;
-                            height: parent.height;
-                            background: root.eval-graph.cursor-on-main-line ? #3b82f6 : #64748baa;
-                        }
-
-                        if root.eval-graph.cursor-has-y : Rectangle {
-                            width: 7px;
-                            height: 7px;
-                            border-radius: 3.5px;
-                            x: eval-plot.pad-x + root.eval-graph.cursor-x * eval-plot.plot-w - 3.5px;
-                            y: root.eval-graph.cursor-y * parent.height - 3.5px;
-                            background: #3b82f6;
-                            border-width: 1.5px;
-                            border-color: #ffffff;
-                        }
-
-                        TouchArea {
-                            // From the first (0) to the last move (1).
-                            property <float> pointer-share: Math.max(0.0, Math.min(1.0, (self.mouse-x - eval-plot.pad-x) / eval-plot.plot-w));
-
-                            mouse-cursor: pointer;
-
-                            pointer-event(event) => {
-                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                    eval-plot.dragging = true;
-                                    key-handler.focus();
-                                    root.eval-graph-clicked(self.pointer-share);
-                                } else if (event.kind == PointerEventKind.move) {
-                                    if (eval-plot.dragging) {
-                                        root.eval-graph-clicked(self.pointer-share);
-                                    }
-                                    root.eval-graph-hovered(self.pointer-share);
-                                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                                    eval-plot.dragging = false;
-                                    if (!self.has-hover) {
-                                        root.eval-graph-unhovered();
-                                    }
-                                }
-                            }
-
-                            changed has-hover => {
-                                if (!self.has-hover && !eval-plot.dragging) {
-                                    root.eval-graph-unhovered();
-                                }
-                            }
-                        }
-                    }
-
-                    // Move-number axis ticks under the plot.
-                    Rectangle {
-                        height: 12px;
-
-                        property <length> pad-x: 6px;
-                        property <length> axis-w: Math.max(1px, self.width - 2 * pad-x);
-
-                        for tick in root.eval-graph-ticks : Text {
-                            text: tick.label;
-                            color: UiColors.text-hint;
-                            font-size: 9px;
-                            y: 0px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            x: Math.max(
-                                0px,
-                                Math.min(
-                                    parent.width - self.preferred-width,
-                                    parent.pad-x + tick.x * parent.axis-w - self.preferred-width / 2
-                                )
-                            );
-                        }
-                    }
+                selected(place) => {
+                    root.eval-graph-clicked(place);
+                }
+                hovered(place) => {
+                    root.eval-graph-hovered(place);
+                }
+                unhovered => {
+                    root.eval-graph-unhovered();
                 }
             }
         }
