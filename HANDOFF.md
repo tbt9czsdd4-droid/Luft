@@ -3,7 +3,7 @@
 ## Next task
 **M21.4** of **M21: Nibbler Layout**: moves as running text. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype", "M21.3"). The prototype already has it: `target/m21-prototype/prototype.patch` (`project_running_text`, `flow-scroll`; not in git, keep it).
 
-The user was asked to look at M21.3; the answer may be open and does not block M21.4. M21.5 asks for a check of both layouts anyway. Known and planned: the retry card is cut off below the board, and the side panel runs under the lower card in small windows (both M21.5).
+The user confirmed M21.3 by eye; no answer is open. M21.5 asks for a check of both layouts again. Known and planned: the retry card is cut off below the board, and the side panel runs under the lower card in small windows (both M21.5).
 
 ## State
 - **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` is rewritten first (M21.6). `main` is pushed up to M20.10; push only when the user asks.
