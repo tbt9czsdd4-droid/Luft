@@ -708,27 +708,66 @@ impl LowerCard {
 
     /// The current move: nothing else in the card has the colour behind it.
     fn current_move(&self) -> Option<PixelBox> {
-        let accent = slint::Rgba8Pixel::new(0x25, 0x63, 0xeb, 0xff);
-        self.pixels().filter(|(_, _, pixel)| *pixel == accent).fold(
-            None,
-            |found: Option<PixelBox>, (x, y, _)| {
-                Some(found.map_or(
-                    PixelBox {
-                        left: x,
-                        top: y,
-                        right: x,
-                        bottom: y,
-                    },
-                    |b| PixelBox {
-                        left: b.left.min(x),
-                        top: b.top.min(y),
-                        right: b.right.max(x),
-                        bottom: b.bottom.max(y),
-                    },
-                ))
-            },
-        )
+        box_of(self.pixels(), 0x25_63_eb)
     }
+
+    /// Whether the graph is shown, by the cursor in it.
+    fn has_graph(&self) -> bool {
+        box_of(self.pixels(), 0x3b_82_f6).is_some()
+    }
+}
+
+/// The smallest box around all pixels of this colour (0xRRGGBB).
+fn box_of(
+    pixels: impl Iterator<Item = (u32, u32, slint::Rgba8Pixel)>,
+    colour: u32,
+) -> Option<PixelBox> {
+    let [_, r, g, b] = colour.to_be_bytes();
+    let colour = slint::Rgba8Pixel::new(r, g, b, 0xff);
+    pixels.filter(|(_, _, pixel)| *pixel == colour).fold(
+        None,
+        |found: Option<PixelBox>, (x, y, _)| {
+            Some(found.map_or(
+                PixelBox {
+                    left: x,
+                    top: y,
+                    right: x,
+                    bottom: y,
+                },
+                |b| PixelBox {
+                    left: b.left.min(x),
+                    top: b.top.min(y),
+                    right: b.right.max(x),
+                    bottom: b.bottom.max(y),
+                },
+            ))
+        },
+    )
+}
+
+/// The box around all pixels of this colour in the side panel of the Nibbler layout, or in the
+/// first `width` pixels of its rows.
+fn side_panel_box(window: &MainWindow, colour: u32, width: u32) -> Option<PixelBox> {
+    let card = LowerCard::paint(window);
+    let left = card.picture.width() - 8 - window.get_panel_width() as u32;
+    let whole = LowerCard { top: 0, ..card };
+    let panel = whole
+        .pixels()
+        .filter(|(x, y, _)| (left..left.saturating_add(width)).contains(x) && *y < card.top - 8);
+    box_of(panel, colour)
+}
+
+/// Presses and releases the left button at this place.
+fn click(window: &MainWindow, x: u32, y: u32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let position = slint::LogicalPosition::new(x as f32, y as f32);
+    let button = PointerEventButton::Left;
+    let window = window.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle();
 }
 
 #[test]
@@ -1019,6 +1058,248 @@ fn headless_window_layout_switches_at_once_and_keeps_the_game_and_the_comment() 
     assert_eq!(shown(), before);
     assert_in_view("Classic again");
     assert!(!restarted_window(&rig.config_dir).get_nibbler_layout());
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+/// Colours that only one part of the side panel has.
+const FIRST_ENGINE_LINE: u32 = 0x22_29_34;
+const FOCUSED_FIELD_BORDER: u32 = 0x3b_82_f6;
+const RETRY_CARD_BORDER: u32 = 0x39_41_4e;
+/// Reaches the left edge of the comment field, but not the dot of a running engine further right,
+/// which has the same colour.
+const FIELD_EDGE: u32 = 18;
+
+#[test]
+fn headless_nibbler_side_panel_shares_its_height_between_lines_and_comment() {
+    let rig = EngineRig::new("nibbler_side_panel");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 1020.0, 700.0);
+    assert_eq!(window.get_engine_line_rows(), 1);
+    window.invoke_menu_action("layout-nibbler".into());
+    settle();
+    assert_eq!(window.get_engine_line_rows(), 2);
+    assert_eq!(window.get_analysis_key(), "Space");
+    let limit = rig.controller.borrow().pv_move_limit;
+    assert!(limit > 20, "enough moves for two rows: {limit}");
+
+    // The comment field is as high as in Classic, grows with its text up to a limit, and shrinks.
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(20)));
+    let field_height = |comment: &str| {
+        rig.dispatch(Action::SetComment(comment.to_owned()));
+        window.invoke_focus_comment_editor();
+        let field = side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE);
+        window.invoke_focus_main_keys();
+        field.expect("the comment field").height()
+    };
+    let sentence = "The knight goes back again, and nothing has changed on the board. ";
+    assert_eq!(field_height(""), 68);
+    assert_eq!(field_height(sentence), 68);
+    let grown = field_height(&sentence.repeat(6));
+    assert!((80..130).contains(&grown), "{grown}");
+    let limited = field_height(&sentence.repeat(30));
+    assert!((grown..=140).contains(&limited), "{limited}");
+    assert_eq!(field_height(&sentence.repeat(60)), limited);
+    assert_eq!(field_height(""), 68);
+
+    // Eight lines with different first moves, all longer than one row.
+    rig.dispatch(Action::ApplySmartPaste("1. e4 e5 *".to_owned()));
+    rig.dispatch(Action::FirstMove);
+    rig.dispatch(Action::ToggleAnalysis);
+    rig.ready(EngineKind::AlphaBeta);
+    let firsts = [
+        "a2a3", "a2a4", "b2b3", "d2d3", "e2e3", "f2f3", "g2g3", "h2h3",
+    ];
+    for (n, first) in (1..).zip(firsts) {
+        let rest = " g8f6 b1c3 f6g8 c3b1".repeat(6);
+        rig.output(&format!(
+            "info depth 9 multipv {n} score cp 0 pv {first}{rest}"
+        ));
+    }
+    assert_eq!(window.get_analysis_rows().row_count(), 8);
+    // Only the start position has lines. Left of the score, whose smoothed edges and those of other
+    // text can have any colour.
+    let first_line = || {
+        rig.dispatch(Action::FirstMove);
+        side_panel_box(window, FIRST_ENGINE_LINE, 6).expect("the first line")
+    };
+    // Moves up to the clicked one, after a click `x` px into the moves of a line and `y` px down.
+    let clicked = |line: PixelBox, x: u32, y: u32| -> Vec<String> {
+        rig.dispatch(Action::FirstMove);
+        settle();
+        click(window, line.left + 109 + x, line.top + y);
+        let controller = rig.controller.borrow();
+        let tree = controller.state.tree();
+        let path = tree.path_to_node(controller.state.current_node_id());
+        path.expect("path")
+            .iter()
+            .filter_map(|id| Some(tree.node(*id)?.incoming()?.san.clone()))
+            .collect()
+    };
+    let field_top = || {
+        window.invoke_focus_comment_editor();
+        let field =
+            side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE).expect("the comment field");
+        window.invoke_focus_main_keys();
+        assert!(field.height() >= 30, "{field:?}");
+        field.top
+    };
+
+    // Two rows for each line, and the second one goes on where the first one ends.
+    let line = first_line();
+    assert_eq!(line.height(), 42);
+    assert_eq!(clicked(line, 10, 10), ["a3"]);
+    let second_row = clicked(line, 10, 31);
+    assert!((8..25).contains(&second_row.len()), "{second_row:?}");
+    assert_eq!(clicked(line, 10, 42 + 10), ["a4"]);
+
+    // With statistics below each line, fewer lines fit, but the panel does not get higher.
+    let top = field_top();
+    rig.dispatch(Action::ToggleEngineStats);
+    assert_eq!(first_line().height(), 42 + 14);
+    rig.dispatch(Action::ToggleThreat);
+    window.set_status_banner_text("Message".into());
+    assert!(window.get_threat_active());
+    assert_eq!(field_top(), top);
+    rig.dispatch(Action::ClearThreat);
+    rig.dispatch(Action::ToggleEngineStats);
+
+    // Where there is room, all eight lines are shown at once.
+    resize(window, 1409.0, 1058.0);
+    let line = first_line();
+    assert_eq!(line.height(), 42);
+    assert!(field_top() > line.top + 8 * 42);
+    assert_eq!(clicked(line, 10, 7 * 42 + 10), ["h3"]);
+
+    // In the smallest window, lines have one row, two of them are shown, and the buttons for
+    // stepping stay in view, also below a message.
+    resize(window, 640.0, 420.0);
+    assert_eq!(window.get_engine_line_rows(), 1);
+    assert!(rig.controller.borrow().pv_move_limit < limit);
+    window.set_status_banner_text("".into());
+    let line = first_line();
+    assert_eq!(line.height(), 22);
+    assert!(field_top() > line.top + 2 * 22);
+    assert_eq!(clicked(line, 10, 22 + 10), ["a4"]);
+    window.set_status_banner_text("Message".into());
+    assert!(field_top() > line.top + 22);
+    rig.dispatch(Action::FirstMove);
+    let lower_card = LowerCard::paint(window).top;
+    // The middle one of five buttons, 28 px high and 6 px above the edge of the panel.
+    let middle = 640 - 8 - window.get_panel_width() as u32 / 2;
+    let before = rig.controller.borrow().state.current_node_id();
+    click(window, middle, lower_card - 8 - 7 - 14);
+    assert_ne!(rig.controller.borrow().state.current_node_id(), before);
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
+    let rig = EngineRig::new("low_area");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 700.0, 620.0);
+    window.invoke_menu_action("layout-nibbler".into());
+    let moves: String = (2..=40)
+        .map(|n| match n % 2 {
+            0 => format!("{n}. Nf3 {{ [%eval 0.3] }} Nh6 {{ [%eval 0.4] }} "),
+            _ => format!("{n}. Ng1 {{ [%eval 0.3] }} Ng8 {{ [%eval 0.4] }} "),
+        })
+        .collect();
+    rig.dispatch(Action::ApplySmartPaste(format!(
+        "1. e4 {{ [%eval 0.3] }} f6? {{ [%eval 1.5] Mistake. e5 was best. }} (1... e5) {moves}*"
+    )));
+    // The opening names are read in the background, so this test sets one itself.
+    window.set_opening_name("Some Opening".into());
+    rig.dispatch(Action::LastMove);
+    assert!(window.get_eval_graph().visible && window.get_report_visible());
+
+    // The graph is shown while two lines of moves fit below it, and both fit without it as well.
+    for (height, graph) in [
+        (0.0, true),
+        (174.0, true),
+        (173.0, false),
+        (110.0, false),
+        (174.0, true),
+    ] {
+        window.set_custom_bottom_height(height);
+        rig.dispatch(Action::FirstMove);
+        for step in 0..24 {
+            rig.dispatch(Action::NextMove);
+            if step % 8 > 1 {
+                continue;
+            }
+            let card = LowerCard::paint(window);
+            assert_eq!(card.has_graph(), graph, "{height}");
+            let shown = card.current_move().expect("in view");
+            assert_eq!(shown.height(), MOVE_HEIGHT, "{height}, step {step}");
+            // The edge of the strips above the moves.
+            let strips = if graph { 92 + 24 } else { 29 + 24 };
+            assert!(shown.top > card.top + strips, "{height}, step {step}");
+        }
+    }
+
+    // A low window shows no graph and gives the height to the board.
+    window.set_custom_bottom_height(0.0);
+    resize(window, 640.0, 420.0);
+    window.set_status_banner_text("".into());
+    let card = LowerCard::paint(window);
+    assert!(!card.has_graph() && card.current_move().is_some());
+    assert!(window.get_bottom_height() < 140.0);
+
+    // Black's side of the report is in the same line as White's, with its button.
+    let row = card.top + 1 + 5 + 9;
+    click(window, 9 + 30 + 250 + 250 - 17, row);
+    assert!(window.get_retry_active());
+
+    // The card of the session is beside the board, all of it, and nothing hints at the answer below.
+    for solution in [false, true] {
+        if solution {
+            rig.dispatch(Action::ShowRetrySolution);
+        }
+        let below = LowerCard::paint(window);
+        assert!(below.current_move().is_none() && !below.has_graph());
+        let card = side_panel_box(window, RETRY_CARD_BORDER, u32::MAX).expect("card");
+        assert!(card.bottom < below.top - 8 - 5, "{card:?} {}", below.top);
+        assert!(card.height() > 80, "{card:?}");
+        if solution {
+            click(window, card.right - 40, card.bottom - 26);
+            assert!(!window.get_retry_active(), "the button to leave");
+        }
+    }
+    assert!(LowerCard::paint(window).current_move().is_some());
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_move_list_lower_than_a_row_does_not_shift_while_stepping() {
+    let rig = EngineRig::new("lower_than_a_row");
+    let window = &rig.window;
+    window.show().expect("show");
+    resize(window, 640.0, 420.0);
+    // The names are read in the background and would take height at any moment.
+    rig.dispatch(Action::UpdatePreference(PreferenceUpdate::OpeningName {
+        show: false,
+        position: None,
+    }));
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(20)));
+    rig.dispatch(Action::FirstMove);
+    window.set_status_banner_text("".into());
+    LowerCard::paint(window);
+    let place = |action: Action| {
+        rig.dispatch(action);
+        LowerCard::paint(window);
+        let view = project_move_list(&rig.controller.borrow().state);
+        window.get_move_list_scroll_y() + view.active_scroll_target().0
+    };
+    let first = place(Action::NextMove);
+    assert!(first < 0.0, "the row is cut off at both edges: {first}");
+    for step in 0..30 {
+        assert_eq!(place(Action::NextMove), first, "step {step}");
+    }
+    for step in 0..30 {
+        assert_eq!(place(Action::PrevMove), first, "step {step} back");
+    }
     rig.controller.borrow_mut().stop_all_timers();
 }
 

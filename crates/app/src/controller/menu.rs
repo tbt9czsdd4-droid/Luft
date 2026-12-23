@@ -213,6 +213,7 @@ impl UiController {
 
     pub(super) fn sync_menu_shortcuts(&self, window: &MainWindow) {
         self.sync_menu(window);
+        window.set_analysis_key(self.analysis_key_label());
         // The card names the analysis key.
         self.sync_retry_card(window);
     }

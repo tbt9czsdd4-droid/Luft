@@ -108,6 +108,15 @@ impl UiController {
         }
     }
 
+    /// The key that starts the analysis, as shown to the user; empty without one.
+    pub(super) fn analysis_key_label(&self) -> SharedString {
+        self.keymap
+            .chord_for(&Action::ToggleAnalysis)
+            .map(|chord| chord.display_label(cfg!(target_os = "macos")))
+            .unwrap_or_default()
+            .into()
+    }
+
     /// Card in place of the engine lines and move list.
     pub(super) fn sync_retry_card(&self, window: &MainWindow) {
         let Some(session) = self.state.retry() else {
@@ -122,11 +131,6 @@ impl UiController {
             window.invoke_remember_move_scroll();
         }
         let card = project_retry_card(session, self.state.tree());
-        let next_key = self
-            .keymap
-            .chord_for(&Action::ToggleAnalysis)
-            .map(|chord| chord.display_label(cfg!(target_os = "macos")))
-            .unwrap_or_default();
         window.set_retry_card(RetryCard {
             title: SharedString::from(card.title),
             prompt: SharedString::from(card.prompt),
@@ -140,7 +144,7 @@ impl UiController {
             feedback: SharedString::from(card.feedback),
             solution: SharedString::from(card.solution),
             next_label: SharedString::from(card.next_label),
-            next_key: SharedString::from(next_key),
+            next_key: self.analysis_key_label(),
             is_open: session.accepts_answer(),
             is_finished: session.mistake().is_none(),
         });

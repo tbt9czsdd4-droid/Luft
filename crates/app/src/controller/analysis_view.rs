@@ -225,9 +225,10 @@ impl UiController {
         self.sync_line_preview(window);
     }
 
-    /// The side panel got wider or narrower: show as many line moves as now fit.
+    /// The side panel or the rows of an engine line changed: show as many line moves as now fit.
     pub(crate) fn on_side_panel_resized(&mut self, window: &MainWindow) {
-        let limit = pv_moves_for_panel_width(window.get_panel_width());
+        let limit = pv_moves_for_panel_width(window.get_panel_width())
+            * usize::try_from(window.get_engine_line_rows()).unwrap_or(1);
         if limit != self.pv_move_limit {
             self.pv_move_limit = limit;
             self.sync_analysis_view(window);

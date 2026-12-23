@@ -1175,6 +1175,8 @@ export component MainWindow inherits Window {
     in property <SideReportLine> report-black;
 
     // Retry session: the card hides everything that could give the answer away.
+    // Label of the key that starts the analysis, empty without one.
+    in property <string> analysis-key;
     in property <bool> retry-active: false;
     in property <RetryCard> retry-card;
     // Whether leaving the session shows the move from before it again, so that the move list goes
@@ -1435,6 +1437,9 @@ export component MainWindow inherits Window {
     changed panel-width => {
         root.side-panel-resized();
     }
+    changed engine-line-rows => {
+        root.side-panel-resized();
+    }
 
     property <length> content-height: Math.max(0px, key-handler.height);
     // The board and the side panel are two cards with a gap around and between them.
@@ -1451,7 +1456,7 @@ export component MainWindow inherits Window {
     // a low window temporarily limits `bottom-height`.
     in-out property <length> custom-bottom-height: 0px;
     property <length> min-bottom-height: 110px;
-    property <length> auto-bottom-height: Math.round(Math.max(150px, Math.min(340px, content-height * 0.32)) / 1px) * 1px;
+    property <length> auto-bottom-height: Math.round(Math.max(min-bottom-height, Math.min(340px, content-height * 0.32)) / 1px) * 1px;
     // Dragging the gap leaves room for a board of about 250 px.
     property <length> max-bottom-height: Math.max(auto-bottom-height, content-height - 330px);
     out property <length> bottom-height: !root.nibbler-layout ? 0px
@@ -1504,14 +1509,26 @@ export component MainWindow inherits Window {
         + coord-gutter;
     out property <length> board-y: pane-y + (top-height - board-size - coord-gutter) / 2;
     // Parts of `game-area` that come and go. Classic: below the moves, one under the other.
-    // Nibbler: side by side in a strip above the moves.
-    property <bool> graph-shown: root.eval-graph.visible && !root.retry-active;
+    // Nibbler: side by side in a strip above the moves; the graph gives way when fewer
+    // than two lines of moves would fit below it.
+    property <bool> graph-fits: !root.nibbler-layout || bottom-height >= 174px;
+    property <bool> graph-shown: root.eval-graph.visible && !root.retry-active && graph-fits;
     property <length> report-height: root.report-visible ? 43px : 0px;
     property <length> graph-height: !graph-shown ? 0px : root.nibbler-layout ? 90px : 100px;
-    property <length> strip-height: root.nibbler-layout && (graph-shown || root.report-visible) ? 92px : 0px;
+    property <length> strip-height: !root.nibbler-layout ? 0px : graph-shown ? 92px : root.report-visible ? 29px : 0px;
+    // Without the graph, the strip is only one line high, which both sides of the report share.
+    property <bool> report-in-one-line: root.nibbler-layout && !graph-shown;
     property <length> below-moves-height: root.nibbler-layout ? 0px : report-height + graph-height;
     property <length> strip-report-width: root.nibbler-layout && root.report-visible ? 270px : 0px;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
+
+    property <length> engine-stats-height: root.menu-show-engine-stats ? 14px : 0px;
+    // Text rows of an engine line. The Nibbler layout has two where three such lines fit beside the
+    // board together with everything else in the side panel.
+    out property <int> engine-line-rows: root.nibbler-layout && top-height >= 372px + 3 * engine-stats-height ? 2 : 1;
+
+    // A side panel this low needs every pixel.
+    property <bool> low-panel: root.nibbler-layout && top-height < 320px;
 
     // Row or line of the current move, and the height of the move list when it was last checked.
     property <float> current-row-y;
@@ -1524,6 +1541,9 @@ export component MainWindow inherits Window {
         root.known-list-height = move-scroll.visible-height;
         if (move-scroll.content-height <= move-scroll.visible-height) {
             move-scroll.content-y = 0px;
+        } else if (row-h * 1px > move-scroll.visible-height) {
+            // Aligned at its top and its bottom in turn, the row would shift with every step.
+            move-scroll.content-y = -Math.round(row-y + row-h / 2 - move-scroll.visible-height / 2px) * 1px;
         } else if (row-y * 1px < -move-scroll.content-y) {
             move-scroll.content-y = -(row-y * 1px);
         } else if ((row-y + row-h) * 1px > -move-scroll.content-y + move-scroll.visible-height) {
@@ -2565,13 +2585,22 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Analysis panel: engine status line + optional searchmoves filter pill + compact MultiPV stepper + ranked lines (scrolls past 6 rows).
+                // Analysis panel: engine status line + optional searchmoves filter pill + compact MultiPV stepper + ranked lines.
                 if root.engine-visible : analysis-panel := Rectangle {
-                    property <length> row-height: root.menu-show-engine-stats ? 36px : 22px;
-                    property <int> visible-rows: Math.max(1, Math.min(root.analysis-rows.length, 6));
+                    property <length> line-height: engine-line-rows == 2 ? 42px : 22px;
+                    property <length> row-height: line-height + engine-stats-height;
+                    // The other lines are reached by scrolling. The Nibbler layout shows all of them where
+                    // there is room, and at least one.
+                    property <int> most-rows: Math.max(1, root.nibbler-layout ? root.analysis-rows.length : Math.min(root.analysis-rows.length, 6));
+                    property <length> text-height: line-height / engine-line-rows;
                     property <length> threat-y: root.search-focus-active ? 53px : 27px;
                     property <length> list-y: 28px + (root.search-focus-active ? 26px : 0px) + (root.threat-active ? 26px : 0px);
-                    height: list-y + visible-rows * row-height + 6px;
+                    min-height: list-y + (root.nibbler-layout ? 1 : most-rows) * row-height + 6px;
+                    preferred-height: list-y + most-rows * row-height + 6px;
+                    max-height: self.preferred-height;
+                    // The list ends below a whole row of moves: so much of its last line is shown.
+                    property <length> list-room: self.height - list-y - 6px;
+                    property <length> last-line-room: Math.min(line-height, Math.mod(list-room, row-height));
                     background: UiColors.inset;
 
                     HorizontalLayout {
@@ -2683,7 +2712,7 @@ export component MainWindow inherits Window {
                         x: 0px;
                         y: list-y;
                         width: parent.width;
-                        height: visible-rows * row-height;
+                        height: Math.floor(list-room / row-height) * row-height + Math.floor(last-line-room / text-height) * text-height;
                         content-width: self.visible-width;
                         content-height: Math.max(self.visible-height, root.analysis-rows.length * row-height);
 
@@ -2755,14 +2784,19 @@ export component MainWindow inherits Window {
                                 x: 109px;
                                 y: 0px;
                                 width: parent.width - (root.batch-running ? 114px : 152px);
-                                height: 22px;
+                                height: line-height;
                                 clip: true;
 
-                                HorizontalLayout {
-                                    alignment: start;
+                                FlexboxLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    flex-wrap: engine-line-rows == 2 ? FlexboxLayoutWrap.wrap : FlexboxLayoutWrap.no-wrap;
+                                    cross-axis-line-alignment: start;
 
                                     for mv[move-index] in row.moves : Rectangle {
                                         width: move-text.preferred-width + 6px;
+                                        height: text-height;
                                         border-radius: 3px;
                                         background: move-touch.has-hover ? #3b4a60 : transparent;
 
@@ -2796,8 +2830,8 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // Fade out moves cut off at the panel edge.
-                                Rectangle {
+                                // Fade out moves cut off at the panel edge; a second row holds only whole ones.
+                                if engine-line-rows == 1 : Rectangle {
                                     x: parent.width - self.width;
                                     width: 18px;
                                     background: @linear-gradient(90deg, row-color.transparentize(100%) 0%, row-color 100%);
@@ -2880,7 +2914,7 @@ export component MainWindow inherits Window {
 
                             if root.menu-show-engine-stats : Text {
                                 x: 22px;
-                                y: 19px;
+                                y: line-height - 3px;
                                 width: parent.width - 30px;
                                 height: 14px;
                                 text: row.stats;
@@ -3151,19 +3185,51 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Empty place of `game-area`, which lies over it in the Classic layout.
+                // Empty place of `game-area`, which lies over it in the Classic layout. In the Nibbler
+                // layout, the height that the engine lines and the comment leave free.
                 game-slot := Rectangle {
-                    vertical-stretch: root.nibbler-layout && !root.retry-active ? 0 : 1;
+                    vertical-stretch: 1;
                     min-height: root.nibbler-layout ? 0px : moves-layout.min-height + below-moves-height;
+
+                    if root.nibbler-layout && !root.engine-visible && !root.retry-active && root.analysis-key != "" : Text {
+                        width: 100%;
+                        height: 100%;
+                        visible: game-slot.height >= 40px;
+                        text: "Press " + root.analysis-key + " to analyse this position";
+                        color: UiColors.text-hint;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.nibbler-layout && root.retry-active : RetryPanel {
+                        width: 100%;
+                        height: 100%;
+                        card: root.retry-card;
+                        next => {
+                            key-handler.focus();
+                            root.retry-continued();
+                        }
+                        leave => {
+                            key-handler.focus();
+                            root.retry-left();
+                        }
+                    }
                 }
 
                 // Node comment editor & quick NAG bar.
                 comment-panel := Rectangle {
                     visible: !root.retry-active;
-                    // Takes the height that is left in the Nibbler layout.
-                    vertical-stretch: root.nibbler-layout ? 1 : 0;
-                    min-height: root.retry-active ? 0px : root.nibbler-layout ? 70px : 108px;
-                    max-height: root.retry-active ? 0px : root.nibbler-layout ? pane-height : 108px;
+                    // In the Nibbler layout, it grows with its text; in a low window, it leaves the height
+                    // to the engine lines.
+                    min-height: root.retry-active ? 0px : root.nibbler-layout && engine-line-rows == 1 ? 70px : 108px;
+                    preferred-height: root.retry-active ? 0px
+                        : !root.nibbler-layout ? 108px
+                        : Math.max(
+                            engine-line-rows == 1 && root.engine-visible ? 70px : 108px,
+                            Math.min(top-height * 0.4, comment-input.preferred-height + 54px)
+                        );
+                    max-height: self.preferred-height;
                     background: #1f242c;
 
                     Divider {
@@ -3275,9 +3341,11 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Bottom navigation bar + keyboard hint footer; rounds the card's lower corners.
+                // Bottom navigation bar + keyboard hint footer; rounds the card's lower corners. In a
+                // low panel, it has no footer, and the card of a retry session takes its place.
                 Rectangle {
-                    height: 62px;
+                    visible: self.height > 0px;
+                    height: !low-panel ? 62px : root.retry-active ? 0px : 42px;
                     border-bottom-left-radius: pane-radius - 1px;
                     border-bottom-right-radius: pane-radius - 1px;
                     background: UiColors.panel;
@@ -3346,7 +3414,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        Text {
+                        if !low-panel : Text {
                             text: root.retry-active ? (root.retry-card.is-open ? "Play your answer on the board" : "")
                                 : "Arrows: nav/var · Alt+1–6: NAG · Right-click move: menu";
                             color: UiColors.text-hint;
@@ -3419,7 +3487,17 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                     }
 
-                    if root.retry-active : RetryPanel {
+                    if root.retry-active && root.nibbler-layout : Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "The moves are hidden until you leave the retry session.";
+                        color: UiColors.text-hint;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.retry-active && !root.nibbler-layout : RetryPanel {
                         width: parent.width;
                         height: parent.height;
                         card: root.retry-card;
@@ -3623,35 +3701,37 @@ export component MainWindow inherits Window {
             if root.report-visible : Rectangle {
                 x: 0px;
                 // The report has empty space only at its top, so the middle of the strip is lower.
-                y: root.nibbler-layout ? 22px : parent.height - graph-height - self.height;
-                width: root.nibbler-layout ? strip-report-width : parent.width;
-                height: report-height;
+                y: report-in-one-line ? 0px : root.nibbler-layout ? 22px : parent.height - graph-height - self.height;
+                width: root.nibbler-layout && graph-shown ? strip-report-width : parent.width;
+                height: report-in-one-line ? strip-height - 1px : report-height;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
 
                 if !root.nibbler-layout : Divider {
                     y: 0px;
                 }
 
-                VerticalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 6px;
+                property <length> side-width: report-in-one-line ? Math.min(250px, (self.width - 40px) / 2) : self.width - 20px;
 
-                    SideReportRow {
-                        report: root.report-white;
-                        is-white: true;
-                        retry => {
-                            key-handler.focus();
-                            root.retry-requested(true);
-                        }
+                SideReportRow {
+                    x: 10px;
+                    y: report-in-one-line ? 5px : 6px;
+                    width: side-width;
+                    report: root.report-white;
+                    is-white: true;
+                    retry => {
+                        key-handler.focus();
+                        root.retry-requested(true);
                     }
-                    SideReportRow {
-                        report: root.report-black;
-                        is-white: false;
-                        retry => {
-                            key-handler.focus();
-                            root.retry-requested(false);
-                        }
+                }
+                SideReportRow {
+                    x: report-in-one-line ? side-width + 30px : 10px;
+                    y: report-in-one-line ? 5px : 24px;
+                    width: side-width;
+                    report: root.report-black;
+                    is-white: false;
+                    retry => {
+                        key-handler.focus();
+                        root.retry-requested(false);
                     }
                 }
             }
