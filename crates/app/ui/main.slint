@@ -1007,6 +1007,45 @@ component SideReportRow inherits HorizontalLayout {
     }
 }
 
+// How both sides played: one under the other or, where there is room, side by side.
+component ReportPanel inherits Rectangle {
+    in property <SideReportLine> white;
+    in property <SideReportLine> black;
+    in property <bool> in-one-line;
+    in property <bool> top-divider: true;
+    callback retry(/* white */ bool);
+
+    property <length> side-width: root.in-one-line ? Math.min(250px, (self.width - 40px) / 2) : self.width - 20px;
+
+    height: root.in-one-line ? 28px : 43px;
+    background: UiColors.panel;
+
+    if root.top-divider : Divider {
+        y: 0px;
+    }
+
+    SideReportRow {
+        x: 10px;
+        y: root.in-one-line ? 5px : 6px;
+        width: side-width;
+        report: root.white;
+        is-white: true;
+        retry => {
+            root.retry(true);
+        }
+    }
+    SideReportRow {
+        x: root.in-one-line ? side-width + 30px : 10px;
+        y: root.in-one-line ? 5px : 24px;
+        width: side-width;
+        report: root.black;
+        is-white: false;
+        retry => {
+            root.retry(false);
+        }
+    }
+}
+
 // Card of a retry session in place of the engine lines and move list.
 component RetryPanel inherits Rectangle {
     in property <RetryCard> card;
@@ -1509,23 +1548,26 @@ export component MainWindow inherits Window {
         + coord-gutter;
     out property <length> board-y: pane-y + (top-height - board-size - coord-gutter) / 2;
     // Parts of `game-area` that come and go. Classic: below the moves, one under the other.
-    // Nibbler: side by side in a strip above the moves; the graph gives way when fewer
-    // than two lines of moves would fit below it.
-    property <bool> graph-fits: !root.nibbler-layout || bottom-height >= 174px;
+    // Nibbler: in a strip above the moves; the graph gives way when fewer than two lines of moves
+    // would fit below it.
+    property <bool> graph-fits: !root.nibbler-layout || bottom-height - strip-report-height >= 174px;
     property <bool> graph-shown: root.eval-graph.visible && !root.retry-active && graph-fits;
-    property <length> report-height: root.report-visible ? 43px : 0px;
     property <length> graph-height: !graph-shown ? 0px : root.nibbler-layout ? 90px : 100px;
-    property <length> strip-height: !root.nibbler-layout ? 0px : graph-shown ? 92px : root.report-visible ? 29px : 0px;
-    // Without the graph, the strip is only one line high, which both sides of the report share.
-    property <bool> report-in-one-line: root.nibbler-layout && !graph-shown;
-    property <length> below-moves-height: root.nibbler-layout ? 0px : report-height + graph-height;
-    property <length> strip-report-width: root.nibbler-layout && root.report-visible ? 270px : 0px;
+    property <length> below-moves-height: root.nibbler-layout ? 0px : (root.report-visible ? 43px : 0px) + graph-height;
+    property <length> strip-height: strip-report-height + (root.nibbler-layout && graph-shown ? 92px : 0px);
+    // The Nibbler layout has the report beside the board, above the comment, unless the side panel
+    // is too low for it. Then it is one line of the strip.
+    property <bool> side-report-in-one-line: panel-width >= 480px;
+    property <length> side-report-height: side-report-in-one-line ? 28px : 43px;
+    property <bool> report-beside-board: root.nibbler-layout && top-height >= 312px + side-report-height + engine-stats-height;
+    property <length> strip-report-height: root.nibbler-layout && root.report-visible && !report-beside-board ? 29px : 0px;
     property <length> coord-font-size: Math.max(10px, Math.floor(square-size * 0.16 / 1px) * 1px);
 
     property <length> engine-stats-height: root.menu-show-engine-stats ? 14px : 0px;
     // Text rows of an engine line. The Nibbler layout has two where three such lines fit beside the
     // board together with everything else in the side panel.
-    out property <int> engine-line-rows: root.nibbler-layout && top-height >= 372px + 3 * engine-stats-height ? 2 : 1;
+    out property <int> engine-line-rows: root.nibbler-layout
+        && top-height >= 372px + 3 * engine-stats-height + (root.report-visible ? side-report-height : 0px) ? 2 : 1;
 
     // A side panel this low needs every pixel.
     property <bool> low-panel: root.nibbler-layout && top-height < 320px;
@@ -3217,6 +3259,17 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // How both sides played, in the Nibbler layout.
+                if root.report-visible && report-beside-board : ReportPanel {
+                    white: root.report-white;
+                    black: root.report-black;
+                    in-one-line: side-report-in-one-line;
+                    retry(white) => {
+                        key-handler.focus();
+                        root.retry-requested(white);
+                    }
+                }
+
                 // Node comment editor & quick NAG bar.
                 comment-panel := Rectangle {
                     visible: !root.retry-active;
@@ -3698,50 +3751,28 @@ export component MainWindow inherits Window {
             }
 
             // How both sides played, once the whole game is evaluated.
-            if root.report-visible : Rectangle {
+            if root.report-visible && !report-beside-board : ReportPanel {
                 x: 0px;
-                // The report has empty space only at its top, so the middle of the strip is lower.
-                y: report-in-one-line ? 0px : root.nibbler-layout ? 22px : parent.height - graph-height - self.height;
-                width: root.nibbler-layout && graph-shown ? strip-report-width : parent.width;
-                height: report-in-one-line ? strip-height - 1px : report-height;
+                y: root.nibbler-layout ? strip-height - 1px - self.height : parent.height - graph-height - self.height;
+                width: parent.width;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
-
-                if !root.nibbler-layout : Divider {
-                    y: 0px;
-                }
-
-                property <length> side-width: report-in-one-line ? Math.min(250px, (self.width - 40px) / 2) : self.width - 20px;
-
-                SideReportRow {
-                    x: 10px;
-                    y: report-in-one-line ? 5px : 6px;
-                    width: side-width;
-                    report: root.report-white;
-                    is-white: true;
-                    retry => {
-                        key-handler.focus();
-                        root.retry-requested(true);
-                    }
-                }
-                SideReportRow {
-                    x: report-in-one-line ? side-width + 30px : 10px;
-                    y: report-in-one-line ? 5px : 24px;
-                    width: side-width;
-                    report: root.report-black;
-                    is-white: false;
-                    retry => {
-                        key-handler.focus();
-                        root.retry-requested(false);
-                    }
+                in-one-line: root.nibbler-layout;
+                // At the upper edge of the card, a line would cross its round corners.
+                top-divider: !root.nibbler-layout || graph-shown;
+                white: root.report-white;
+                black: root.report-black;
+                retry(white) => {
+                    key-handler.focus();
+                    root.retry-requested(white);
                 }
             }
 
             // Clickable move-number vs evaluation (`E`) graph across the main line. Hidden like the
             // evaluation bar during a retry session, as it shows the same evaluation.
             if graph-shown : eval-graph-panel := Rectangle {
-                x: strip-report-width;
+                x: 0px;
                 y: root.nibbler-layout ? 0px : parent.height - self.height;
-                width: parent.width - strip-report-width;
+                width: parent.width;
                 height: graph-height;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
 

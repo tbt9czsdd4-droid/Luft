@@ -1234,7 +1234,7 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
             let shown = card.current_move().expect("in view");
             assert_eq!(shown.height(), MOVE_HEIGHT, "{height}, step {step}");
             // The edge of the strips above the moves.
-            let strips = if graph { 92 + 24 } else { 29 + 24 };
+            let strips = if graph { 92 + 24 } else { 24 };
             assert!(shown.top > card.top + strips, "{height}, step {step}");
         }
     }
@@ -1268,6 +1268,110 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
         }
     }
     assert!(LowerCard::paint(window).current_move().is_some());
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() {
+    let rig = EngineRig::new("report_beside_board");
+    let window = &rig.window;
+    window.show().expect("show");
+    window.invoke_menu_action("layout-nibbler".into());
+    rig.dispatch(Action::UpdatePreference(PreferenceUpdate::OpeningName {
+        show: false,
+        position: None,
+    }));
+    rig.dispatch(Action::ApplySmartPaste(
+        "1. e4 { [%eval 0.3] } f6? { [%eval 1.5] } (1... e5) \
+         2. a4? { [%eval 0.1] } (2. d4) e5 { [%eval 0.2] } *"
+            .to_owned(),
+    ));
+    rig.dispatch(Action::FirstMove);
+    rig.dispatch(Action::NextMove);
+    assert!(window.get_report_visible());
+    // Everything that takes height beside the board.
+    rig.dispatch(Action::ToggleAnalysis);
+    rig.ready(EngineKind::AlphaBeta);
+    rig.output("info depth 9 multipv 1 score cp 0 pv e7e5 d2d4");
+    rig.dispatch(Action::ExcludeTopSearchMove);
+    rig.dispatch(Action::ToggleThreat);
+
+    // Height of the strips above the moves (graph: 92 px, report: 29 px), after checking that the
+    // buttons for stepping are at the edge of the panel and not pushed under the lower card.
+    let strips = || {
+        window.set_status_banner_text("Message".into());
+        window.invoke_focus_comment_editor();
+        let field = side_panel_box(window, FOCUSED_FIELD_BORDER, FIELD_EDGE).expect("the field");
+        window.invoke_focus_main_keys();
+        let card = LowerCard::paint(window);
+        assert!(window.get_threat_active() && window.get_search_focus_active());
+        assert_eq!(card.top - field.bottom, 8 + 1 + 62 + 8 + 1);
+        card.current_move().expect("the current move").top - card.top - 5
+    };
+    for (width, height, expected) in [
+        (1020.0, 560.0, 29),
+        (1020.0, 570.0, 0),
+        (1020.0, 590.0, 92),
+        (1020.0, 620.0, 92),
+        (1020.0, 680.0, 92),
+        (640.0, 580.0, 29),
+        (640.0, 590.0, 92),
+        (640.0, 670.0, 92),
+    ] {
+        resize(window, width, height);
+        assert_eq!(strips(), expected, "{width} x {height}");
+    }
+    rig.dispatch(Action::ToggleEngineStats);
+    for (width, height, expected) in [
+        (1020.0, 580.0, 29),
+        (1020.0, 590.0, 92),
+        (640.0, 610.0, 92),
+        (1020.0, 720.0, 92),
+    ] {
+        resize(window, width, height);
+        assert_eq!(strips(), expected, "{width} x {height} with statistics");
+    }
+    rig.dispatch(Action::ToggleEngineStats);
+    rig.dispatch(Action::ToggleAnalysis);
+
+    // Both buttons work: side by side, one under the other, and below the graph when the lower area
+    // leaves no room beside the board.
+    let retried = |x: u32, y: u32| {
+        click(window, x, y);
+        assert!(window.get_retry_active(), "no button at {x}, {y}");
+        let prompt = window.get_retry_card().prompt;
+        window.invoke_retry_left();
+        assert!(!window.get_retry_active());
+        prompt
+    };
+    let for_white = "You played 2. a4. Find a better move.";
+    let for_black = "You played 1... f6. Find a better move.";
+    for (width, in_one_line) in [(1020.0, true), (640.0, false)] {
+        resize(window, width, 700.0);
+        let panel = window.get_panel_width() as u32;
+        let left = width as u32 - 8 - panel;
+        let comment = LowerCard::paint(window).top - 8 - 1 - 62 - 108;
+        let (white, black) = if in_one_line {
+            let row = comment - 14;
+            let side = 250.min((panel - 2 - 40) / 2);
+            (
+                (left + 11 + side - 17, row),
+                (left + 31 + 2 * side - 17, row),
+            )
+        } else {
+            let button = left + panel - 11 - 17;
+            ((button, comment - 28), (button, comment - 10))
+        };
+        assert_eq!(retried(white.0, white.1), for_white, "{width}");
+        assert_eq!(retried(black.0, black.1), for_black, "{width}");
+    }
+    resize(window, 1020.0, 700.0);
+    window.set_custom_bottom_height(10_000.0);
+    let card = LowerCard::paint(window);
+    assert!(card.has_graph());
+    let row = card.top + 1 + 92 + 5 + 9;
+    assert_eq!(retried(9 + 10 + 250 - 17, row), for_white);
+    assert_eq!(retried(9 + 30 + 250 + 250 - 17, row), for_black);
     rig.controller.borrow_mut().stop_all_timers();
 }
 
