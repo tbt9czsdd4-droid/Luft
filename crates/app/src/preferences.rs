@@ -448,8 +448,9 @@ pub fn parse_visit_share_percent_input(input: &str) -> Option<f64> {
 /// Whether UCI option `name` is a GUI-managed `UCI_*` option hidden from Preferences.
 #[must_use]
 pub fn is_hidden_uci_option(name: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("uci_")
+    name.trim()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("uci_"))
 }
 
 /// Clone `identity` with its [`luft_core::EngineKind`] adjusted for `profile.kind`.
@@ -824,9 +825,17 @@ pub fn parse_engine_node_limit(input: &str) -> Result<Option<u64>, String> {
     parse_node_limit(trimmed)
 }
 
-/// Split a shell-like argument string into `Vec<String>` (supporting single/double quotes and
-/// backslash escapes inside double quotes or unquoted text).
+/// Split a shell-like argument string into `Vec<String>` (supporting single and double quotes).
+///
+/// A backslash is an ordinary character, so Windows paths can be typed as they are. Only before a
+/// space or a quote it escapes that character, as in a shell. This exception does not apply on
+/// Windows, where a directory can end in a backslash (`C:\nets\ --threads=4`).
 pub fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
+    split_cli_args(input, !cfg!(windows))
+}
+
+/// [`parse_cli_args`] for either kind of system, so that tests cover both everywhere.
+fn split_cli_args(input: &str, backslash_escapes: bool) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -845,12 +854,8 @@ pub fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
             Some('"') => {
                 if ch == '"' {
                     quote = None;
-                } else if ch == '\\'
-                    && let Some(&next) = chars.peek()
-                    && (next == '"' || next == '\\')
-                {
-                    chars.next();
-                    current.push(next);
+                } else if ch == '\\' && backslash_escapes {
+                    current.push(chars.next_if_eq(&'"').unwrap_or(ch));
                 } else {
                     current.push(ch);
                 }
@@ -866,13 +871,10 @@ pub fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
                     quote = Some(ch);
                     in_token = true;
                 }
-                '\\' => {
+                '\\' if backslash_escapes => {
                     in_token = true;
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    } else {
-                        current.push('\\');
-                    }
+                    let escaped = chars.next_if(|&c| c.is_whitespace() || c == '"' || c == '\'');
+                    current.push(escaped.unwrap_or(ch));
                 }
                 _ => {
                     in_token = true;
@@ -892,20 +894,20 @@ pub fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// Format CLI arguments back into a single editable line, quoting args containing whitespace or quotes.
+/// Format CLI arguments as a single editable line that [`parse_cli_args`] splits into the same
+/// arguments again.
 #[must_use]
 pub fn format_cli_args(args: &[String]) -> String {
     args.iter()
         .map(|arg| {
-            let needs_quotes = arg.is_empty()
-                || arg
-                    .chars()
-                    .any(|c| c.is_whitespace() || c == '"' || c == '\'');
-            if !needs_quotes {
-                arg.clone()
+            if arg.contains('"') || arg.ends_with('\\') {
+                // Nothing is an escape in single quotes, not even a final backslash. A single quote
+                // itself goes into double quotes in between.
+                format!("'{}'", arg.replace('\'', r#"'"'"'"#))
+            } else if arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c == '\'') {
+                format!("\"{arg}\"")
             } else {
-                let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("\"{escaped}\"")
+                arg.clone()
             }
         })
         .collect::<Vec<_>>()
@@ -1060,6 +1062,78 @@ mod tests {
         assert_eq!(piece_set_display_name("mpchess"), "MPChess");
         assert_eq!(piece_set_display_name("rhosgfx"), "RhosGFX");
         assert_eq!(piece_set_display_name("my_custom_set"), "My Custom Set");
+    }
+
+    #[test]
+    fn uci_prefix_check_accepts_names_in_any_script() {
+        for name in ["UCI_Elo", " uci_ShowWDL "] {
+            assert!(is_hidden_uci_option(name), "{name}");
+        }
+        for name in ["", "UCI", "Threads", "线程数量", "UCI线程", "Größe"] {
+            assert!(!is_hidden_uci_option(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn shown_cli_args_parse_back_on_every_system() {
+        // Every text of up to four characters, with all characters that have a meaning.
+        let mut texts = vec![String::new()];
+        let mut longest = texts.clone();
+        for _ in 0..4 {
+            longest = longest
+                .iter()
+                .flat_map(|text| ['a', ' ', '\\', '"', '\''].map(|c| format!("{text}{c}")))
+                .collect();
+            texts.extend_from_slice(&longest);
+        }
+        for text in texts {
+            let args = [text.clone(), text.clone(), "b".to_owned(), text];
+            let shown = format_cli_args(&args);
+            for backslash_escapes in [false, true] {
+                assert_eq!(
+                    split_cli_args(&shown, backslash_escapes).as_deref(),
+                    Ok(&args[..]),
+                    "{shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_windows_paths_keep_their_backslashes() {
+        let check = |typed: &str, arg: &str, backslash_escapes: bool| {
+            assert_eq!(
+                split_cli_args(&format!("{typed} --next"), backslash_escapes),
+                Ok(vec![arg.to_owned(), "--next".to_owned()]),
+                "{typed}"
+            );
+        };
+        for (typed, arg) in [
+            (r"C:\nets\a.pb.gz", r"C:\nets\a.pb.gz"),
+            (r"--w=\\nas\nets\a.pb", r"--w=\\nas\nets\a.pb"),
+            (r#"--w="C:\my nets\a.pb""#, r"--w=C:\my nets\a.pb"),
+            (r#""\\nas\my nets\a.pb""#, r"\\nas\my nets\a.pb"),
+            (r"'\\nas\my nets\a.pb'", r"\\nas\my nets\a.pb"),
+        ] {
+            check(typed, arg, false);
+            check(typed, arg, true);
+        }
+
+        // Before a space or a quote, Windows and a shell differ.
+        for (typed, arg) in [
+            (r"C:\tb\", r"C:\tb\"),
+            (r#""C:\my tb\""#, r"C:\my tb\"),
+            (r#"C:\"my tb"\wdl"#, r"C:\my tb\wdl"),
+        ] {
+            check(typed, arg, false);
+        }
+        for (typed, arg) in [
+            (r"/my\ nets/a.pb", "/my nets/a.pb"),
+            (r#"it\'s\"x\""#, r#"it's"x""#),
+            (r#""say \"hi\"""#, r#"say "hi""#),
+        ] {
+            check(typed, arg, true);
+        }
     }
 
     #[test]

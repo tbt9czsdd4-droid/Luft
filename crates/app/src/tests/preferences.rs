@@ -914,3 +914,102 @@ fn dynamic_uci_options_probe_widgets_filter_reset_and_direct_keyboard_entry() {
 
     let _ = std::fs::remove_file(&config_path);
 }
+
+/// Controller and both windows, using a `config.toml` with this text in `dir`.
+fn open_preferences(
+    dir: &Path,
+    config: &str,
+) -> (Rc<RefCell<UiController>>, MainWindow, PreferencesWindow) {
+    init_headless_slint_platform();
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, config).expect("write config");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::load_from_path(config_path),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::default(),
+            events: Rc::default(),
+        }),
+    )));
+    let window = MainWindow::new().expect("MainWindow");
+    let pref = PreferencesWindow::new().expect("PreferencesWindow");
+    controller.borrow_mut().sync_all(&window);
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_preferences_callbacks(&window, &pref, Rc::clone(&controller));
+    (controller, window, pref)
+}
+
+#[test]
+fn engine_options_with_names_in_any_script_are_listed() {
+    let dir = make_temp_test_dir("option_names");
+    let (controller, _window, pref) = open_preferences(
+        &dir,
+        "version = 1\n\n[[engines]]\nid = \"a\"\npath = \"/opt/engine\"\n",
+    );
+    controller.borrow_mut().probe_cache.insert(
+        EngineProbeKey {
+            path: "/opt/engine".into(),
+            args: Vec::new(),
+        },
+        EngineProbeState::Ready(EngineIdentity {
+            pid: 1,
+            name: Some("Engine".to_owned()),
+            author: None,
+            kind: EngineKind::AlphaBeta,
+            options: ["线程数量", "UCI_Elo"]
+                .map(|name| luft_engine::UciOption {
+                    name: name.to_owned(),
+                    kind: UciOptionKind::Check {
+                        default: Some(false),
+                    },
+                })
+                .to_vec(),
+            show_hidden: false,
+            skipped_options: Vec::new(),
+        }),
+    );
+    controller
+        .borrow_mut()
+        .sync_engine_preferences(&pref, false);
+    let names: Vec<_> = pref
+        .get_engine_uci_options()
+        .iter()
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(names, ["线程数量"]);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn engine_arguments_change_only_when_they_are_edited() {
+    let dir = make_temp_test_dir("engine_args");
+    let config = r#"version = 1
+
+[[engines]]
+id = "lc0"
+name = "Lc0"
+args = ['--weights=C:\lc0\nets\big.pb.gz', '\\server\my nets', 'C:\tb\', 'say "hi"', "it's"]
+"#;
+    let (controller, _window, pref) = open_preferences(&dir, config);
+    let on_disk = || std::fs::read_to_string(dir.join("config.toml")).expect("read config");
+    let args = || controller.borrow().config.config().engines[0].args.clone();
+    assert_eq!(args().len(), 5);
+
+    // Leaving the field submits the text that it shows.
+    pref.invoke_engine_args_submitted(pref.get_engine_args_text());
+    assert_eq!(pref.get_engine_args_error().as_str(), "");
+    assert_eq!(on_disk(), config);
+
+    // A typed network path is saved and shown as typed, also after leaving the field again.
+    let typed = r"--weights=\\server\nets\big.pb.gz";
+    pref.invoke_engine_args_submitted(typed.into());
+    assert_eq!(pref.get_engine_args_text().as_str(), typed);
+    let saved = on_disk();
+    pref.invoke_engine_args_submitted(pref.get_engine_args_text());
+    assert_eq!(args(), [typed]);
+    assert_eq!(on_disk(), saved);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

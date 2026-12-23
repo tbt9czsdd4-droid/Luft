@@ -1,13 +1,13 @@
-# Handoff: 2026-12-23, M20 planned, v0.1.13
+# Handoff: 2026-12-23, M20.1 done, v0.1.13
 
 ## State
-- Milestone: **M20: Fix and Slim Down**, planned from a full code audit; the user accepted its recommendations (`DECISIONS.md`, "M20 plan"). No task is started.
-- Release: **v0.1.13** (M19) is out. M19 is complete and reviewed by the user.
-- Build and tests: green (479 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
+- Milestone: **M20: Fix and Slim Down**, planned from a full code audit (`DECISIONS.md`, "M20 plan"). Done: M20.1.
+- Release: **v0.1.13** (M19) is out. M20.1 is committed but not pushed.
+- Build and tests: green (484 passed, 8 ignored). **Gotcha:** `~/.local/share/luft/assets` (an installed copy without `icons/`) shadows the repo assets during `cargo test`; always pass `LUFT_ASSETS_DIR=$PWD/assets`.
 
 ## Next
-- **M20.1**: two crashes on multi-byte characters, and lost backslashes in engine arguments.
-- The audit reproduced them through `UiController`, which also suits the tests: dispatch `Action::ApplySmartPaste("https://lichess.org/study/éabc")`; put an identity with a Chinese option name into `probe_cache` and call `sync_engine_preferences`; call `invoke_engine_args_submitted` with the text the field already shows and compare `config.toml`.
+- **M20.2**: a readable menu bar on light desktops, the current move staying visible when the engine starts, and no console window on Windows.
+- The menu bug shows in a headless run (see below): `take_screenshot` of the main window has black menu titles on a dark bar.
 
 ## For M20
 - The chess and engine code needs no cleanup. Repetition sits in `crates/app/ui/*.slint` (41% of lines) and `crates/app/src/wiring/`.
@@ -16,7 +16,7 @@
 
 ## Open issues and gotchas
 - `cargo clippy --all-targets` covers only `crates/app` (M20.12).
-- For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`; the MCP tools `take_screenshot`, `dispatch_key_event`, and `drag_element` work there. Its menu bar shows the light-theme bug of M20.2.
+- For UI checks without a compositor: build with `--features dev-mcp`, then run with `SLINT_BACKEND=headless SLINT_MCP_PORT=<port>` and a temporary `LUFT_CONFIG`. It speaks JSON-RPC at `http://127.0.0.1:<port>/mcp`; `take_screenshot`, `click_element`, `dispatch_key_event`, `dispatch_pointer_scroll`, and `drag_element` work there. Rows further down a page exist only once they are scrolled into view.
 - `/tmp` is a RAM disk with a quota: put large comparison builds into `target/`.
 - Tests must not search the real computer: `UiController::with_sinks` uses `NoEngineFinder`; script one with `with_engine_finder`.
 - Git on Windows checks fixtures out with CRLF: tests must not search them for `\n`. Reproduce with `git clone -c core.autocrlf=true`.
@@ -27,6 +27,6 @@
 - Deferred ideas: narrow-panel stats elision, scoresheet OCR.
 
 ## How to run
-- Fastest full test run: build with `cargo test --workspace --no-run`, then start the crates (and each `luft-vision` test file) in parallel.
+- Fastest full check (about 30 s): build with `cargo test --workspace --no-run`, then start the test binaries (each `luft-vision` test file is one) and Clippy in parallel.
 - `LUFT_ASSETS_DIR=$PWD/assets ./scripts/check.sh`
 - `cargo run --release -- tests/fixtures/lichess_study.pgn`

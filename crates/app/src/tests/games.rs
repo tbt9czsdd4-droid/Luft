@@ -100,12 +100,21 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     );
 
     // 2. Smart Paste of an unsupported URL shows clear error suggesting PGN paste without network call.
-    *clipboard_content.borrow_mut() = Some("https://example.org/chess/42".to_string());
-    window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
-    assert!(!window.get_link_import_running());
-    assert_eq!(link_requests.borrow().len(), 1);
-    assert!(window.get_status_banner_is_error());
-    assert!(window.get_status_banner_text().as_str().contains("PGN"));
+    for (url, named) in [
+        ("https://example.org/chess/42", "example.org"),
+        ("https://lichess.org/study/éabc", "éabc"),
+    ] {
+        *clipboard_content.borrow_mut() = Some(url.to_string());
+        window.invoke_menu_action(SharedString::from(MenuCommand::SmartPaste.as_id()));
+        assert!(!window.get_link_import_running());
+        assert_eq!(link_requests.borrow().len(), 1);
+        assert!(window.get_status_banner_is_error());
+        let message = window.get_status_banner_text();
+        assert!(
+            message.contains(named) && message.contains("PGN"),
+            "{message}"
+        );
+    }
 
     // 3. File -> Import from Link... dialog: Paste, invalid URL validation, then valid study chapter link.
     window.invoke_menu_action(SharedString::from(MenuCommand::ImportLink.as_id()));

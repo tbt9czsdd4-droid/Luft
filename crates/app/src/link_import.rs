@@ -462,10 +462,10 @@ fn parse_lichess_game_segments(
 }
 
 fn strip_pgn_suffix(segment: &str) -> &str {
-    if segment.len() > 4 && segment[segment.len() - 4..].eq_ignore_ascii_case(".pgn") {
-        &segment[..segment.len() - 4]
-    } else {
-        segment
+    let stem_len = segment.len().saturating_sub(4);
+    match segment.get(stem_len..) {
+        Some(suffix) if stem_len > 0 && suffix.eq_ignore_ascii_case(".pgn") => &segment[..stem_len],
+        _ => segment,
     }
 }
 
@@ -1034,6 +1034,10 @@ mod tests {
             "https://lichess.org/study/all/hot",
             "https://lichess.org/study/XyZ98765/short",
             "https://lichess.org/broadcast/world-cup/round-1/AbCdEfGh",
+            // The fourth byte from the end lies inside a character.
+            "https://lichess.org/study/éabc",
+            "https://lichess.org/study/XyZ98765/éabc",
+            "https://lichess.org/game/export/éabc",
         ] {
             let err = parse_chess_url(bad_lichess).expect_err("must fail");
             assert!(
