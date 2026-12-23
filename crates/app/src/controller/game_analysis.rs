@@ -289,7 +289,7 @@ impl UiController {
                 match BatchCoordinator::for_main_line(self.state.tree(), batch_options) {
                     Ok(coord) => coord,
                     Err(err) => {
-                        Self::set_status_banner(window, &err.to_string(), true);
+                        self.set_banner(window, &err.to_string(), true);
                         self.sync_menu(window);
                         return;
                     }
@@ -341,7 +341,7 @@ impl UiController {
                 Err(err) => {
                     let msg = format!("Failed to start game analysis: {err}");
                     eprintln!("luft: {msg}");
-                    Self::set_status_banner(window, &msg, true);
+                    self.set_banner(window, &msg, true);
                     self.sync_menu(window);
                     return;
                 }
@@ -364,7 +364,7 @@ impl UiController {
 
         // Batch output always follows the normal repaint pace.
         self.engine_throttle.forget_first_result();
-        Self::clear_status_banner(window);
+        self.clear_banner(window);
         self.sync_batch_progress(window);
         self.sync_menu(window);
         self.sync_analysis_view(window);

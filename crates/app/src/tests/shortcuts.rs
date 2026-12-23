@@ -64,6 +64,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
         window: Rc::clone(&sw_window),
     }));
 
+    let config_dir = make_temp_test_dir("shortcuts");
     let dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("cburnett directory must exist");
     let pieces = load_piece_images(&dir).expect("cburnett SVGs must load");
     let copied = Rc::new(RefCell::new(Vec::new()));
@@ -76,7 +77,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
     let controller = Rc::new(RefCell::new(
         UiController::with_sinks(
             pieces,
-            ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
+            ConfigStore::load_from_path(config_dir.join("config.toml")),
             Box::new(RecordingClipboard {
                 writes: Rc::clone(&copied),
                 next_read: Rc::clone(&clipboard_content),
@@ -562,6 +563,7 @@ fn menubar_and_keyboard_shortcuts_dispatch_once_and_sync_menu_state() {
             .contains("Invalid config")
     );
     let _ = std::fs::remove_file(&broken_path);
+    let _ = std::fs::remove_dir_all(config_dir);
 }
 
 #[test]
@@ -849,9 +851,10 @@ fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
         window: Rc::clone(&sw_window),
     }));
 
+    let config_dir = make_temp_test_dir("mistake_jumps");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
+        ConfigStore::load_from_path(config_dir.join("config.toml")),
         Box::new(RecordingClipboard {
             writes: Rc::new(RefCell::new(Vec::new())),
             next_read: Rc::new(RefCell::new(None)),
@@ -922,10 +925,13 @@ fn headless_mistake_jumps_from_keyboard_and_menu_with_status_notes() {
     press_shift_m();
     assert_eq!(current_san().as_deref(), Some("e5"));
     assert_eq!(banner(), "");
-    UiController::set_status_banner(&window, "Saved game.pgn", false);
+    controller
+        .borrow_mut()
+        .set_banner(&window, "Saved game.pgn", false);
     window.invoke_menu_action("next-mistake".into());
     assert_eq!(current_san().as_deref(), Some("Nd4"));
     assert_eq!(banner(), "Saved game.pgn");
     window.invoke_menu_action("prev-mistake".into());
     assert_eq!(current_san().as_deref(), Some("e5"));
+    let _ = std::fs::remove_dir_all(config_dir);
 }

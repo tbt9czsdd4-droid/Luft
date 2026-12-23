@@ -7,6 +7,7 @@ compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in r
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -75,7 +76,7 @@ struct LoadedAssetCatalog {
 }
 
 /// Log startup asset warnings and add them to the status banner (after any config warning).
-fn show_startup_warnings(window: &MainWindow, warnings: &[String]) {
+fn show_startup_warnings(controller: &mut UiController, window: &MainWindow, warnings: &[String]) {
     if warnings.is_empty() {
         return;
     }
@@ -89,7 +90,7 @@ fn show_startup_warnings(window: &MainWindow, warnings: &[String]) {
     } else {
         format!("{existing} | {assets}")
     };
-    UiController::set_status_banner(window, &text, true);
+    controller.set_banner(window, &text, true);
 }
 
 /// Clipboard read/write sink abstracted for deterministic headless testing.
@@ -526,6 +527,8 @@ struct UiController {
     engine_log_model_initialized: bool,
     /// Optional quick action attached to the current status/error banner.
     banner_action: Option<BannerAction>,
+    /// On-demand one-shot timer that hides a message which needs no answer.
+    banner_timer: Option<Timer>,
     analysis: AnalysisCache,
     /// Present while `engine` was started only for the running retry session: takes its results,
     /// so that `analysis` stays as it was, and marks the engine to be shut down afterwards.
@@ -639,6 +642,11 @@ fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {
 
 fn main() -> Result<()> {
     let startup_args = parse_startup_args(std::env::args_os().skip(1));
+    if let Some(text) = startup_args.print {
+        // The reader may be gone already, as in `luft --help | head -1`.
+        let _ = writeln!(std::io::stdout(), "{text}");
+        return Ok(());
+    }
     for warning in &startup_args.warnings {
         eprintln!("luft: {warning}");
     }
@@ -674,7 +682,7 @@ fn main() -> Result<()> {
     controller
         .borrow_mut()
         .set_active_theme(theme, theme_texture);
-    show_startup_warnings(&window, &asset_warnings);
+    show_startup_warnings(&mut controller.borrow_mut(), &window, &asset_warnings);
 
     // All background, engine, window-resize, and animation timers are started strictly on demand
     // and stopped when idle for true zero-idle wakeups.

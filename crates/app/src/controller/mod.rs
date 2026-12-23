@@ -60,6 +60,8 @@ pub(crate) use preferences::{
     ENGINE_NODE_LIMIT_PRESETS, LC0_BACKEND_PRESETS, LOSS_FINE_STEP, NODE_LIMIT_PRESETS,
     VISIT_SHARE_STEP,
 };
+#[cfg(test)]
+pub(crate) use window::BANNER_DURATION;
 
 const FILE_IO_POLL_INTERVAL: Duration = Duration::from_millis(60);
 
@@ -205,6 +207,7 @@ impl UiController {
             engine_log_synced_hide_info: false,
             engine_log_model_initialized: false,
             banner_action: None,
+            banner_timer: None,
             analysis: AnalysisCache::new(),
             retry_analysis: None,
             last_analysis_engine_name: None,
@@ -325,9 +328,9 @@ impl UiController {
         self.sync_window_title(window);
         self.sync_engine_menu(window);
         self.sync_analysis_view(window);
-        if let Some(warning) = self.config.startup_warning() {
+        if let Some(warning) = self.config.startup_warning().map(str::to_owned) {
             eprintln!("luft: {warning}");
-            Self::set_status_banner(window, warning, true);
+            self.set_banner(window, &warning, true);
         }
     }
 
@@ -432,6 +435,7 @@ impl UiController {
     pub(crate) fn stop_all_timers(&mut self) {
         self.stop_board_animation_timer();
         self.stop_window_geometry_timer();
+        self.stop_banner_timer();
         if let Some(timer) = &self.background_poll_timer {
             timer.stop();
         }
@@ -618,7 +622,7 @@ impl UiController {
                         None
                     };
                     if let Some(engine_name) = triggered_name {
-                        Self::set_status_banner(
+                        self.set_banner(
                             window,
                             &format!("Triggered \"{name}\" on {engine_name}"),
                             false,
@@ -664,6 +668,8 @@ impl UiController {
                     self.file_io
                         .submit(FileIoRequest::ReadPgnFile { path: path.clone() });
                 }
+                Effect::RememberRecentFile(path) => self.remember_recent_file(path, window),
+                Effect::ClearRecentFiles => self.clear_recent_files(window),
                 Effect::OpenImageDialog { initial_dir } => {
                     self.file_io.submit(FileIoRequest::OpenImageDialog {
                         initial_dir: initial_dir.clone(),

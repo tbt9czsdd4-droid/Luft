@@ -30,8 +30,10 @@ pub enum Action {
     OpenBoardEditor,
     /// Prompt to open a single- or multi-game PGN file from disk (`Ctrl+O`).
     OpenPgn,
-    /// Open the PGN file at a known path, such as one given on the command line.
+    /// Open the PGN file at a known path, such as a recent one or one given on the command line.
     OpenPgnFile(PathBuf),
+    /// Empty the list under File -> Open Recent.
+    ClearRecentFiles,
     /// Save the in-memory PGN store to the current file, or prompt for a path if unsaved (`Ctrl+S`).
     SavePgn,
     /// Prompt for a destination path and save the in-memory PGN store there.

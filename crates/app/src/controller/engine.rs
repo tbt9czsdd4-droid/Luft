@@ -76,7 +76,7 @@ impl UiController {
                 self.state.apply(Action::ClearThreat);
                 self.analysis.clear_threat();
                 self.sync_menu(window);
-                Self::set_status_banner(
+                self.set_banner(
                     window,
                     "Whole-game analysis is running — cancel it first to show threats.",
                     false,
@@ -85,7 +85,7 @@ impl UiController {
             if self.state.analysis_enabled() {
                 self.state.apply(Action::SetAnalysis(false));
                 self.sync_menu(window);
-                Self::set_status_banner(
+                self.set_banner(
                     window,
                     "Whole-game analysis is running — cancel it first to start interactive analysis.",
                     false,
@@ -511,7 +511,7 @@ impl UiController {
 
     pub(super) fn switch_engine(&mut self, id: &str, window: &MainWindow) {
         if self.active_batch.is_some() {
-            Self::set_status_banner(
+            self.set_banner(
                 window,
                 "Whole-game analysis is running — cancel it first to switch engines.",
                 false,
@@ -520,7 +520,7 @@ impl UiController {
             return;
         }
         if self.config.config().engine_by_id(id).is_none() {
-            Self::set_status_banner(window, &format!("Unknown engine profile \"{id}\""), true);
+            self.set_banner(window, &format!("Unknown engine profile \"{id}\""), true);
             return;
         }
         if let Err(err) = self
@@ -528,7 +528,7 @@ impl UiController {
             .update(|config| config.active_engine = Some(id.to_owned()))
         {
             eprintln!("luft: {err:#}");
-            Self::set_status_banner(window, "Failed to save the engine choice to config", true);
+            self.set_banner(window, "Failed to save the engine choice to config", true);
         }
         if self.engine.as_ref().is_some_and(|s| s.profile_id() != id)
             && let Some(session) = self.engine.take()

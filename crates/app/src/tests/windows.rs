@@ -642,7 +642,7 @@ fn headless_startup_file_loads_in_the_background_and_reports_problems() {
         wire_ui_callbacks(&window, Rc::clone(&controller));
         controller.borrow_mut().sync_all(&window);
         if !warning.is_empty() {
-            UiController::set_status_banner(&window, warning, true);
+            controller.borrow_mut().set_banner(&window, warning, true);
         }
         controller
             .borrow_mut()
@@ -817,5 +817,99 @@ fn headless_dialogs_keep_the_keyboard_away_from_the_comment_behind_them() {
     assert!(window.get_comment_focused());
     assert!(comment().contains('7'), "{:?}", comment());
 
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A platform whose time the test sets, so that nothing has to wait for a timer.
+struct ClockPlatform(Rc<std::cell::Cell<Duration>>);
+
+impl slint::platform::Platform for ClockPlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.0.get()
+    }
+}
+
+#[test]
+fn headless_success_messages_disappear_while_errors_and_buttons_stay() {
+    let clock = Rc::new(std::cell::Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ClockPlatform(Rc::clone(&clock))))
+        .expect("a fresh thread has no platform");
+    let wait = |time: Duration| {
+        clock.set(clock.get() + time);
+        slint::platform::update_timers_and_animations();
+    };
+    let almost = BANNER_DURATION - Duration::from_millis(100);
+    let rest = Duration::from_millis(200);
+
+    let dir = make_temp_test_dir("banner_timer");
+    let window = MainWindow::new().expect("create MainWindow");
+    let controller = Rc::new(RefCell::new(UiController::with_sinks(
+        HashMap::new(),
+        ConfigStore::load_from_path(dir.join("config.toml")),
+        Box::new(RecordingClipboard::default()),
+        Box::new(RecordingFileIo {
+            requests: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::new(RefCell::new(Vec::new())),
+        }),
+    )));
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    let banner = || window.get_status_banner_text().to_string();
+    let timer_runs = || controller.borrow().is_banner_timer_running();
+    let load = |skipped| {
+        controller.borrow_mut().dispatch(
+            &window,
+            Action::PgnFileLoaded {
+                path: dir.join("game.pgn"),
+                games: luft_core::parse_pgn_games("1. e4 *").expect("parse"),
+                skipped,
+            },
+        );
+    };
+
+    // Each message gets its full time, also when it replaces another one.
+    load(None);
+    wait(almost);
+    assert_eq!(banner(), "Opened game.pgn");
+    load(None);
+    wait(almost);
+    assert_eq!(banner(), "Opened game.pgn");
+    wait(rest);
+    assert_eq!(banner(), "");
+    assert!(!timer_runs(), "nothing may wake the UI at rest");
+
+    // Errors stay, also when they replace a message that was about to go. The warning about
+    // skipped games is one of them.
+    load(None);
+    let partly_readable = luft_core::parse_pgn_bytes(b"1. e4 *\n\n[White \"X\"]\n\n1. Ke3 *")
+        .expect("one readable game");
+    load(partly_readable.skipped);
+    assert!(!timer_runs());
+    wait(BANNER_DURATION * 10);
+    assert!(banner().contains("skipped 1 unreadable game"));
+
+    // So do messages with a button.
+    load(None);
+    controller.borrow_mut().set_banner_with_action(
+        &window,
+        "Engine found.",
+        false,
+        BannerAction::OpenEnginesPreferences,
+    );
+    wait(BANNER_DURATION * 10);
+    assert_eq!(banner(), "Engine found.");
+
+    // Dismissing a message also ends its timer.
+    load(None);
+    assert!(timer_runs());
+    window.invoke_status_banner_dismissed();
+    assert!(!timer_runs());
     let _ = std::fs::remove_dir_all(dir);
 }

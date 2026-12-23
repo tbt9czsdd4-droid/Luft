@@ -3,6 +3,8 @@
 //! [`menu_bar`] lists every entry of the menu bar with its title, [`Action`], state, and shortcut.
 //! Slint only shows these rows and passes the `id` of a chosen entry back.
 
+use std::path::{Path, PathBuf};
+
 use luft_core::{GameTree, Nag, NodeId};
 
 use crate::action::Action;
@@ -30,6 +32,18 @@ pub struct MenuEntry {
 }
 
 impl MenuEntry {
+    /// A text that cannot be chosen, for an empty list.
+    fn note(title: &str) -> Self {
+        Self {
+            id: String::new(),
+            title: title.to_owned(),
+            action: None,
+            enabled: false,
+            checked: None,
+            shortcut: None,
+        }
+    }
+
     fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -152,15 +166,27 @@ pub fn menu_bar(
         })
         .collect();
     if engines.is_empty() {
-        engines.push(MenuEntry {
-            id: String::new(),
-            title: "No engines configured".to_owned(),
-            action: None,
-            enabled: false,
-            checked: None,
-            shortcut: None,
-        });
+        engines.push(MenuEntry::note("No engines configured"));
     }
+
+    let mut recent_files: Vec<MenuEntry> = config
+        .recent_files
+        .iter()
+        .map(|path| {
+            let id = format!("recent:{}", path.display());
+            let title = recent_file_title(path, &config.recent_files);
+            item(&id, &title, Action::OpenPgnFile(path.clone()))
+        })
+        .collect();
+    recent_files.push(if recent_files.is_empty() {
+        MenuEntry::note("No recent files")
+    } else {
+        item(
+            "clear-recent-files",
+            "Clear Recent Files",
+            Action::ClearRecentFiles,
+        )
+    });
 
     vec![
         menu(
@@ -174,12 +200,17 @@ pub fn menu_bar(
                         Action::OpenBoardEditor,
                     ),
                     item("open-pgn", "Open PGN...", Action::OpenPgn),
+                ])
+                .submenu("Open Recent", recent_files),
+                group([
                     item("import-link", "Import from Link...", Action::OpenLinkImport),
                     item(
                         "import-image",
                         "Import Position from Image...",
                         Action::ImportImage,
                     ),
+                ]),
+                group([
                     item("save-pgn", "Save PGN", Action::SavePgn),
                     item("save-pgn-as", "Save PGN As...", Action::SavePgnAs),
                 ]),
@@ -415,6 +446,20 @@ pub fn menu_bar(
     ]
 }
 
+/// File name of a recent file, with its folder if another one has the same name.
+fn recent_file_title(path: &Path, recent_files: &[PathBuf]) -> String {
+    let Some(name) = path.file_name() else {
+        return path.display().to_string();
+    };
+    let same_name = |other: &&PathBuf| other.file_name() == Some(name);
+    match path.parent() {
+        Some(folder) if recent_files.iter().filter(same_name).count() > 1 => {
+            format!("{} ({})", name.display(), folder.display())
+        }
+        _ => name.display().to_string(),
+    }
+}
+
 fn menu(title: &'static str, groups: impl Into<Vec<MenuGroup>>) -> Menu {
     let groups = groups.into();
     debug_assert!(
@@ -585,7 +630,7 @@ mod tests {
     fn no_id_or_action_appears_twice() {
         let state = AppState::new();
         let (mut ids, mut actions) = (HashSet::new(), HashSet::new());
-        for entry in entries(&state) {
+        for entry in entries(&state).into_iter().filter(|e| e.action.is_some()) {
             assert!(ids.insert(entry.id.clone()), "two entries {}", entry.id);
             assert!(
                 actions.insert(format!("{:?}", entry.action)),
@@ -621,6 +666,39 @@ mod tests {
             [
                 ("Engine a".to_owned(), true, Some(false)),
                 ("Engine b".to_owned(), true, Some(true))
+            ]
+        );
+    }
+
+    #[test]
+    fn recent_files_show_their_folder_only_if_the_name_is_not_enough() {
+        let mut config = AppConfig::default();
+        let recent = |config: &AppConfig| -> Vec<(String, Option<Action>)> {
+            let menus = menu_bar(&AppState::new(), &Keymap::default(), config, false);
+            let submenu = &menus[0].groups[0].submenus[0];
+            assert_eq!(submenu.title, "Open Recent");
+            let entries = submenu.entries.iter();
+            entries
+                .map(|e| (e.title.clone(), e.action.clone()))
+                .collect()
+        };
+        assert_eq!(recent(&config), [("No recent files".to_owned(), None)]);
+
+        let paths = ["/one/games.pgn", "/two/games.pgn", "/one/K\u{f6}nig.pgn"];
+        for path in paths {
+            config.add_recent_file(Path::new(path));
+        }
+        let open = |path: &str| Some(Action::OpenPgnFile(PathBuf::from(path)));
+        assert_eq!(
+            recent(&config),
+            [
+                ("K\u{f6}nig.pgn".to_owned(), open(paths[2])),
+                ("games.pgn (/two)".to_owned(), open(paths[1])),
+                ("games.pgn (/one)".to_owned(), open(paths[0])),
+                (
+                    "Clear Recent Files".to_owned(),
+                    Some(Action::ClearRecentFiles)
+                ),
             ]
         );
     }

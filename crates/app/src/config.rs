@@ -53,6 +53,9 @@ pub const MAX_WINDOW_HEIGHT: u32 = 16_384;
 /// Minimum side panel width in logical pixels (matches `min-panel-width` in `main.slint`).
 pub const MIN_PANEL_WIDTH: u32 = 260;
 
+/// Files kept in [`AppConfig::recent_files`].
+pub const MAX_RECENT_FILES: usize = 8;
+
 /// Manual engine kind override stored in an [`EngineProfile`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -573,6 +576,9 @@ pub struct AppConfig {
     /// Optional `id` of the currently selected [`EngineProfile`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_engine: Option<String>,
+    /// PGN files opened or saved last, newest first, for File -> Open Recent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<PathBuf>,
     /// Main window geometry (`[window]`).
     #[serde(default, skip_serializing_if = "WindowConfig::is_default")]
     pub window: WindowConfig,
@@ -595,6 +601,7 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: None,
+            recent_files: Vec::new(),
             window: WindowConfig::default(),
             general: GeneralConfig::default(),
             board: BoardConfig::default(),
@@ -609,6 +616,17 @@ impl AppConfig {
     /// Look up an engine profile by its stable `id`.
     pub fn engine_by_id(&self, id: &str) -> Option<&EngineProfile> {
         self.engines.iter().find(|engine| engine.id == id)
+    }
+
+    /// Put `path` first in [`Self::recent_files`].
+    pub fn add_recent_file(&mut self, path: &Path) {
+        // TOML holds only Unicode, so another path would make every later save fail.
+        if path.to_str().is_none() {
+            return;
+        }
+        self.recent_files.retain(|recent| recent != path);
+        self.recent_files.insert(0, path.to_path_buf());
+        self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
     /// Mint a unique profile `id` derived from `base` (e.g. `"engine"`, `"engine-2"`).
@@ -666,6 +684,8 @@ impl AppConfig {
                 self.version, CONFIG_SCHEMA_VERSION
             ));
         }
+
+        self.recent_files.truncate(MAX_RECENT_FILES);
 
         let board_defaults = BoardConfig::default();
         self.window.normalize(&mut warnings);
@@ -856,6 +876,16 @@ impl ConfigStore {
                 Err(_) => write_changes(doc, &before, &after),
             }
         })
+    }
+
+    /// Change the recent files like [`Self::update`], but only in memory while the file is broken:
+    /// opening a game is no reason to replace the user's settings with the defaults.
+    pub fn update_recent_files(&mut self, edit: impl Fn(&mut AppConfig)) -> Result<()> {
+        if self.broken_file_on_disk {
+            edit(&mut self.config);
+            return Ok(());
+        }
+        self.update(edit).map(drop)
     }
 
     /// Add or update an engine profile (`[[engines]]`) in place, preserving unrelated comments.
@@ -1396,6 +1426,7 @@ mod tests {
         let config = AppConfig {
             version: CONFIG_SCHEMA_VERSION,
             active_engine: Some("lc0-bt4".to_string()),
+            recent_files: vec![PathBuf::from("/games/a.pgn")],
             window: WindowConfig::default(),
             general: GeneralConfig {
                 score_pov: ScorePov::SideToMove,
@@ -1633,6 +1664,77 @@ some_setting = true
         assert_eq!(reloaded.config.active_engine.as_deref(), Some("lc0"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_files_keep_the_last_ones_and_everything_else_in_the_file() {
+        let dir = unique_temp_dir("recent");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "# mine\nversion = 1\n\n[board]\n# dark\ntheme = \"wood4\"\n",
+        )
+        .expect("write config");
+        let add = |store: &mut ConfigStore, file: &str| {
+            store
+                .update_recent_files(|config| config.add_recent_file(Path::new(file)))
+                .expect("save recent file");
+        };
+        let saved = || load_config_from_path(&path).config.recent_files;
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        for file in ["/a.pgn", "/b.pgn", "/a.pgn"] {
+            add(&mut store, file);
+        }
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config"),
+            "# mine\nversion = 1\nrecent_files = [\"/a.pgn\", \"/b.pgn\"]\n\n[board]\n# dark\ntheme = \"wood4\"\n"
+        );
+
+        // Every file opens in a window of its own: none may drop the files of another one.
+        let mut other = ConfigStore::load_from_path(path.clone());
+        add(&mut other, "/other.pgn");
+        add(&mut store, "/c.pgn");
+        let expected = ["/c.pgn", "/other.pgn", "/a.pgn", "/b.pgn"].map(PathBuf::from);
+        assert_eq!(saved(), expected);
+
+        for n in 0..20 {
+            add(&mut store, &format!("/{n}.pgn"));
+        }
+        assert_eq!(saved().len(), MAX_RECENT_FILES);
+        assert_eq!(saved()[0], Path::new("/19.pgn"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_a_file_leaves_a_broken_config_alone() {
+        let dir = unique_temp_dir("recent_broken");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(&path, "theme = [").expect("write broken config");
+
+        let mut store = ConfigStore::load_from_path(path.clone());
+        store
+            .update_recent_files(|config| config.add_recent_file(Path::new("/a.pgn")))
+            .expect("nothing to save");
+        assert_eq!(store.config().recent_files, [PathBuf::from("/a.pgn")]);
+        assert_eq!(fs::read_to_string(&path).expect("read"), "theme = [");
+        assert!(!backup_path_for(&path).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_file_that_toml_cannot_hold_does_not_block_saving() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut config = AppConfig::default();
+        config.add_recent_file(Path::new(OsStr::from_bytes(b"/K\xf6nig.pgn")));
+        assert_eq!(config, AppConfig::default());
     }
 
     /// A `config.toml` that lives in another folder, as in a dotfiles repository.

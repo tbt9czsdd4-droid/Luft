@@ -703,9 +703,10 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
         window: Rc::clone(&sw_window),
     }));
 
+    let config_dir = make_temp_test_dir("game_picker");
     let controller = Rc::new(RefCell::new(UiController::with_sinks(
         HashMap::new(),
-        ConfigStore::load_from_path(PathBuf::from("test-config.toml")),
+        ConfigStore::load_from_path(config_dir.join("config.toml")),
         Box::new(RecordingClipboard::default()),
         Box::new(RecordingFileIo {
             requests: Rc::new(RefCell::new(Vec::new())),
@@ -833,4 +834,83 @@ fn headless_game_picker_filters_and_games_step_from_the_keyboard() {
     assert_eq!(active_game(), 48);
     press_primary(SlintKey::LeftArrow);
     assert_eq!(active_game(), 47);
+    let _ = std::fs::remove_dir_all(config_dir);
+}
+
+#[test]
+fn headless_recent_files_are_listed_reopened_saved_and_cleared() {
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("recent_files");
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "# mine\nversion = 1\n").expect("write config");
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let start = || {
+        let window = MainWindow::new().expect("create MainWindow");
+        let controller = Rc::new(RefCell::new(UiController::with_sinks(
+            HashMap::new(),
+            ConfigStore::load_from_path(config_path.clone()),
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::clone(&requests),
+                events: Rc::clone(&events),
+            }),
+        )));
+        wire_ui_callbacks(&window, Rc::clone(&controller));
+        controller.borrow_mut().sync_all(&window);
+        (window, controller)
+    };
+    let recent = |window: &MainWindow| -> Vec<String> {
+        let rows = menu_rows(window).into_iter();
+        rows.filter(|(menu, _)| menu == "Open Recent")
+            .map(|(_, row)| row.title.to_string())
+            .collect()
+    };
+    let (window, controller) = start();
+    let finish = |event: FileIoEvent| {
+        events.borrow_mut().push(event);
+        controller.borrow_mut().poll_file_io(&window);
+    };
+    let opened = |name: &str| FileIoEvent::Opened {
+        path: dir.join(name),
+        games: luft_core::parse_pgn_games("1. e4 *").expect("parse"),
+        skipped: None,
+    };
+
+    assert_eq!(recent(&window), ["No recent files"]);
+    finish(opened("a.pgn"));
+    finish(opened("b.pgn"));
+    assert_eq!(recent(&window), ["b.pgn", "a.pgn", "Clear Recent Files"]);
+    // A file that cannot be opened is not listed.
+    finish(FileIoEvent::Failed("not found".to_owned()));
+    assert_eq!(recent(&window).len(), 3);
+
+    // A file saved under a new name is listed, too.
+    window.invoke_menu_action("save-pgn-as".into());
+    let token = match requests.borrow_mut().pop() {
+        Some(FileIoRequest::SavePgnDialog { token, .. }) => token,
+        other => panic!("expected a Save As dialog, got {other:?}"),
+    };
+    finish(FileIoEvent::Saved {
+        path: dir.join("c.pgn"),
+        token,
+    });
+    let listed = ["c.pgn", "b.pgn", "a.pgn", "Clear Recent Files"];
+    assert_eq!(recent(&window), listed);
+
+    // The list survives a restart, and choosing an entry reads that file.
+    let (window, _controller) = start();
+    assert_eq!(recent(&window), listed);
+    let a = dir.join("a.pgn");
+    window.invoke_menu_action(format!("recent:{}", a.display()).into());
+    assert_eq!(
+        requests.borrow_mut().pop(),
+        Some(FileIoRequest::ReadPgnFile { path: a })
+    );
+
+    window.invoke_menu_action("clear-recent-files".into());
+    assert_eq!(recent(&window), ["No recent files"]);
+    let text = std::fs::read_to_string(&config_path).expect("read config");
+    assert_eq!(text, "# mine\nversion = 1\n");
+    let _ = std::fs::remove_dir_all(dir);
 }

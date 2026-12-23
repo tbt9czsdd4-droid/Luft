@@ -36,8 +36,8 @@ use slint::{Keys, Model};
 use crate::ui::MenuBarRow;
 
 use crate::controller::{
-    BOARD_SWATCH_MAX_PX, build_board_squares, downsample_texture_swatch, key_chord_to_slint_keys,
-    load_piece_images, slint_text_to_key,
+    BANNER_DURATION, BOARD_SWATCH_MAX_PX, build_board_squares, downsample_texture_swatch,
+    key_chord_to_slint_keys, load_piece_images, slint_text_to_key,
 };
 use crate::wiring::{
     wire_board_editor_callbacks, wire_engine_log_callbacks, wire_preferences_callbacks,

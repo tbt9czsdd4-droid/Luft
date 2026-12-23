@@ -239,7 +239,9 @@ fn offer_stays_away_when_nothing_is_found_or_another_message_is_shown() {
 
     let g = Fixture::new("setup_busy_banner");
     g.start_up();
-    UiController::set_status_banner(&g.window, "Broken config", true);
+    let mut ctrl = g.controller.borrow_mut();
+    ctrl.set_banner(&g.window, "Broken config", true);
+    drop(ctrl);
     g.deliver(Some(&[STOCKFISH]));
     assert_eq!(g.banner(), ("Broken config".to_owned(), String::new()));
 }

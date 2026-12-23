@@ -807,7 +807,7 @@ impl UiController {
         let error = self.save_preference(update, window).err();
         if let Some(msg) = &error {
             eprintln!("luft: {msg}");
-            Self::set_status_banner(window, msg, true);
+            self.set_banner(window, msg, true);
         }
         if let Some(pref) = self.preferences.as_ref().and_then(slint::Weak::upgrade) {
             let trigger_probe = matches!(
@@ -905,7 +905,7 @@ impl UiController {
         let (applied_tex, warning) = apply_board_theme(window, &theme, None);
         if let Some(warn) = warning {
             eprintln!("luft: {warn}");
-            Self::set_status_banner(window, &warn, true);
+            self.set_banner(window, &warn, true);
         }
         self.set_active_theme(theme, applied_tex);
         Ok(())

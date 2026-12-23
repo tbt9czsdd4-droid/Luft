@@ -15,6 +15,9 @@ use crate::{BannerAction, UiController};
 /// Delay after the last window resize before persisting `[window]` to `config.toml`.
 const WINDOW_GEOMETRY_SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 
+/// How long a message stays that is neither an error nor has a button.
+pub(crate) const BANNER_DURATION: Duration = Duration::from_secs(6);
+
 impl UiController {
     fn read_window_geometry(&mut self, window: &MainWindow) -> Option<WindowConfig> {
         let slint_win = window.window();
@@ -238,39 +241,65 @@ impl UiController {
         window.set_game_badge_label(SharedString::from(self.state.store().game_badge_label()));
     }
 
-    pub(crate) fn set_status_banner(window: &MainWindow, message: &str, is_error: bool) {
-        window.set_status_banner_text(SharedString::from(message));
-        window.set_status_banner_is_error(is_error);
-        window.set_status_banner_action_label(SharedString::new());
+    /// Shows a message. An error stays until it is dismissed or replaced, anything else goes away
+    /// by itself.
+    pub(crate) fn set_banner(&mut self, window: &MainWindow, message: &str, is_error: bool) {
+        self.show_banner(window, message, is_error, None);
     }
 
-    pub(super) fn set_banner(&mut self, window: &MainWindow, message: &str, is_error: bool) {
-        self.banner_action = None;
-        Self::set_status_banner(window, message, is_error);
-    }
-
-    pub(super) fn set_banner_with_action(
+    /// Shows a message with a button, which stays until it is dismissed or replaced.
+    pub(crate) fn set_banner_with_action(
         &mut self,
         window: &MainWindow,
         message: &str,
         is_error: bool,
         action: BannerAction,
     ) {
-        self.banner_action = Some(action);
-        window.set_status_banner_text(SharedString::from(message));
-        window.set_status_banner_is_error(is_error);
-        window.set_status_banner_action_label(SharedString::from(action.label()));
-    }
-
-    pub(super) fn clear_status_banner(window: &MainWindow) {
-        window.set_status_banner_text(SharedString::new());
-        window.set_status_banner_is_error(false);
-        window.set_status_banner_action_label(SharedString::new());
+        self.show_banner(window, message, is_error, Some(action));
     }
 
     pub(crate) fn clear_banner(&mut self, window: &MainWindow) {
-        self.banner_action = None;
-        Self::clear_status_banner(window);
+        self.show_banner(window, "", false, None);
+    }
+
+    fn show_banner(
+        &mut self,
+        window: &MainWindow,
+        message: &str,
+        is_error: bool,
+        action: Option<BannerAction>,
+    ) {
+        self.banner_action = action;
+        let label = action.map_or("", BannerAction::label);
+        window.set_status_banner_text(SharedString::from(message));
+        window.set_status_banner_is_error(is_error);
+        window.set_status_banner_action_label(SharedString::from(label));
+        // The timer always belongs to the message on display.
+        self.stop_banner_timer();
+        if !message.is_empty() && !is_error && action.is_none() {
+            self.start_banner_timer();
+        }
+    }
+
+    fn start_banner_timer(&mut self) {
+        let Some(host) = self.ui_host.clone() else {
+            return;
+        };
+        let timer = self.banner_timer.get_or_insert_with(Timer::default);
+        timer.start(TimerMode::SingleShot, BANNER_DURATION, move || {
+            if let Some(win) = host.main_window.upgrade()
+                && let Some(ctrl) = host.controller.upgrade()
+                && let Ok(mut ctrl) = ctrl.try_borrow_mut()
+            {
+                ctrl.clear_banner(&win);
+            }
+        });
+    }
+
+    pub(super) fn stop_banner_timer(&mut self) {
+        if let Some(timer) = &self.banner_timer {
+            timer.stop();
+        }
     }
 
     pub(crate) fn handle_banner_action(&mut self, window: &MainWindow) {
@@ -289,6 +318,11 @@ impl UiController {
                 self.dispatch(window, Action::CancelImageRecognition);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_banner_timer_running(&self) -> bool {
+        self.banner_timer.as_ref().is_some_and(Timer::running)
     }
 
     #[cfg(test)]

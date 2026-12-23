@@ -1,6 +1,6 @@
 //! Clipboard paste, link import, file I/O results, and the game picker.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use luft::{
@@ -154,7 +154,7 @@ impl UiController {
             request_id,
             status: initial_status,
         });
-        Self::clear_status_banner(window);
+        self.clear_banner(window);
         self.sync_link_import_progress(window);
         self.sync_background_poll_timer();
     }
@@ -162,7 +162,7 @@ impl UiController {
     pub(super) fn cancel_link_import(&mut self, window: &MainWindow) {
         if self.active_link_import.take().is_some() {
             self.sync_link_import_progress(window);
-            Self::set_status_banner(window, "Link import cancelled", false);
+            self.set_banner(window, "Link import cancelled", false);
             self.sync_background_poll_timer();
         }
     }
@@ -285,6 +285,31 @@ impl UiController {
             let text = format!("{warning} | {}", window.get_status_banner_text());
             self.set_banner(window, &text, true);
         }
+    }
+
+    pub(super) fn remember_recent_file(&mut self, path: &Path, window: &MainWindow) {
+        let latest = self.config.config().recent_files.first();
+        if latest.is_some_and(|latest| latest == path) {
+            return;
+        }
+        let saved = self
+            .config
+            .update_recent_files(|config| config.add_recent_file(path));
+        if let Err(err) = saved {
+            // The file itself is open, so this deserves no message in the window.
+            eprintln!("luft: failed to save the recent files: {err:#}");
+        }
+        self.sync_menu(window);
+    }
+
+    pub(super) fn clear_recent_files(&mut self, window: &MainWindow) {
+        let saved = self
+            .config
+            .update_recent_files(|config| config.recent_files.clear());
+        if let Err(err) = saved {
+            self.set_banner(window, &format!("Failed to save config: {err:#}"), true);
+        }
+        self.sync_menu(window);
     }
 
     pub(crate) fn poll_file_io(&mut self, window: &MainWindow) {

@@ -144,6 +144,10 @@ pub enum Effect {
     OpenPgnDialog { initial_dir: Option<PathBuf> },
     /// Load the PGN file at this path off the UI thread, without a dialog.
     ReadPgnFile(PathBuf),
+    /// Put a file that was opened or saved first under File -> Open Recent.
+    RememberRecentFile(PathBuf),
+    /// Empty the list under File -> Open Recent.
+    ClearRecentFiles,
     /// Open an OS file picker dialog off the UI thread to pick a PNG/JPEG/WebP image.
     OpenImageDialog { initial_dir: Option<PathBuf> },
     /// Run offline board recognition on a local PNG/JPEG/WebP image file off the UI thread.
@@ -669,6 +673,7 @@ impl AppState {
                 initial_dir: self.current_file_dir(),
             }],
             Action::OpenPgnFile(path) => vec![Effect::ReadPgnFile(path)],
+            Action::ClearRecentFiles => vec![Effect::ClearRecentFiles],
             Action::SavePgn => match self.store.save_target() {
                 Some(path) => vec![Effect::WritePgnFile {
                     path: path.to_path_buf(),
@@ -1664,6 +1669,7 @@ impl AppState {
             Effect::SyncGamePicker,
             Effect::SyncWindowTitle,
             loaded_message(status, skipped.as_ref()),
+            Effect::RememberRecentFile(path),
         ]
     }
 
@@ -1677,12 +1683,13 @@ impl AppState {
         if token.store_id != self.store_id {
             // The saved game was replaced meanwhile: its path must not leak into the current one.
             if let Some(game) = self.history.replaced_game_mut(token.store_id) {
-                game.store.set_file_path(Some(path));
+                game.store.set_file_path(Some(path.clone()));
                 game.saved_revision = token.revision;
             }
-            let mut effects = vec![Effect::ShowStatus(format!(
-                "Saved previous game to {filename}"
-            ))];
+            let mut effects = vec![
+                Effect::ShowStatus(format!("Saved previous game to {filename}")),
+                Effect::RememberRecentFile(path),
+            ];
             // While `Saving` after a prompt, the window still waits for the displayed game.
             if self.close_prompt.is_some()
                 && (self.close_prompt != Some(ClosePrompt::Saving) || !self.general.confirm_unsaved)
@@ -1691,11 +1698,12 @@ impl AppState {
             }
             return effects;
         }
-        self.store.set_file_path(Some(path));
+        self.store.set_file_path(Some(path.clone()));
         self.saved_revision = token.revision;
         let mut effects = vec![
             Effect::SyncWindowTitle,
             Effect::ShowStatus(format!("Saved {filename}")),
+            Effect::RememberRecentFile(path),
         ];
         if self.close_prompt.is_some() {
             effects.extend(self.advance_close());
@@ -3367,6 +3375,7 @@ mod tests {
             vec![
                 Effect::SyncWindowTitle,
                 Effect::ShowStatus("Saved event.pgn".to_string()),
+                Effect::RememberRecentFile(path.clone()),
             ]
         );
 
@@ -4113,9 +4122,10 @@ mod tests {
                 let filename = saved_path.trim_start_matches("/tmp/");
                 assert_eq!(
                     effects,
-                    vec![Effect::ShowStatus(format!(
-                        "Saved previous game to {filename}"
-                    ))],
+                    vec![
+                        Effect::ShowStatus(format!("Saved previous game to {filename}")),
+                        Effect::RememberRecentFile(PathBuf::from(saved_path)),
+                    ],
                     "{context}"
                 );
                 assert_eq!(state.store().file_path(), *expected_path, "{context}");
