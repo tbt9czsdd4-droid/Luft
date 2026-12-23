@@ -1,12 +1,14 @@
-# Handoff: 2026-12-23, M21.5 done and its look confirmed; next is M21.6
+# Handoff: 2026-12-23, M21.5 done and confirmed; next is M21.6 on a branch
 
 ## Next task
-**M21.6** of **M21: Nibbler Layout**: rewrite `README.md` (new: `+`/`-` with Lc0 set the listed moves), then ask about the release. It is the last task of M21, so the milestone's `Done when:` line follows: startup time and idle wakeups were not measured since M20, stepping was measured in M21.4, engine updates in M21.5 (`DECISIONS.md`).
+**M21.6** of **M21: Nibbler Layout**: trial of the eval graph beside the board, on the new branch `graph-beside-board`. `ROADMAP.md` has the steps. Draft and pictures first, then ask the user. The accuracy panel of M21.5 is the model: `ReportPanel`, `report-beside-board`, and `strip-report-height` in `main.slint`, and the test `headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view`.
 
-Not yet confirmed by the user: the accuracy panel in the Nibbler layout, moved above the comment at their request after the check of M21.5 (`DECISIONS.md`).
+`LowerCard::has_graph` finds the graph by its cursor's colour; beside the board, the engine's dot and the focused comment field have the same one.
+
+Then **M21.7**: `README.md` (new: `+`/`-` with Lc0), the release question, and the milestone's `Done when:` line (startup time and idle wakeups not measured since M20).
 
 ## State
-- **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` is rewritten first (M21.6). `main` is pushed up to M20.10; push only when the user asks.
+- **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` comes first (M21.7). `main` is pushed up to M20.10; push only when the user asks.
 - The user's installed copy (`~/.local/bin/luft`) is the release build of M20.15; `target/release/luft` is M21.5. Both call themselves 0.1.14.
 - Tests: 524 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
@@ -14,8 +16,8 @@ Not yet confirmed by the user: the accuracy panel in the Nibbler layout, moved a
 - `m20.10/check.sh`: formatting, Clippy, and all tests side by side.
 - `m20.10/menus.py`: `App` drives the app without a display, with a fake `zenity`; builds are in `m20.10/bin`: `luft-dev-m21.5b` is the newest. `GROUPS` and `SUBMENUS` still have the old File and View menus.
 - `m21.2/layout.py <scratch folder> <before> <after> [name part]`: Classic in two builds, compared to the pixel (40 s).
-- `m21.5/stockfish.py`, `states.py`, `lc0.py <scratch folder> <tag>`: the real Stockfish and Lc0. `sheet.py`: labelled sheet of pictures.
-- `m21.4/nibbler.py <scratch folder> <tag> [name part]`: the same layout with a fake engine at five sizes (15 s). `m21.4/text.py <scratch folder> <tag>`: clicks, menu, wheel, dragging in the running text. `m21.3/steps.py`: menu, Preferences.
+- `m21.5/stockfish.py`, `states.py`, `lc0.py <scratch folder> <tag>`: the real Stockfish and Lc0. `sheet.py`: labelled sheet of pictures. `m21.5b/report.py <scratch folder> <tag>`: Stockfish and retry at three sizes.
+- `m21.4/nibbler.py <scratch folder> <tag> [name part]`: fake engine, five sizes (15 s). `m21.4/text.py <scratch folder> <tag>`: clicks, menu, wheel, dragging in the running text. `m21.3/steps.py`: menu, Preferences.
 - `m20.13/arrows.py`, `recent.py <scratch folder>`: menu keys; Open Recent and messages. Not during a build.
 - `m20.9/nested.sh`: nested KWin.
 
