@@ -1,12 +1,12 @@
-# Handoff: 2026-12-23, M21.6 built on a branch; the user's check by eye is open
+# Handoff: 2026-12-23, M21.6 done and confirmed; next is M21.7
 
 ## Next task
-**M21.6**, last step: the user looks at `target/release/luft` (branch `graph-beside-board`): eval graph beside the board, above the accuracy panel, and a larger board. If the user likes it, merge the branch into `main`. If not, `main` only gets the finding in `DECISIONS.md` and the ticked task; ask before deleting the branch.
+**M21.7** of **M21: Nibbler Layout**: rewrite `README.md`; `ROADMAP.md` has the details. New, among others: both layouts, `+`/`-` with Lc0, and in Nibbler the eval graph beside the board. Then ask the user about the release.
 
-Then **M21.7**: `README.md` (new: `+`/`-` with Lc0), the release question, and the milestone's `Done when:` line (startup time and idle wakeups not measured since M20).
+It is the last task of M21, so the milestone gate follows: every check of the `Done when:` line (startup time and idle wakeups not measured since M20), a summary, and the user's review.
 
 ## State
-- **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` comes first (M21.7). `main` is pushed up to M20.10; push only when the user asks.
+- **No release before M21 (user):** v0.1.14 is skipped, no tag. `main` is pushed up to M20.10; push only when the user asks. The merged branch `graph-beside-board` still exists; ask before deleting it.
 - The user's installed copy (`~/.local/bin/luft`) is the release build of M20.15; `target/release/luft` is M21.6. Both call themselves 0.1.14. The user's window is 1625 x 1202 with a dragged `bottom_height`, so the larger board needs a double-click on the gap.
 - Tests: 526 passed, 8 ignored. Always pass `LUFT_ASSETS_DIR=$PWD/assets`; otherwise the installed copy in `~/.local/share/luft/assets` is used.
 
