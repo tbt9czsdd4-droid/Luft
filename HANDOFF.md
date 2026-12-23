@@ -1,11 +1,9 @@
 # Handoff: 2026-12-23, M21.4 done; next is M21.5
 
 ## Next task
-**M21.5** of **M21: Nibbler Layout**: engine lines over two rows, retry card, small windows. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype", "M21.3", "M21.4"). The prototype has the two-row lines and the card beside the board: `target/m21-prototype/prototype.patch` (not in git, keep it).
+**M21.5** of **M21: Nibbler Layout**: smaller comment field, engine lines over two rows, retry card, small windows. Tasks: `ROADMAP.md`; choices and findings: `DECISIONS.md` ("M21 plan", "M21 prototype", "M21.3", "M21.4"). The prototype has the two-row lines and the card beside the board: `target/m21-prototype/prototype.patch` (not in git, keep it).
 
-Before changing when the graph is hidden (640 x 420, or the lower area dragged below about 150 px), show the user a picture. M21.5 ends with a check of both layouts by eye.
-
-**Open:** the user has been asked to look at the running text of M21.4; no answer yet.
+The user confirmed M21.4 by eye, but finds the comment field beside the board far too big. Show pictures before changing it, and before changing when the graph is hidden (640 x 420, or the lower area dragged below about 150 px). M21.5 ends with a check of both layouts by eye.
 
 ## State
 - **No release before M21 (user):** v0.1.14 is skipped, no tag. `README.md` is rewritten first (M21.6). `main` is pushed up to M20.10; push only when the user asks.
