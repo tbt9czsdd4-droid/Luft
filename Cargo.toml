@@ -19,6 +19,11 @@ repository = "https://github.com/tbt9czsdd4-droid/Luft"
 unwrap_used = "warn"
 expect_used = "warn"
 
+# Smaller dev builds and tests (a quarter less): error traces keep files and line
+# numbers, but a debugger shows no variables. For that: CARGO_PROFILE_DEV_DEBUG=full
+[profile.dev]
+debug = "line-tables-only"
+
 # Smaller release binaries at the cost of a slower build. For quick local
 # release builds: CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 [profile.release]
