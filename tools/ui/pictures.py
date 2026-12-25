@@ -1,0 +1,58 @@
+# pictures.py [name part]: the raw pictures of the README from the dev build "current", in target/ui/readme. Then compose.py.
+from drive import *
+from concurrent.futures import ThreadPoolExecutor
+only = sys.argv[1:]; SF4 = SF.replace("Threads = 12", "Threads = 4"); GAME = f"{GAMES}/analysed.pgn"
+def win(w, h, layout="classic"): return f'[window]\nwidth = {w}\nheight = {h}\nlayout = "{layout}"\n'
+def other(a):
+    for _ in range(30):
+        ws = [x for x in a.windows() if x != a.w]
+        if ws: return ws[0]
+        time.sleep(.1)
+def game(port, name, engine, w, h, layout, plies=34, seconds=8, extra=""):
+    a = app(port, engine + win(w, h, layout) + extra, GAME)
+    try:
+        for _ in range(plies): a.key(RIGHT)
+        time.sleep(6.2); a.key(" "); time.sleep(seconds); a.shot().save(f"{OUT}/{name}.png")
+    finally: stop(a)
+def retry(port, name, layout):
+    a = app(port, SF4 + win(1060, 760, layout), GAME)
+    try:
+        time.sleep(6.2); a.key("r"); time.sleep(.6); a.shot().save(f"{OUT}/{name}-1.png")
+        for i in (2, 3, 4): a.key(" "); time.sleep(.7); a.shot().save(f"{OUT}/{name}-{i}.png")
+    finally: stop(a)
+def editor(port):
+    a = app(port, SF4 + win(1020, 700))
+    try:
+        a.key("e", CTRL); a.w = other(a); time.sleep(.8); press_at(a, 818, 295); time.sleep(.5); a.shot().save(f"{OUT}/editor-2.png"); press_at(a, 670, 329); time.sleep(.5); a.shot().save(f"{OUT}/editor-1.png")
+    finally: stop(a)
+def image(port):
+    a = app(port, SF4 + win(1020, 700) + '[shortcuts]\nimport_image = "F9"\n', dialog_file=f"{GAMES}/screenshot.png")
+    try:
+        a.key("\uf70c"); a.w = other(a); time.sleep(1.2); a.shot().save(f"{OUT}/image-editor.png")
+    finally: stop(a)
+def drawings(port):
+    a = app(port, SF4 + win(1060, 720) + '[board]\npieces = "merida"\ntheme = "wood"\ncoordinates = "outside"\n', f"{GAMES}/ruy.pgn")
+    try:
+        for _ in range(21): a.key(RIGHT)
+        time.sleep(6.2); a.shot().save(f"{OUT}/drawings.png")
+    finally: stop(a)
+def preferences(port):
+    a = app(port, SF4 + win(1020, 700))
+    try:
+        a.key(",", CTRL); a.w = other(a); time.sleep(1)
+        for i, n in enumerate(("general", "board", "engines", "analysis", "shortcuts")):
+            press_at(a, 86, 54 + 38 * i, "SidebarTab"); time.sleep(.7); a.shot().save(f"{OUT}/prefs-{n}.png")
+    finally: stop(a)
+JOBS = {
+    "classic-a": lambda p: game(p, "classic-a", SF4, 1060, 760, "classic"),
+    "classic-b": lambda p: game(p, "classic-b", SF4, 1200, 860, "classic"),
+    "nibbler-a": lambda p: game(p, "nibbler-a", LC0, 1060, 760, "nibbler"),
+    "nibbler-b": lambda p: game(p, "nibbler-b", LC0, 1200, 860, "nibbler"),
+    "retry": lambda p: retry(p, "retry", "classic"), "editor": editor, "image": image, "drawings": drawings, "preferences": preferences}
+t0 = time.time()
+with ThreadPoolExecutor(9) as ex:
+    fs = {n: ex.submit(f, 9510 + i) for i, (n, f) in enumerate(JOBS.items()) if not only or any(o in n for o in only)}
+    for n, f in fs.items():
+        try: f.result(); print("ok", n)
+        except Exception as e: print("FAILED", n, repr(e)[:400])
+print(f"{time.time() - t0:.0f} s")

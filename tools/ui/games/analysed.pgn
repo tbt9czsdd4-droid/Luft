@@ -1,0 +1,55 @@
+[Event "Casual game"]
+[Site "London ENG"]
+[Date "1851.06.21"]
+[Round "?"]
+[White "Adolf Anderssen"]
+[Black "Lionel Kieseritzky"]
+[Result "1-0"]
+
+1. e4 { [%eval 0.25] [%luft eval=0.25] } 1... e5
+{ [%eval 0.36] [%luft eval=0.36] } 2. f4 $6
+{ [%eval -0.51] [%luft eval=-0.51;nag=6;note=6:Nf3] Inaccuracy. Nf3 was best. }
+(2. Nf3 { [%luft var=8] } 2... Nf6 3. d4 Nxe4 4. Bd3 d5 5. Nxe5 Nd7) 2... exf4
+{ [%eval -0.55] [%luft eval=-0.55] } 3. Bc4 { [%eval -0.56] [%luft eval=-0.56] }
+3... Qh4+ { [%eval -0.53] [%luft eval=-0.53] } 4. Kf1
+{ [%eval -0.57] [%luft eval=-0.57] } 4... b5 $6
+{ [%eval 0.22] [%luft eval=0.22;nag=6;note=6:Nf6] Inaccuracy. Nf6 was best. } (4...
+Nf6 { [%luft var=8] } 5. Nf3 Qh6 6. d4 d5 7. Bxd5 Nxd5 8. exd5) 5. Bxb5
+{ [%eval 0.26] [%luft eval=0.26] } 5... Nf6 { [%eval 0.28] [%luft eval=0.28] }
+6. Nf3 { [%eval 0.31] [%luft eval=0.31] } 6... Qh6
+{ [%eval 0.34] [%luft eval=0.34] } 7. d3 { [%eval -0.23] [%luft eval=-0.23] }
+7... Nh5 $6
+{ [%eval 0.56] [%luft eval=0.56;nag=6;note=6:c6] Inaccuracy. c6 was best. } (7...
+c6 { [%luft var=8] } 8. Bc4 Bc5 9. e5 Ng4 10. d4 Be7 11. Nc3) 8. Nh4 $2
+{ [%eval -0.55] [%luft eval=-0.55;nag=2;note=2:Rg1] Mistake. Rg1 was best. } (8.
+Rg1 { [%luft var=8] } 8... c6 9. Bc4 Be7 10. g4 Nf6 11. h4 Nxg4) 8... Qg5
+{ [%eval -0.60] [%luft eval=-0.60] } 9. Nf5 { [%eval -0.79] [%luft eval=-0.79] }
+9... c6 $2
+{ [%eval 0.23] [%luft eval=0.23;nag=2;note=2:g6] Mistake. g6 was best. } (9...
+g6 { [%luft var=8] } 10. h4 Qf6 11. Nc3 Bb7 12. Qf3 Qxf5 13. exf5) 10. g4 $4
+{ [%eval -1.07] [%luft eval=-1.07;nag=4;note=4:Ba4] Blunder. Ba4 was best. } (10.
+Ba4 { [%luft var=8] } 10... Na6 11. Nc3 Nc5 12. g4 Nf6 13. Rg1 Nxa4) 10... Nf6
+$4 { [%eval -0.36] [%luft eval=-0.36;nag=4;note=4:g6] Blunder. g6 was best. } (10...
+g6 { [%luft var=8] } 11. gxh5 gxf5 12. Rg1 Qh4 13. Qf3 cxb5 14. exf5) 11. Rg1
+{ [%eval -0.42] [%luft eval=-0.42] } 11... cxb5 $4
+{ [%eval 2.14] [%luft eval=2.14;nag=4;note=4:h5] Blunder. h5 was best. } (11...
+h5 { [%luft var=8] } 12. h4 Qg6 13. Ba4 hxg4 14. Bxf4 d5 15. Qe1) 12. h4
+{ [%eval 2.08] [%luft eval=2.08] } 12... Qg6 { [%eval 1.95] [%luft eval=1.95] }
+13. h5 { [%eval 1.73] [%luft eval=1.73] } 13... Qg5
+{ [%eval 2.09] [%luft eval=2.09] } 14. Qf3 { [%eval 2.06] [%luft eval=2.06] }
+14... Ng8 { [%eval 3.35] [%luft eval=3.35] } 15. Bxf4
+{ [%eval 3.34] [%luft eval=3.34] } 15... Qf6 { [%eval 3.04] [%luft eval=3.04] }
+16. Nc3 { [%eval 2.98] [%luft eval=2.98] } 16... Bc5
+{ [%eval 5.07] [%luft eval=5.07] } 17. Nd5 { [%eval 4.22] [%luft eval=4.22] }
+17... Qxb2 { [%eval 4.41] [%luft eval=4.41] Both white rooks hang, yet White is winning. } 18. Bd6 $4
+{ [%eval 0.00] [%luft eval=0.00;nag=4;note=4:Re1] Blunder. Re1 was best. } (18.
+Re1 { [%luft var=8] } 18... Nc6 19. Rg2 Qa3 20. Nc7+ Kd8 21. Nxb5 Qa5) 18...
+Bxg1 $4
+{ [%eval 3.06] [%luft eval=3.06;nag=4;note=4:Qxa1+] Blunder. Qxa1+ was best. } (18...
+Qxa1+ { [%luft var=8] } 19. Ke2 Qb2 20. Bxc5 Qxc2+ 21. Kf1 Qxc5 22. d4) 19. e5
+{ [%eval 3.20] [%luft eval=3.20] } 19... Qxa1+
+{ [%eval 2.00] [%luft eval=2.00] } 20. Ke2 { [%eval 2.02] [%luft eval=2.02] }
+20... Na6 { [%eval #3] [%luft eval=#3] } 21. Nxg7+
+{ [%eval #2] [%luft eval=#2] } 21... Kd8 { [%eval #2] [%luft eval=#2] } 22. Qf6+
+{ [%eval #1] [%luft eval=#1] } 22... Nxf6 { [%eval #1] [%luft eval=#1] } 23.
+Be7# 1-0

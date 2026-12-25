@@ -193,6 +193,7 @@ A release build is optimised for size and takes a few minutes. On Linux, `./scri
 | `assets` | Pieces, boards, openings, recognition model, icons, licences |
 | `scripts` | Checks, and packaging for the three systems |
 | `tests/fixtures` | Recorded engine output, games, and pictures for the tests |
+| `tools` | Training of the recognition model, and scripts that drive the program for pictures and comparisons |
 
 Run `./scripts/check.sh` before a change: it checks formatting, runs Clippy, and runs all tests, which need neither an engine nor the internet. [`ROADMAP.md`](ROADMAP.md) has the plan and the architecture, and [`DECISIONS.md`](DECISIONS.md) explains past decisions.
 
