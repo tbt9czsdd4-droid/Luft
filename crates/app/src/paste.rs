@@ -549,11 +549,13 @@ mod tests {
             )))
         );
 
-        // A picture on a website is no local file.
-        assert!(matches!(
-            parse_smart_paste("https://example.org/diagrams/board.png"),
-            Ok(ParsedPaste::PictureLink(_))
-        ));
+        // A picture on a website is no local file, also with the end of a sentence behind it.
+        for link in ["", ":", "`:", ".", ")"].map(|end| format!("https://example.org/a.png{end}")) {
+            let Ok(ParsedPaste::PictureLink(picture)) = parse_smart_paste(&link) else {
+                panic!("a picture: {link}");
+            };
+            assert_eq!(picture.url, "https://example.org/a.png");
+        }
 
         // Non-image file URI or prose mentioning a `.png` file must not match ImageFile.
         assert!(parse_image_file_paste("file:///home/user/game.pgn").is_none());

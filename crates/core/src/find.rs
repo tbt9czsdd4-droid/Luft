@@ -2,6 +2,7 @@
 //! characters or listed piece by piece.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use shakmaty::{CastlingMode, Color, File, Piece, Rank, Role, Square};
 
@@ -234,7 +235,9 @@ fn find_fens<'a>(
         }
         let (position, mut end) = if let Some((placement, end)) = read_placement(text, at) {
             read_fields(text, &placement, end)
-        } else if let Some(("startpos", end)) = word_at(text, at) {
+        } else if let Some(("startpos", end)) = word_at(text, at)
+            && !is_in_a_name(text, at..end)
+        {
             (Ok(Stated::Complete(PositionState::initial())), end)
         } else {
             if first_error.is_none() {
@@ -260,6 +263,14 @@ fn find_fens<'a>(
             moves,
         });
     }
+}
+
+/// True if the word is only a part of something longer, such as `board_startpos.png`.
+fn is_in_a_name(text: &str, word: Range<usize>) -> bool {
+    let joins = |ch: char| matches!(ch, '_' | '-' | '.');
+    let after = text[word.end..].trim_start_matches(joins);
+    text[..word.start].ends_with(joins)
+        || after.len() < text.len() - word.end && after.starts_with(char::is_alphanumeric)
 }
 
 /// The word that starts at `at`, and its end.
@@ -949,6 +960,9 @@ R . . . K . . R";
             "/usr/lib/a/b/c/d/e/f/g/h",
             "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6",
             "The knight is on f3 and the pawn on e4. White to move!",
+            // The name of a file is no start position.
+            "vision/cropped_brown_startpos.png",
+            "Open startpos.pgn please",
             "8\n8\n8\n8\n8\n8\n8\n8",
         ] {
             assert_eq!(error(text), None, "{text}");

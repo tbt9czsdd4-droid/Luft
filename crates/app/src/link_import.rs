@@ -193,27 +193,27 @@ fn classify(parts: &UrlParts<'_>) -> Result<ChessLink, LinkParseError> {
 }
 
 fn split_link(input: &str) -> Result<UrlParts<'_>, LinkParseError> {
-    let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
-    if trimmed.is_empty() {
+    let link = bare_link(input);
+    if link.is_empty() {
         return Err(LinkParseError::Empty);
     }
 
-    if trimmed.chars().any(char::is_whitespace) {
+    if link.chars().any(char::is_whitespace) {
         return Err(LinkParseError::InvalidUrl(
             "URL must not contain whitespace".to_string(),
         ));
     }
 
-    let candidate = trimmed
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(trimmed);
+    split_http_url(link)
+}
 
-    if candidate.is_empty() {
-        return Err(LinkParseError::Empty);
-    }
-
-    split_http_url(candidate)
+/// The link without what is easily copied along with it: spaces, quotes, brackets, and the
+/// punctuation of the sentence behind it.
+fn bare_link(input: &str) -> &str {
+    let is_around = |ch: char| ch.is_whitespace() || "\u{feff}<>()[]\"'`".contains(ch);
+    input
+        .trim_start_matches(is_around)
+        .trim_end_matches(|ch| is_around(ch) || ".,;:!?*_~".contains(ch))
 }
 
 /// A link to a PNG, JPEG, or WebP picture on any website.
@@ -225,7 +225,7 @@ pub struct PictureLink {
 
 /// Recognize a link to a picture by the end of its path (`.png`), or by `format=png`.
 pub fn parse_picture_link(input: &str) -> Option<PictureLink> {
-    let url = input.trim().trim_matches(['<', '>']);
+    let url = bare_link(input);
     let parts = split_link(url).ok().filter(|_| url.contains("://"))?;
     let format = parts.query.and_then(|q| find_query_param(q, "format"));
     let is_picture = |name: &str| has_supported_image_extension(Path::new(name));
@@ -1275,6 +1275,7 @@ mod tests {
             ("https://lichess.org/training/SzQDy", "SzQDy"),
             ("https://lichess.org/training/mateIn2/00008?x=1#5", "00008"),
             ("lichess.org/training/Sicilian_Defense/61053", "61053"),
+            ("https://lichess.org/training/SzQDy:", "SzQDy"),
             ("https://lichess.org/training/daily", "daily"),
         ] {
             let id = expected.to_string();
@@ -1437,6 +1438,14 @@ mod tests {
             let picture = parse_picture_link(link).expect(link);
             assert_eq!(picture.host, host);
             assert_eq!(picture.url, link.trim_matches(['<', '>']));
+            // The end of a sentence is easily copied as well.
+            for text in [
+                format!("{link}:"),
+                format!("`{link}`."),
+                format!("({link}),"),
+            ] {
+                assert_eq!(parse_picture_link(&text), Some(picture.clone()), "{text}");
+            }
         }
         for link in [
             "https://example.org/b.gif",
