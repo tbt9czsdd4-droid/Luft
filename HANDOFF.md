@@ -1,7 +1,7 @@
 # Handoff: 2026-12-27, M22.13 done, M22.12 in progress
 
 ## Next task
-**M22.12** (more varied training pieces) in `ROADMAP.md`: code written, weights not accepted yet, nothing committed. Then M22.10.
+**M22.12** (more varied training pieces) in `ROADMAP.md`: code written, weights not accepted yet, nothing committed. Then M22.10 and M22.14 (`README.md`, Smart Paste in front).
 
 - **New:** `tools/train_vision/piece_families.py` (families that share stem and head, and figures that nobody can name), colours and shades in `piece_sources.py`, video buttons and see-through overlays in `board_synth.py`.
 - **Start values** (weights of M22.8): `target/vision-test/m22.11.txt`. `choosing` 84.8%, so more than 88.8% is needed; trained sets 98.0%; real screenshots 51 of 52; wrong but rated sure: 14 for `choosing`.
@@ -10,9 +10,9 @@
 - Start `board_test.py` only with `uv run tools/train_vision/board_test.py`, not with the Python of the training.
 - Accepted weights go to `assets/models/chess_piece_cnn_v1.lvis`; also update `assets/models/LICENSE` and `tools/train_vision/README.md`.
 
-**For M22.10:** covered or cut boards are rated sure too often (79 of 336). See M22.8 in `DECISIONS.md`. New README pictures: there are 16 piece sets now.
+**For M22.10:** covered or cut boards are rated sure too often (79 of 336). See M22.8 in `DECISIONS.md`.
 
-**Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up in M22.10. Then, each after a yes:
+**Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up in M22.14. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
 2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip`.
 3. After CI and the Windows check, push the tag.
