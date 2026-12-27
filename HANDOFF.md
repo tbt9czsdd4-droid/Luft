@@ -1,12 +1,13 @@
 # Handoff: 2026-12-27, M22.4 done
 
 ## Next task
-Part 1 of "M22: Paste Anything" in `ROADMAP.md` (M22.1 to M22.4) is finished. Open user decisions, in this order:
-1. **Try M22.4 on Windows** (copy a `.pgn` file in the Explorer, `Ctrl+V` in Luft, then Save; test files are in `target/check-m22.4`). There is no Windows build yet: it needs a push of `main`, then `gh workflow run release.yml` builds the packages of all systems without a release. Ask before pushing.
-2. **Release** after that (offered on 2026-12-27, no answer yet).
-3. **About 30 real screenshots** for M22.5 (Chess.com, ChessBase, books, videos, phone), asked on 2026-12-27, no answer yet.
+Part 1 of "M22: Paste Anything" in `ROADMAP.md` (M22.1 to M22.4) is finished. **Still to do by the user:**
+1. **Allow the push** (asked on 2026-12-27, no answer yet): set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
+2. **Try M22.4 on Windows** with that build. Files and steps: `target/check-m22.4/luft-check-m22.4.zip`.
+3. **Release:** after CI and the Windows check, ask once more, then push the tag.
+4. **About 10 screenshots** from TikTok, YouTube Shorts, streams, and the phone, into `~/Pictures/luft-screenshots`. The other 27 are there; only the 8 from Chess.com have FENs so far.
 
-Then start **M22.5** (honest image test).
+M22.5 (honest image test) can start before 1 to 4 are done.
 
 ## State
 - M22.1 to M22.4 are committed but not pushed. The user checked all four by eye on Linux.
