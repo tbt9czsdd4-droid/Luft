@@ -136,7 +136,7 @@ pub use link_fetch::{
 };
 pub use link_import::{
     ChessComGameKind, ChessLink, LinkParseError, ParsedLink, PictureLink, parse_chess_url,
-    parse_link, parse_picture_link,
+    parse_link,
 };
 pub use link_list::LinkList;
 pub use menu::{

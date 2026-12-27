@@ -109,6 +109,8 @@ pub enum ParsedLink {
     Fetch(ChessLink),
     /// A position whose FEN is part of the link, so nothing has to be fetched.
     Position(Box<FoundPosition>),
+    /// A picture that has to be downloaded, so that its board can be recognized.
+    Picture(PictureLink),
 }
 
 /// Specific error explaining why a string could not be parsed as an importable chess link.
@@ -135,7 +137,7 @@ impl fmt::Display for LinkParseError {
             Self::InvalidUrl(reason) => f.write_str(reason),
             Self::UnsupportedHost { host } => write!(
                 f,
-                "Unsupported site \"{host}\" — only Lichess and Chess.com links can be imported (paste the PGN instead)"
+                "Unsupported site \"{host}\" — only links to Lichess, Chess.com, or a picture can be imported (paste the PGN instead)"
             ),
             Self::UnsupportedLichessUrl { reason } => {
                 write!(
@@ -156,10 +158,10 @@ impl fmt::Display for LinkParseError {
 
 impl std::error::Error for LinkParseError {}
 
-/// Find out what a link stands for: games to fetch, or a position that is written in it.
+/// Find out what a link stands for: games to fetch, a position that is written in it, or a picture.
 ///
-/// Every website may have a FEN as `fen=...` in its links; other than that, only Lichess and
-/// Chess.com are known. The accepted forms are those of [`parse_chess_url`].
+/// Every website may have pictures, and a FEN as `fen=...` in its links; other than that, only
+/// Lichess and Chess.com are known. The accepted forms are those of [`parse_chess_url`].
 pub fn parse_link(input: &str) -> Result<ParsedLink, LinkParseError> {
     let parts = split_link(input)?;
     let error = match classify(&parts) {
@@ -168,7 +170,9 @@ pub fn parse_link(input: &str) -> Result<ParsedLink, LinkParseError> {
     };
     match position_in_link(&parts)? {
         Some(position) => Ok(ParsedLink::Position(Box::new(position))),
-        None => Err(error),
+        None => parse_picture_link(input)
+            .map(ParsedLink::Picture)
+            .ok_or(error),
     }
 }
 
@@ -224,7 +228,7 @@ pub struct PictureLink {
 }
 
 /// Recognize a link to a picture by the end of its path (`.png`), or by `format=png`.
-pub fn parse_picture_link(input: &str) -> Option<PictureLink> {
+fn parse_picture_link(input: &str) -> Option<PictureLink> {
     let url = bare_link(input);
     let parts = split_link(url).ok().filter(|_| url.contains("://"))?;
     let format = parts.query.and_then(|q| find_query_param(q, "format"));

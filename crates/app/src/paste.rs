@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 
 use luft_core::{CastlingMode, FoundPosition, GameTree, PastedGames};
 
-use crate::link_import::{
-    ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link, parse_picture_link,
-};
+use crate::link_import::{ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link};
 use crate::text_search::{PastedList, search_text};
 
 /// Supported raster image extensions for local file / `file://` Smart Paste and image import.
@@ -97,9 +95,8 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         return match parse_link(trimmed) {
             Ok(ParsedLink::Fetch(link)) => Ok(ParsedPaste::Link(link)),
             Ok(ParsedLink::Position(position)) => Ok(ParsedPaste::Position(*position)),
-            Err(error) => parse_picture_link(trimmed)
-                .map(ParsedPaste::PictureLink)
-                .ok_or(PasteError::InvalidLink(error)),
+            Ok(ParsedLink::Picture(picture)) => Ok(ParsedPaste::PictureLink(picture)),
+            Err(error) => Err(PasteError::InvalidLink(error)),
         };
     }
 

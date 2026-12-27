@@ -132,6 +132,12 @@ impl UiController {
         let hint = match &parsed {
             Some(ParsedLink::Fetch(link)) => format!("Will import {link}"),
             Some(ParsedLink::Position(_)) => "Will open the position in this link".to_owned(),
+            Some(ParsedLink::Picture(link)) => {
+                format!(
+                    "Will download the picture from {} and read its board",
+                    link.host
+                )
+            }
             None => String::new(),
         };
         window.set_link_import_hint(SharedString::from(hint));

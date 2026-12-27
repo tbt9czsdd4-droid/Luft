@@ -7,9 +7,7 @@ use luft_core::{
     is_written_move, parse_pasted_pgn, plain_text,
 };
 
-use crate::link_import::{
-    ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link, parse_picture_link,
-};
+use crate::link_import::{ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link};
 use crate::paste::{ParsedPaste, PasteError, is_supported_chess_host};
 
 /// More links than this are not fetched from one text, out of respect for the servers.
@@ -344,12 +342,12 @@ fn take_links(text: &str) -> FoundLinks {
                 };
                 finds.push((offset, PastedItem::Position(position)));
             }
+            Ok(ParsedLink::Picture(link)) => {
+                picture.get_or_insert(link);
+            }
+            Err(LinkParseError::UnsupportedHost { .. }) => {}
             Err(error) => {
-                if let Some(link) = parse_picture_link(address) {
-                    picture.get_or_insert(link);
-                } else if !matches!(error, LinkParseError::UnsupportedHost { .. }) {
-                    first_error.get_or_insert(error);
-                }
+                first_error.get_or_insert(error);
             }
         }
         rest.push_str(&word[..start]);

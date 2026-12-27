@@ -1131,5 +1131,18 @@ fn a_linked_picture_is_downloaded_unless_the_clipboard_has_the_picture_itself() 
     loaded(downloads.borrow()[1].0);
     assert_eq!(vision_requests.borrow().len(), 2);
 
+    // The import dialog takes the same links.
+    window.invoke_menu_action("import-link".into());
+    window.invoke_link_import_paste_requested();
+    assert!(window.get_link_import_can_submit());
+    assert_eq!(
+        window.get_link_import_hint().as_str(),
+        "Will download the picture from i.imgur.com and read its board"
+    );
+    window.invoke_link_import_submitted();
+    assert!(!window.get_link_import_open() && window.get_link_import_running());
+    loaded(downloads.borrow()[2].0);
+    assert_eq!(vision_requests.borrow()[2].1, expected);
+
     let _ = std::fs::remove_dir_all(dir);
 }

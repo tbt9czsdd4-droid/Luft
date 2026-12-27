@@ -1887,15 +1887,8 @@ impl AppState {
     fn import_link(&mut self, raw: &str) -> Vec<Effect> {
         match parse_link(raw) {
             Ok(ParsedLink::Position(position)) => self.load_found_position(*position),
-            Ok(ParsedLink::Fetch(link)) => {
-                let mut effects = Vec::new();
-                if self.link_import_open {
-                    self.link_import_open = false;
-                    effects.push(Effect::SyncLinkImportDialog);
-                }
-                effects.push(Effect::FetchLink(link));
-                effects
-            }
+            Ok(ParsedLink::Fetch(link)) => self.start_fetch(Effect::FetchLink(link)),
+            Ok(ParsedLink::Picture(link)) => self.start_fetch(Effect::FetchPicture(link)),
             Err(err) => {
                 let msg = format_link_parse_error(&err);
                 if self.link_import_open {
@@ -1905,6 +1898,17 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Close the import dialog, if it is open, and fetch what was entered there.
+    fn start_fetch(&mut self, fetch: Effect) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.link_import_open {
+            self.link_import_open = false;
+            effects.push(Effect::SyncLinkImportDialog);
+        }
+        effects.push(fetch);
+        effects
     }
 
     fn load_imported_link(&mut self, fetched: FetchedLink) -> Vec<Effect> {
@@ -4572,6 +4576,14 @@ mod tests {
         let effects = state.apply(Action::ImportLink(format!("{LINK}?color=white")));
         assert!(effects.contains(&Effect::GameReplaced));
         assert!(!state.link_import_open() && !state.board_flipped());
+        state.apply(Action::OpenLinkImport);
+        let effects = state.apply(Action::ImportLink("https://example.org/a.png".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::SyncLinkImportDialog, Effect::FetchPicture(picture)]
+                if picture.host == "example.org"
+        ));
+        assert!(!state.link_import_open());
 
         // A puzzle opens where it starts, with the side that has to find the move at the bottom.
         let mut game = GameTree::new();
