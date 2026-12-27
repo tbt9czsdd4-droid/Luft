@@ -2,12 +2,11 @@
 
 ## Next task
 Part 1 of "M22: Paste Anything" in `ROADMAP.md` (M22.1 to M22.4) is finished. **Still to do by the user:**
-1. **Allow the push** (asked on 2026-12-27, no answer yet): set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
+1. **Allow the push** (asked, no answer yet): set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
 2. **Try M22.4 on Windows** with that build. Files and steps: `target/check-m22.4/luft-check-m22.4.zip`.
 3. **Release:** after CI and the Windows check, ask once more, then push the tag.
-4. **About 10 screenshots** from TikTok, YouTube Shorts, streams, and the phone, into `~/Pictures/luft-screenshots`. The other 27 are there; only the 8 from Chess.com have FENs so far.
 
-M22.5 (honest image test) can start before 1 to 4 are done.
+**Next for Claude: M22.5** (honest image test), without waiting for 1 to 3. The real screenshots are complete: 51 in `~/Pictures/luft-screenshots`, 24 of them the user's YouTube Shorts (11 clear, 11 hard, 2 in 3D; see `SOURCES.txt`). Only the 8 from Chess.com have FENs in `positions.txt`; read the others by eye, never with Luft, and ask about unclear ones.
 
 ## State
 - M22.1 to M22.4 are committed but not pushed. The user checked all four by eye on Linux.
