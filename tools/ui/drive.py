@@ -7,12 +7,13 @@ SF = '[[engines]]\nid = "sf"\nname = "Stockfish"\npath = "/usr/bin/stockfish"\n[
 here = threading.local(); _popen = menus.subprocess.Popen
 def _start(cmd, env, **k):
     if here.dialog: env.update(ZENITY_FILE=here.dialog)
+    if here.nested: env.update({k: os.environ[k] for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR")})
     return _popen(cmd, env=env, **k)
 menus.shutil = type("Copy", (), {"copy": staticmethod(lambda f, d: open(f"{d}/game.pgn", "w").write(open(here.pgn).read()))})
 menus.subprocess = type("P", (), {"Popen": staticmethod(_start), "STDOUT": -2})
-def app(port, config, pgn=None, dialog_file=None):
-    """Starts the app with a copy of `pgn`; `dialog_file` is what the fake file dialog answers."""
-    here.pgn, here.dialog = pgn, dialog_file
+def app(port, config, pgn=None, dialog_file=None, nested=False):
+    """Starts the app with a copy of `pgn`; `dialog_file` is what the fake file dialog answers; `nested` lets it use the clipboard of nested.sh."""
+    here.pgn, here.dialog, here.nested = pgn, dialog_file, nested
     return App(BIN, port, config, "game.pgn" if pgn else None)
 def stop(a): a.p.terminate(); a.p.wait()
 def click(a, name, n=0): a.call("click_element", elementHandle=handles(a, name)[n])

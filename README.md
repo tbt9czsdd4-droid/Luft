@@ -1,18 +1,32 @@
 # Luft
 
-Luft is a fast desktop program for analysing chess games with an engine. It is written in Rust with [Slint](https://slint.dev/) and inspired by [Nibbler](https://github.com/rooklift/nibbler).
+Luft is a fast desktop program for analysing chess games with an engine, for Linux, Windows, and macOS. The best moves appear as arrows on the board, and Stockfish and Lc0 are supported equally well. It is written in Rust with [Slint](https://slint.dev/) and inspired by [Nibbler](https://github.com/rooklift/nibbler).
 
-An engine of your choice runs on the position in front of you, and its best moves appear as arrows on the board. Engines like Stockfish and neural network engines like Lc0 are supported equally well. Your games stay in normal PGN files. There is no database, no account, and no telemetry, and Luft goes online only for a link that you paste or import.
+Your games stay in normal PGN files. There is no database, no account, and no telemetry, and Luft goes online only for a link that you paste or import.
 
-![Luft in the Classic layout: Stockfish analyses a position of the Immortal Game, with arrows on the board, engine lines, moves with variations, accuracy, evaluation graph, and a comment beside it](docs/screenshots/layout-classic.png)
+**[Download](https://github.com/tbt9czsdd4-droid/Luft/releases/latest)** (about 16 MB) · [Install](#install) · [Set up an engine](#set-up-an-engine) · [Keyboard shortcuts](#keyboard-shortcuts)
 
-**[Download](https://github.com/tbt9czsdd4-droid/Luft/releases/latest)** for Linux, Windows, and macOS (16 MB or less) · [Install](#install) · [Set up an engine](#set-up-an-engine) · [Keyboard shortcuts](#keyboard-shortcuts)
+## Smart Paste
+
+Copy anything with chess in it and press `Ctrl+V`. Luft finds the position or the game and opens it.
+
+![A web page with a chess puzzle on the left; after Ctrl+V, the same position in Luft on the right, where Stockfish shows the mate in two as an arrow](docs/screenshots/smart-paste.png)
+
+- **Screenshots** of a website, a video, or a PDF, and printed diagrams. Luft reads the board in about 0.1 seconds, without the internet.
+- **Book pages and puzzle sheets:** several boards open as a list, in reading order.
+- **Links** to games, studies, puzzles, and broadcasts on Lichess, to games on Chess.com, to analysis boards, and to pictures on any website.
+- **Text**, such as a mail, a forum post, or an engine log: Luft finds FEN, PGN, and links in it, and boards drawn with characters. Moves can have figurines (`♘f3`) or the piece letters of seven languages.
+- **Files** copied in the file manager: a PGN file or a picture.
+
+If a picture was read for sure, the position goes straight to the board, and **Review** in the message opens the board editor to check it. If the picture does not show whose turn it is, one click changes the side. `Ctrl+Z` undoes a paste.
+
+**What it cannot read:** photos of a real board. Luft can also misread boards that are partly covered, old book pages, and unusual piece sets; if it is not sure, it opens the board editor and marks the squares to check.
 
 ## Two layouts
 
-**Classic**, shown above, has everything beside a large board. **Nibbler** has the moves below the board as running text, and more room for engine lines and the evaluation graph beside it. The board is smaller there.
+**Classic** has everything beside a large board. **Nibbler** has the moves below a smaller board, and more room for engine lines and the evaluation graph. Switch in **View → Layout**, and drag the gaps between the areas to resize them.
 
-Switch in **View → Layout** or **Preferences → General**. In both layouts you can drag the gap between the areas to resize them; a double-click resets it.
+![Luft in the Classic layout: Stockfish analyses a position of the Immortal Game, with arrows on the board, engine lines, moves with variations, accuracy, evaluation graph, and a comment beside it](docs/screenshots/layout-classic.png)
 
 ![The same position in the Nibbler layout with Lc0: engine lines over two rows, evaluation graph, accuracy, and comment beside the board, and the whole game as running text below it](docs/screenshots/layout-nibbler.png)
 
@@ -20,57 +34,40 @@ Switch in **View → Layout** or **Preferences → General**. In both layouts yo
 
 ### Analysis
 
-- **Any UCI engine:** press `Space` to start. The engine then follows you through the game, and earlier results are kept when you return to a position.
-- **Arrows:** coloured by how much worse a move is than the best one. Click an arrowhead to play the move. There are three arrow styles, and the label can show the score or win rate, and with Lc0 also visits or policy.
-- **Engine lines:** point at a move to preview the line up to it on the board, or click it to play the line. `+` and `-` change the number of lines.
-- **Lc0:** moves are ranked by visits, and a row with N, P, Q, D, M, U, S, and V can be shown under each line. Here `+` and `-` change how many moves are listed, without interrupting the search.
-- **Focus and exclude:** let the engine look only at certain moves, or leave some out, with the two buttons at the end of each engine line. `X` excludes the best move, `Shift+X` allows all moves again.
+- **Any UCI engine:** press `Space` to start. It follows you through the game and keeps earlier results.
+- **Arrows:** coloured by how much worse a move is than the best one. Click an arrowhead to play the move.
+- **Engine lines:** point at a move to preview it on the board, or click it to play the line. `+` and `-` change the number of lines.
+- **Lc0:** moves are ranked by visits, with policy, Q, and the other values under each line if you like.
+- **Focus and exclude:** let the engine look only at certain moves, or leave some out (`X` excludes the best one).
 - **Threats:** `T` shows what the opponent would play if it were their turn.
 
 ### Learn from your games
 
-- **Whole-game analysis** (`Ctrl+Shift+A`): by time, depth, or nodes per move. Luft marks inaccuracies `?!`, mistakes `?`, and blunders `??`, and adds the better line as a variation. **Engine → Remove Auto-Annotations** takes it all out again.
-- **Evaluation graph:** click it to jump to a move. `M` and `Shift+M` go to the next and previous mistake.
-- **Accuracy:** shown for both sides once every position has an evaluation, also in imported games that already contain them.
-- **Retry your mistakes** (`R`): Luft shows the position before each `?` and `??` and hides everything that gives the answer away. Find a better move on the board. Besides the best move, other good moves count too: the engine checks them in about a second. Your game is not changed.
+- **Whole-game analysis** (`Ctrl+Shift+A`) marks inaccuracies `?!`, mistakes `?`, and blunders `??`, and adds the better line as a variation. **Engine → Remove Auto-Annotations** takes it all out again.
+- **Evaluation graph and accuracy** for both sides. Click the graph to jump to a move; `M` goes to the next mistake.
+- **Retry your mistakes** (`R`): Luft shows the position before each `?` and `??` and hides the answer. Find a better move; other good moves count too.
 
 ![Retrying a mistake: the card beside the board says "You played 8. Nh4. Find a better move."](docs/screenshots/retry.png)
 
 ### Games
 
-- **PGN files** with one or many games, nested variations, comments, move marks, clocks, and drawings. A list with a filter helps you find a game, and `Ctrl+Right` and `Ctrl+Left` step through the file.
-- **Files with errors:** if some games cannot be read, Luft opens the others and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
-- **Import from a link:** paste a link to a Lichess game, study, puzzle, or broadcast, or to a Chess.com game. A puzzle opens where it starts, with the solution as the next moves. Links to an analysis board or a board editor open their position without going online, and a link to a picture on any website is downloaded and read like a pasted picture.
-- **Paste any text** (`Ctrl+V`): Luft finds the positions and links in it, for example in a mail, a forum post, or an engine log, and also boards drawn with characters. Several finds open as a list. Moves can have figurines (`♘f3`), the piece letters of German, French, Spanish, Italian, Dutch, or Portuguese, or forms such as `e2e4` and `Ng1-f3`. If a move is not legal, the game opens up to it, and Luft names it.
-- **Paste a file:** copy a PGN file or a picture in the file manager and press `Ctrl+V`. A PGN file opens as with **File → Open PGN…**, so saving writes to it. A path as text works too.
+- **PGN files** with one or many games, variations, comments, move marks, clocks, and drawings, and a list with a filter.
+- **Files with errors:** Luft opens the games that it can read and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
 - **Undo** (`Ctrl+Z`) covers all changes to a game, and also New Game, Open, and paste.
-- **Opening names** with ECO codes, recognised offline, also after transpositions.
-- **Players, result, and clocks** above and below the board, if the game has them.
-- **Drawings:** right-click for a circle, right-drag for an arrow, in four colours. They are saved in the PGN file, in the format that Lichess uses.
+- **Opening names** with ECO codes, offline, also after transpositions.
+- **Drawings:** right-click for a circle, right-drag for an arrow, in four colours. They are saved in the PGN file, as on Lichess.
 
 ![Coloured arrows and circles on a wooden board with the Merida pieces](docs/screenshots/drawings-themes.png)
 
-### Positions from pictures
-
-Copy a screenshot that contains a chessboard, for example from a website, a video, or a PDF, and press `Ctrl+V`. Or choose **File → Import Position from Image…** (PNG, JPEG, or WebP). Luft finds the board and recognises the pieces in about 0.1 seconds, on your computer and without the internet.
-
-The result opens in the board editor, where uncertain squares are marked. The side to move comes from a check or from the marked squares of the last move. If the picture shows neither, Luft assumes the side at the bottom and says so below **Side to move**. If the board is upside down, use **Rotate 180°**; if it was not found, use **Adjust Crop** and select it yourself. With **Fast image paste** in **Preferences → General**, clear results go straight to the main board.
-
-If the picture shows several boards, for example a page of a chess book, they open as a list in reading order, with the board from the picture beside each position. Positions marked **Check** were not read for sure and open in the board editor first. Loading one from there changes only this position, and the list stays.
-
-This works for boards on a screen and printed diagrams, not for photos of a real board.
-
-![A screenshot with a chessboard on the left, and the recognised position in the board editor on the right](docs/screenshots/image-import.png)
-
 ### Board editor and Chess960
 
-`Ctrl+E` opens the board editor in its own window. Set up any position, or a Chess960 starting position at random or by its number (0–959). Luft checks whether the position is legal while you edit.
+`Ctrl+E` opens the board editor. Set up any position, or a Chess960 starting position at random or by its number.
 
 ![The board editor with a random Chess960 starting position](docs/screenshots/board-editor.png)
 
 ### Preferences
 
-`Ctrl+,` opens the preferences. Changes apply and are saved at once. There are 16 piece sets and 23 board themes, and you can change almost every shortcut.
+`Ctrl+,` opens the preferences. There are 16 piece sets and 23 board themes, and you can change almost every shortcut.
 
 | Board & Pieces | Analysis |
 | --- | --- |
@@ -78,11 +75,11 @@ This works for boards on a screen and printed diagrams, not for photos of a real
 
 ### Not included
 
-Luft is for analysing games, not for managing or playing them. It has no game database, no online opening explorer, no games against the engine, no sounds, and no 3D board.
+Luft is for analysing games, not for managing or playing them: no game database, no online opening explorer, no games against the engine, no sounds, and no 3D board.
 
 ## Install
 
-Download the archive for your computer from [GitHub Releases](https://github.com/tbt9czsdd4-droid/Luft/releases/latest). It needs about 35 MB when unpacked, and `SHA256SUMS.txt` has the checksums. An engine is not included; see [Set up an engine](#set-up-an-engine).
+Download the archive for your computer from [GitHub Releases](https://github.com/tbt9czsdd4-droid/Luft/releases/latest). An engine is not included; see [Set up an engine](#set-up-an-engine).
 
 | System | File | Start |
 | --- | --- | --- |
@@ -90,14 +87,14 @@ Download the archive for your computer from [GitHub Releases](https://github.com
 | Windows, x86_64 | `luft-<version>-windows-x86_64.zip` | Unpack it and run `luft.exe`. Keep the `assets` folder beside it. |
 | macOS, Apple silicon | `luft-<version>-macos-arm64.zip` | Unpack it and drag `Luft.app` into **Applications**. |
 
-- **Linux:** `./install.sh` installs for your user into `~/.local`, with a menu entry, and `./install.sh --uninstall` removes it again. For all users: `PREFIX=/usr/local sudo -E ./install.sh`. Luft needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, or later), fontconfig, and FreeType.
-- **macOS:** the app is not notarised by Apple. If macOS refuses to open it, run `xattr -cr /Applications/Luft.app` once. For Macs with an Intel processor, [build it yourself](#build-from-source).
+- **Linux:** `./install.sh` installs into `~/.local`, with a menu entry, and `./install.sh --uninstall` removes it again. For all users: `PREFIX=/usr/local sudo -E ./install.sh`. Luft needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, or later), fontconfig, and FreeType.
+- **macOS:** the app is not notarised. If macOS refuses to open it, run `xattr -cr /Applications/Luft.app` once. For Macs with an Intel processor, [build it yourself](#build-from-source).
 
-Luft is developed on Linux. The versions for Windows and macOS are built from the same code but are used far less, so please [report problems](https://github.com/tbt9czsdd4-droid/Luft/issues).
+Luft is developed on Linux. Windows and macOS are tested far less, so please [report problems](https://github.com/tbt9czsdd4-droid/Luft/issues).
 
 ### Open PGN files from your file manager
 
-`luft game.pgn` starts Luft with a file. Each file opens in its own window.
+`luft game.pgn` starts Luft with a file.
 
 - **Linux:** after `./install.sh`, Luft is in the **Open With** menu of `.pgn` files. To make it the default: `xdg-mime default luft.desktop application/vnd.chess-pgn`
 - **Windows:** right-click a `.pgn` file, choose **Open with → Choose another app**, and pick `luft.exe`.
@@ -106,17 +103,17 @@ Luft is developed on Linux. The versions for Windows and macOS are built from th
 ## Set up an engine
 
 1. Install an engine, for example [Stockfish](https://stockfishchess.org/) or [Lc0](https://lczero.org/). Lc0 also needs a network file.
-2. Start Luft. If it finds Stockfish or Lc0 in one of the usual folders, it offers to add it, for Stockfish with suitable values for `Threads` and `Hash`.
-3. If it finds nothing, or you want another engine: open **Preferences → Engines** (`Ctrl+,`), click **+ Add Engine**, and choose the program file.
+2. Start Luft. If it finds the engine in one of the usual folders, it offers to add it.
+3. Otherwise, open **Preferences → Engines** (`Ctrl+,`), click **+ Add Engine**, and choose the program file.
 4. Press `Space`.
 
-The engine's options are on the same page. For Lc0, set the network file under **WeightsFile**. Lc0 needs more and more memory while it runs, so a node limit such as `10M` is a good idea; you can set one there too.
+The engine's options are on the same page. For Lc0, set the network file under **WeightsFile**, and a node limit such as `10M`, because Lc0 needs more and more memory while it runs.
 
-If an engine does not work as expected, turn on **Engine → Log Engine I/O** and open **Engine → Engine I/O Log…** to see what Luft and the engine send each other.
+If an engine does not work, turn on **Engine → Log Engine I/O** and open **Engine → Engine I/O Log…** to see what it says.
 
 ## Keyboard shortcuts
 
-On macOS, use `Cmd` instead of `Ctrl`. You can change all of them except `Esc` in **Preferences → Shortcuts**. Press `?` in Luft to see the current ones.
+On macOS, use `Cmd` instead of `Ctrl`. Change them in **Preferences → Shortcuts** (all except `Esc`); `?` shows the current ones.
 
 | Moves and games | |
 | --- | --- |
@@ -159,7 +156,7 @@ On macOS, use `Cmd` instead of `Ctrl`. You can change all of them except `Esc` i
 
 ## Settings file
 
-All settings are in one text file, `config.toml`. Luft writes it for you and keeps your own comments in it.
+All settings are in one text file. Luft writes it for you and keeps your own comments in it.
 
 - **Linux:** `~/.config/luft/config.toml`
 - **Windows:** `%APPDATA%\luft\config\config.toml`
@@ -167,7 +164,7 @@ All settings are in one text file, `config.toml`. Luft writes it for you and kee
 
 To use another file, set the environment variable `LUFT_CONFIG`.
 
-**Closing with unsaved changes:** Luft closes without asking. To be asked first, turn on **Ask about unsaved changes** in **Preferences → General**.
+**Unsaved changes:** Luft closes without asking, unless you turn on **Ask about unsaved changes** in **Preferences → General**.
 
 **Your own pieces and boards:** put a folder `pieces/<name>/` with the files `wK.svg` to `bP.svg`, or a file `boards/<name>.toml`, beside `config.toml`. The included [board themes](assets/boards) show the format.
 
@@ -184,22 +181,13 @@ cd Luft
 cargo run --release
 ```
 
-A release build is optimised for size and takes a few minutes. On Linux, `./scripts/install-linux.sh` then installs it into `~/.local`. `cargo install` does not copy the `assets` folder; if Luft cannot find it, set `LUFT_ASSETS_DIR` to its path.
+This takes a few minutes. On Linux, `./scripts/install-linux.sh` then installs it into `~/.local`. If Luft cannot find its `assets` folder, for example after `cargo install`, set `LUFT_ASSETS_DIR` to its path.
 
 ### Development
 
-| Folder | Content |
-| --- | --- |
-| `crates/core` | Chess rules, game tree, PGN and FEN, evaluations, openings |
-| `crates/engine` | Running UCI engines and reading their output |
-| `crates/vision` | Recognising a chessboard in a picture |
-| `crates/app` | The program itself, with the Slint user interface in `ui/` |
-| `assets` | Pieces, boards, openings, recognition model, icons, licences |
-| `scripts` | Checks, and packaging for the three systems |
-| `tests/fixtures` | Recorded engine output, games, and pictures for the tests |
-| `tools` | Training of the recognition model, and scripts that drive the program for pictures and comparisons |
+The program is in `crates`: `core` (chess rules, PGN, FEN), `engine` (UCI), `vision` (boards in pictures), and `app` (everything else, with the Slint interface in `ui`). `tools` has scripts for training the recognition model and for driving the program.
 
-Run `./scripts/check.sh` before a change: it checks formatting, runs Clippy, and runs all tests, which need neither an engine nor the internet. [`ROADMAP.md`](ROADMAP.md) has the plan and the architecture, and [`DECISIONS.md`](DECISIONS.md) explains past decisions.
+Run `./scripts/check.sh` before a change; the tests need neither an engine nor the internet. [`ROADMAP.md`](ROADMAP.md) has the plan and the architecture, and [`DECISIONS.md`](DECISIONS.md) explains past decisions.
 
 ## Licence and credits
 

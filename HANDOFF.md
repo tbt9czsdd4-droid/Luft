@@ -1,24 +1,30 @@
-# Handoff: 2026-12-27, M22.15 done
+# Handoff: 2026-12-27, M22.14 done, M22 complete
 
 ## Next task
-**M22.14** in `ROADMAP.md`: new `README.md` with Smart Paste in front, then the release. Show the user the new order and the Smart Paste picture before writing the rest. It is the last task of M22, so the milestone gate in `AGENTS.md` follows.
+**The user reviews M22 and decides on the release.** No new milestone before that; after it, "Future growth" in `ROADMAP.md` has the ideas.
 
-**For M22.14:** pictures that are read for sure now go straight to the board; `README.md` (l. 57) still says that the board editor always opens. Known weaknesses for the honest sentence: something lying over the board, old book pages, unusual piece sets.
+Release, each step after a yes:
+1. Set the version to 0.3.0 (proposed) in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`; push `main`; run `gh workflow run release.yml`, which builds all packages without a release.
+2. The user tries the Windows package (copied files of M22.4 above all). `target/check-m22.4/luft-check-m22.4.zip` is too old for this.
+3. After CI and the Windows check, push the tag. `README.md` says "about 16 MB": compare with the new packages.
 
-**Postponed by the user (2026-12-27):** the Windows check of M22.4 and the release. Bring them up in M22.14. Then, each after a yes:
-1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
-2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip` (built before M22.10, so better a new build).
-3. After CI and the Windows check, push the tag.
+## Milestone check of M22 (2026-12-27)
+- Paste: all 42 cases give the expected result.
+- Boards fully right: 88.6% of `choosing`; 82.9% of the final group, 96.6% without its three unusual sets (measured once, in M22.12).
+- Wrong but sure: 0 for normal boards, 2 of 336 covered ones (accepted by the user).
+- Real screenshots: 96.2%. Time per picture: 127 ms, slowest 193.
+- Start 22 ms and 16 wakeups in 8 s at rest, both as in 0.2.0.
+- Not tried: Windows by hand, and macOS at all.
 
 ## State
-- Pushed up to `af73689` (M22.15); only the commit that ticks M22.15 is local. Ask before every push. CI run 52156724685: Linux and Windows passed; macOS was still waiting for a runner, so M22 is untested there.
+- Pushed up to `af73689` (M22.15); the commits after it are local. Ask before every push. CI run 52156724685: Linux and Windows passed; macOS was still waiting for a runner.
 - Tests: 594 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
-- For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. No free macOS runner: `gh run rerun <id> --failed`.
+- No free macOS runner: `gh run rerun <id> --failed`.
 
 ## Tools
 - `scripts/check-fast.sh`: formatting, Clippy, and all tests side by side. For `check.sh` and plain `cargo test`, set `LUFT_ASSETS_DIR=$PWD/assets`.
-- `tools/ui` (see its `README.md`): drive the app without a display.
+- `tools/ui` (see its `README.md`): drive the app without a display; pictures for `README.md`.
 - Board test: only `uv run tools/train_vision/board_test.py`; compare with `target/vision-test/m22.10.txt`. The final group is used up: no `--final`, and never look at its pictures (`~/Pictures/luft-test-sets`, `target/vision-test/final`), train with them, or set limits by them.
 
 ## Gotchas
