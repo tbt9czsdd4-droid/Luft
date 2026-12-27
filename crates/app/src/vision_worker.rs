@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(source1, &VisionImageSource::File(file.clone()));
         assert_eq!(
             res1.draft.to_fen(),
-            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1"
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         );
 
         // 2. Subsequent in-memory clipboard RGBA bitmap skips model load and reuses cached weights.

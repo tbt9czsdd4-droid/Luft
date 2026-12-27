@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use luft_vision::{BoardRect, PieceClassifier, RecognitionResult, RgbaImage, recognize_image};
+use luft_vision::{
+    BoardRect, PieceClassifier, RecognitionResult, RgbaImage, SideToMoveInference, recognize_image,
+};
 
 /// Pictures measured one at a time at the end, because all cores at once slow each other down.
 const TIMED_PICTURES: usize = 32;
@@ -55,6 +57,7 @@ enum Outcome {
         sure: bool,
         /// `None` if the picture does not tell the side to move.
         turn_right: Option<bool>,
+        turn_from: SideToMoveInference,
         fen: String,
     },
 }
@@ -71,6 +74,9 @@ struct Tally {
     sure_right: usize,
     turn_known: usize,
     turn_right: usize,
+    /// Read from a check or the marked last move, not only assumed.
+    turn_told: usize,
+    turn_told_wrong: usize,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -236,6 +242,7 @@ fn compare(case: &Case, result: &RecognitionResult) -> Outcome {
         elsewhere,
         sure: result.is_high_confidence(),
         turn_right: (turn != '?').then_some(turn == read.turn),
+        turn_from: result.side_to_move,
         fen,
     }
 }
@@ -271,6 +278,7 @@ impl Tally {
                 elsewhere,
                 sure,
                 turn_right,
+                turn_from,
                 ..
             } => {
                 let right = wrong.is_empty() && !turned;
@@ -282,6 +290,10 @@ impl Tally {
                     self.sure_right += usize::from(*sure);
                     self.turn_known += usize::from(turn_right.is_some());
                     self.turn_right += usize::from(*turn_right == Some(true));
+                    if !matches!(turn_from, SideToMoveInference::AssumedFromBottom(_)) {
+                        self.turn_told += usize::from(turn_right.is_some());
+                        self.turn_told_wrong += usize::from(*turn_right == Some(false));
+                    }
                 } else {
                     self.sure_wrong += usize::from(*sure);
                 }
@@ -292,7 +304,7 @@ impl Tally {
     fn row(&self, name: &str) -> String {
         let read = (self.pictures - self.not_found) * 64;
         format!(
-            "{name:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}",
+            "{name:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}",
             self.pictures,
             percent(self.right, self.pictures),
             percent(self.wrong_squares, read),
@@ -302,6 +314,8 @@ impl Tally {
             self.sure_wrong,
             percent(self.sure_right, self.right),
             percent(self.turn_right, self.turn_known),
+            percent(self.turn_told, self.turn_known),
+            self.turn_told_wrong,
         )
     }
 }
@@ -330,12 +344,23 @@ fn print_readable(cases: &[Case], outcomes: &[Outcome]) {
         }
     }
     let header = format!(
-        "{:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}",
-        "", "boards", "right", "squares", "not", "wrong", "wrong", "sure,", "sure of", "side"
+        "{:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}",
+        "",
+        "boards",
+        "right",
+        "squares",
+        "not",
+        "wrong",
+        "wrong",
+        "sure,",
+        "sure of",
+        "side",
+        "side",
+        "told,"
     );
     let header2 = format!(
-        "{:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}",
-        "", "", "", "wrong", "found", "place", "way up", "wrong", "right", "right"
+        "{:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}",
+        "", "", "", "wrong", "found", "place", "way up", "wrong", "right", "right", "told", "wrong"
     );
     println!("{header}\n{header2}");
     for (name, tally) in &groups {
@@ -430,7 +455,8 @@ fn print_times(cases: &[Case], classifier: &PieceClassifier) -> Result<(), Box<d
 }
 
 fn details_table(cases: &[Case], outcomes: &[Outcome]) -> Result<String, std::fmt::Error> {
-    let mut table = String::from("picture\tgroup\tset\tkind\tresult\tsure\twrong squares\tread\n");
+    let mut table =
+        String::from("picture\tgroup\tset\tkind\tresult\tsure\twrong squares\tread\tside from\n");
     for (case, outcome) in std::iter::zip(cases, outcomes) {
         write!(
             table,
@@ -438,13 +464,14 @@ fn details_table(cases: &[Case], outcomes: &[Outcome]) -> Result<String, std::fm
             case.picture, case.group, case.set, case.kind
         )?;
         match outcome {
-            Outcome::NotFound(error) => writeln!(table, "not found\t-\t-\t{error}")?,
+            Outcome::NotFound(error) => writeln!(table, "not found\t-\t-\t{error}\t-")?,
             Outcome::Found {
                 wrong,
                 turned,
                 elsewhere,
                 sure,
                 fen,
+                turn_from,
                 ..
             } => {
                 let result = match (case.boards.is_empty(), *elsewhere, *turned) {
@@ -455,7 +482,8 @@ fn details_table(cases: &[Case], outcomes: &[Outcome]) -> Result<String, std::fm
                     _ => "wrong",
                 };
                 let wrong: Vec<String> = wrong.iter().map(|(a, b)| format!("{a}>{b}")).collect();
-                writeln!(table, "{result}\t{sure}\t{}\t{fen}", wrong.join(" "))?;
+                let wrong = wrong.join(" ");
+                writeln!(table, "{result}\t{sure}\t{wrong}\t{fen}\t{turn_from:?}")?;
             }
         }
     }

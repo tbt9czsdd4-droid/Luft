@@ -474,6 +474,7 @@ impl UiController {
         editor_win.set_vision_orientation_ambiguous(review.orientation_ambiguous);
         editor_win.set_vision_summary_line(SharedString::from(review.summary_line));
         editor_win.set_vision_detail_line(SharedString::from(review.detail_line));
+        editor_win.set_vision_turn_source(SharedString::from(review.turn_source));
         editor_win.set_vision_low_confidence_count(
             i32::try_from(review.low_confidence_count).unwrap_or(i32::MAX),
         );

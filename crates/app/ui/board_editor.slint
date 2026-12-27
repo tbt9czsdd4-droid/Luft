@@ -360,6 +360,7 @@ export component BoardEditorWindow inherits Window {
     in property <bool> vision-orientation-ambiguous: false;
     in property <string> vision-summary-line: "";
     in property <string> vision-detail-line: "";
+    in property <string> vision-turn-source: "";
     in property <int> vision-low-confidence-count: 0;
     in property <int> vision-repaired-count: 0;
     in property <bool> vision-can-rotate: false;
@@ -1092,6 +1093,13 @@ export component BoardEditorWindow inherits Window {
                                             editor-keys.focus();
                                             root.turn-changed(index == 0);
                                         }
+                                    }
+
+                                    if root.vision-turn-source != "" : Text {
+                                        text: root.vision-turn-source;
+                                        color: UiColors.text-muted;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
                                     }
                                 }
 

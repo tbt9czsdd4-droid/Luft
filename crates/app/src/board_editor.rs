@@ -101,6 +101,8 @@ pub struct EditorVisionReviewView {
     pub orientation_ambiguous: bool,
     pub summary_line: String,
     pub detail_line: String,
+    /// Where the side to move comes from, or empty if the user has chosen it.
+    pub turn_source: String,
     pub low_confidence_count: usize,
     pub repaired_count: usize,
     pub can_rotate: bool,
@@ -718,6 +720,11 @@ impl BoardEditorState {
             };
             review.orientation = Some(next_orientation);
             review.orientation_ambiguous = false;
+            if let Some(SideToMoveInference::AssumedFromBottom(color)) = review.side_to_move {
+                // The other side is at the bottom now.
+                self.draft.set_turn(!color);
+                review.side_to_move = Some(SideToMoveInference::AssumedFromBottom(!color));
+            }
             self.flipped = next_orientation == BoardOrientation::BlackBottom;
             match next_orientation {
                 BoardOrientation::WhiteBottom => "Rotated 180° — White at bottom".to_owned(),
@@ -885,6 +892,9 @@ impl BoardEditorState {
     /// Switch the side to move (`White` / `Black`), updating EP candidates and live FEN.
     pub fn set_turn(&mut self, turn: Color) {
         self.draft.set_turn(turn);
+        if let Some(review) = self.vision_review.as_mut() {
+            review.side_to_move = None;
+        }
         self.sync_fields_from_draft();
     }
 
@@ -1579,18 +1589,22 @@ impl BoardEditorState {
         if repaired_count > 0 {
             detail_parts.push(format!("{repaired_count} repaired"));
         }
-        if let Some(SideToMoveInference::DeducedFromCheck(color)) = review.side_to_move {
-            let side = match color {
-                Color::White => "White",
-                Color::Black => "Black",
-            };
-            detail_parts.push(format!("{side} in check"));
-        } else if matches!(
-            review.side_to_move,
-            Some(SideToMoveInference::BothKingsInCheck)
-        ) {
-            detail_parts.push("Both kings in check".to_owned());
+        let turn_source = match review.side_to_move {
+            Some(SideToMoveInference::DeducedFromCheck(Color::White)) => "White is in check",
+            Some(SideToMoveInference::DeducedFromCheck(Color::Black)) => "Black is in check",
+            Some(SideToMoveInference::DeducedFromLastMove(_)) => {
+                "From the last move, marked in the picture"
+            }
+            Some(SideToMoveInference::AssumedFromBottom(_)) => {
+                "Only assumed: the side at the bottom"
+            }
+            Some(SideToMoveInference::BothKingsInCheck) => {
+                detail_parts.push("Both kings in check".to_owned());
+                ""
+            }
+            None => "",
         }
+        .to_owned();
         let detail_line = if detail_parts.is_empty() && !review.board_not_found {
             "All squares high confidence".to_owned()
         } else {
@@ -1605,6 +1619,7 @@ impl BoardEditorState {
             orientation_ambiguous: review.orientation_ambiguous,
             summary_line,
             detail_line,
+            turn_source,
             low_confidence_count,
             repaired_count,
             can_rotate: !review.board_not_found && !busy,
@@ -2235,7 +2250,7 @@ mod tests {
         assert!(review.orientation_ambiguous);
         assert_eq!(review.low_confidence_count, 1);
         assert_eq!(review.repaired_count, 1);
-        assert!(review.detail_line.contains("Black in check"));
+        assert_eq!(review.turn_source, "Black is in check");
         assert!(review.can_rotate);
         assert!(review.can_adjust_crop);
 
@@ -2295,6 +2310,70 @@ mod tests {
         manual.rotate_180();
         assert!(!manual.flipped());
         assert_eq!(manual.draft().to_fen(), "3K4/8/8/4Q3/8/8/8/3k4 b - - 0 1");
+    }
+
+    #[test]
+    fn vision_review_says_where_the_side_to_move_comes_from() {
+        let image = Arc::new(RgbaImage::from_rgba(64, 64, vec![180; 64 * 64 * 4]).expect("image"));
+        let editor_for = |side_to_move, turn: char| {
+            let result = make_sample_recognition(
+                &format!("4k3/8/8/8/3P4/8/8/4K3 {turn} - - 0 1"),
+                BoardOrientation::WhiteBottom,
+                false,
+                &[],
+                &[],
+                side_to_move,
+                None,
+            );
+            BoardEditorState::from_recognition(
+                VisionImageSource::Clipboard,
+                Arc::clone(&image),
+                &result,
+            )
+        };
+
+        // Read from the picture: turning the board does not change it.
+        let mut marked = editor_for(SideToMoveInference::DeducedFromLastMove(Color::Black), 'b');
+        assert!(
+            marked
+                .project_vision_review()
+                .turn_source
+                .contains("last move")
+        );
+        marked.rotate_180();
+        assert_eq!(marked.draft().turn(), Color::Black);
+        assert!(
+            marked
+                .project_vision_review()
+                .turn_source
+                .contains("last move")
+        );
+
+        // Assumed: it stays the side at the bottom.
+        let mut assumed = editor_for(SideToMoveInference::AssumedFromBottom(Color::White), 'w');
+        assert!(
+            assumed
+                .project_vision_review()
+                .turn_source
+                .contains("assumed")
+        );
+        assumed.rotate_180();
+        assert_eq!(assumed.draft().turn(), Color::Black);
+        assert!(assumed.fen_text.contains(" b "));
+        assert!(
+            assumed
+                .project_vision_review()
+                .turn_source
+                .contains("assumed")
+        );
+        assumed.rotate_180();
+        assert_eq!(assumed.draft().turn(), Color::White);
+
+        // Chosen by the user: no note, and turning the board keeps it.
+        assumed.set_turn(Color::Black);
+        assert_eq!(assumed.project_vision_review().turn_source, "");
+        assumed.rotate_180();
+        assert_eq!(assumed.draft().turn(), Color::Black);
     }
 
     #[test]

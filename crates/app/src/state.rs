@@ -5324,7 +5324,7 @@ mod tests {
                     confidence: if ambiguous { 0.55 } else { 0.99 },
                     ambiguous,
                 },
-                side_to_move: SideToMoveInference::DefaultWhite,
+                side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
                 squares,
                 overall_confidence: overall,
                 localization: None,

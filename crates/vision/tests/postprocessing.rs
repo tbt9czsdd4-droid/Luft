@@ -175,7 +175,8 @@ fn orientation_scoring_detects_white_bottom_black_bottom_and_ambiguous_endgames(
     assert!(black_res.orientation.confidence > 0.99);
     assert!(black_res.orientation.black_bottom_score > black_res.orientation.white_bottom_score);
 
-    assert_eq!(white_res.draft.to_fen(), black_res.draft.to_fen());
+    assert_eq!(white_res.draft.board(), black_res.draft.board());
+    assert_eq!(black_res.draft.turn(), Color::Black);
     assert_eq!(
         white_res.draft.to_fen(),
         "r1bqk2r/pp2bppp/2nppn2/8/3NP3/2N1B3/PPP1BPPP/R2QK2R w KQkq - 0 1"
@@ -197,7 +198,7 @@ fn orientation_scoring_detects_white_bottom_black_bottom_and_ambiguous_endgames(
     assert!(!eg_w.orientation.ambiguous);
     assert_eq!(eg_b.orientation.orientation, BoardOrientation::BlackBottom);
     assert!(!eg_b.orientation.ambiguous);
-    assert_eq!(eg_w.draft.to_fen(), eg_b.draft.to_fen());
+    assert_eq!(eg_w.draft.board(), eg_b.draft.board());
 
     // 3. Symmetrical central K vs K endgame is flagged ambiguous and defaults to WhiteBottom.
     let central_kk = postprocess_classification(&classification_from_fen(
@@ -513,13 +514,16 @@ fn legality_repair_resolves_adjacent_and_same_square_king_collisions_and_excess_
 
 #[test]
 fn check_based_side_to_move_deduction_and_castling_pruning() {
-    // 1. Neither king in check -> DefaultWhite.
+    // 1. Neither king in check -> the side at the bottom.
     let quiet = postprocess_classification(&classification_from_fen(
         "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R",
         BoardOrientation::WhiteBottom,
         0.98,
     ));
-    assert_eq!(quiet.side_to_move, SideToMoveInference::DefaultWhite);
+    assert_eq!(
+        quiet.side_to_move,
+        SideToMoveInference::AssumedFromBottom(Color::White)
+    );
     assert_eq!(quiet.draft.turn(), Color::White);
     assert!(quiet.is_legal());
 
@@ -705,28 +709,28 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
     let cases = [
         (
             "cropped_brown_startpos.png",
-            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1",
-            SideToMoveInference::DefaultWhite,
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+            SideToMoveInference::DeducedFromLastMove(Color::Black),
         ),
         (
             "cluttered_fullscreen_green.png",
             "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 1",
-            SideToMoveInference::DefaultWhite,
+            SideToMoveInference::DeducedFromLastMove(Color::White),
         ),
         (
             "textured_wood_embedded.jpg",
             "2r2rk1/pp2qppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 1",
-            SideToMoveInference::DefaultWhite,
+            SideToMoveInference::AssumedFromBottom(Color::White),
         ),
         (
             "book_diagram_hatched.png",
             "8/5pk1/6p1/3P3p/2Q4P/6P1/5PK1/4q3 w - - 0 1",
-            SideToMoveInference::DefaultWhite,
+            SideToMoveInference::AssumedFromBottom(Color::White),
         ),
         (
             "small_board_corner.png",
             "r2q1rk1/ppp2ppp/2np1n2/2b1p3/2B1P1b1/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1",
-            SideToMoveInference::DefaultWhite,
+            SideToMoveInference::AssumedFromBottom(Color::White),
         ),
     ];
 
@@ -755,7 +759,15 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         );
         assert_eq!(res.draft.to_fen(), expected_fen, "fixture {name}");
 
-        // 2. Genuine Black-bottom perspective (squares rotated 180°, pieces upright) recovers the exact same FEN!
+        // 2. Genuine Black-bottom perspective (squares rotated 180°, pieces upright) recovers the same
+        //    FEN, except for a side to move that is only assumed from the side at the bottom.
+        let (expected_fen, expected_stm) = match expected_stm {
+            SideToMoveInference::AssumedFromBottom(_) => (
+                expected_fen.replace(" w ", " b "),
+                SideToMoveInference::AssumedFromBottom(Color::Black),
+            ),
+            told => (expected_fen.to_owned(), told),
+        };
         let rect = res.board_rect.expect("board rect");
         let black_pov = flip_board_perspective_rgba(&img, rect);
         let res_black = recognize_image(&black_pov, &classifier)
@@ -769,6 +781,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
             !res_black.orientation.ambiguous,
             "Black-POV {name} should not be ambiguous"
         );
+        assert_eq!(res_black.side_to_move, expected_stm, "Black-POV {name}");
         assert!(res_black.is_legal());
         assert!(
             squares_where(&res_black, |sq| sq.repaired).is_empty(),
@@ -795,7 +808,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
     assert_eq!(crop_res.board_rect, Some(loc.rect));
     assert_eq!(
         crop_res.draft.to_fen(),
-        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1"
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
     );
 
     let mut lazy = LazyPieceClassifier::new(bundled_model_path());

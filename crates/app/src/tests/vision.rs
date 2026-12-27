@@ -191,7 +191,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
             confidence: 0.99,
             ambiguous: false,
         },
-        side_to_move: SideToMoveInference::DefaultWhite,
+        side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
         squares,
         overall_confidence: 0.99,
         localization: None,
@@ -455,7 +455,7 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
             confidence: 0.65,
             ambiguous: true,
         },
-        side_to_move: SideToMoveInference::DefaultWhite,
+        side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
         squares,
         overall_confidence: 0.88,
         localization: None,
@@ -509,14 +509,19 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
     // 4. Clicking Rotate 180° inverts coordinates & FEN (`c3 -> f6`, `e1 -> d8`, `e8 -> d1`),
     //    clears ambiguity, and sets orientation to Black at bottom.
     editor_win.invoke_rotate_180_requested();
-    let rotated_fen = "3K4/8/5N2/8/8/8/8/3k4 w - - 0 1";
+    //    The side to move was only assumed, so it stays the side at the bottom.
+    let rotated_fen = "3K4/8/5N2/8/8/8/8/3k4 b - - 0 1";
     assert_eq!(editor_win.get_fen_text().as_str(), rotated_fen);
+    assert!(editor_win.get_vision_turn_source().contains("assumed"));
     assert!(!editor_win.get_vision_orientation_ambiguous());
     assert_eq!(
         editor_win.get_vision_orientation_label().as_str(),
         "Black at bottom"
     );
     assert!(controller.borrow().board_editor_state.flipped());
+    editor_win.invoke_turn_changed(true);
+    assert_eq!(editor_win.get_vision_turn_source().as_str(), "");
+    let rotated_fen = rotated_fen.replace(" b ", " w ");
 
     // 5. Esc closes Adjust Crop overlay without closing the Board Editor window.
     editor_win.invoke_adjust_crop_requested();
@@ -977,7 +982,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
                     confidence: if ambiguous { 0.55 } else { 0.99 },
                     ambiguous,
                 },
-                side_to_move: SideToMoveInference::DefaultWhite,
+                side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
                 squares,
                 overall_confidence: if low_sq.is_some() { 0.84 } else { 0.99 },
                 localization: None,

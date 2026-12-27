@@ -54,7 +54,7 @@ Switch in **View → Layout** or **Preferences → General**. In both layouts yo
 
 Copy a screenshot that contains a chessboard, for example from a website, a video, or a PDF, and press `Ctrl+V`. Or choose **File → Import Position from Image…** (PNG, JPEG, or WebP). Luft finds the board and recognises the pieces in about 0.1 seconds, on your computer and without the internet.
 
-The result opens in the board editor, where uncertain squares are marked. If the board is upside down, use **Rotate 180°**; if it was not found, use **Adjust Crop** and select it yourself. With **Fast image paste** in **Preferences → General**, clear results go straight to the main board.
+The result opens in the board editor, where uncertain squares are marked. The side to move comes from a check or from the marked squares of the last move. If the picture shows neither, Luft assumes the side at the bottom and says so below **Side to move**. If the board is upside down, use **Rotate 180°**; if it was not found, use **Adjust Crop** and select it yourself. With **Fast image paste** in **Preferences → General**, clear results go straight to the main board.
 
 This works for boards on a screen and printed diagrams, not for photos of a real board.
 

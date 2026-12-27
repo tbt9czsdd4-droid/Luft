@@ -3,13 +3,15 @@
 //! Pure, UI-free, thread-free library providing:
 //! - Stage 1: Classical 2D board localization and 64-square tile extraction.
 //! - Stage 2: Minimal pure-Rust CPU CNN piece classification (`64 × 13` softmax probabilities).
-//! - Stage 3: Chess priors, orientation inference, constrained legality repair, check-based
-//!   side-to-move deduction, and auto-pruned castling candidates into a [`luft_core::PositionDraft`].
+//! - Stage 3: Chess priors, orientation inference, constrained legality repair, side to move from
+//!   a check or the marked last move, and auto-pruned castling candidates into a
+//!   [`luft_core::PositionDraft`].
 
 mod classify;
 mod cnn;
 mod error;
 mod image_buf;
+mod last_move;
 mod localize;
 mod postprocess;
 mod tiles;

@@ -109,6 +109,7 @@ pub(crate) fn wire_board_editor_callbacks_borrowed(
         let turn = if is_white { Color::White } else { Color::Black };
         cx.ctrl.board_editor_state.set_turn(turn);
         show_metadata(cx);
+        cx.ctrl.sync_board_editor_vision(cx.win);
     });
     on!(wire, win.on_castling_mode_changed, |cx, on| {
         cx.ctrl.board_editor_state.set_castling_mode(if on {

@@ -1,5 +1,5 @@
 //! Stage 3: Chess priors, orientation inference, constrained legality repair,
-//! check-based side-to-move deduction, and castling candidate pruning.
+//! side to move from a check or the marked last move, and castling candidate pruning.
 //!
 //! Turns a Stage 2 [`BoardClassification`] (`64 × 13` softmax probabilities in image
 //! row-major order) into a [`RecognitionResult`] containing a ready-to-edit
@@ -11,6 +11,7 @@ use crate::VisionError;
 use crate::classify::{BoardClassification, PieceClass, PieceClassifier, SquarePredictions};
 use crate::cnn::NUM_PIECE_CLASSES;
 use crate::image_buf::{BoardRect, RgbaImage};
+use crate::last_move::{last_mover, marked_squares};
 use crate::localize::{LocalizationResult, localize_board};
 
 /// Default per-square confidence threshold below which a square is flagged `low_confidence`.
@@ -83,13 +84,15 @@ pub struct OrientationEstimate {
     pub ambiguous: bool,
 }
 
-/// How the side to move was inferred from the recognized piece placement.
+/// Where the side to move comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SideToMoveInference {
-    /// Neither king is in check; defaulted to White to move.
-    DefaultWhite,
     /// Exactly one king is in check, so that side must be to move.
     DeducedFromCheck(Color),
+    /// The squares of the last move are marked, so the other side is to move.
+    DeducedFromLastMove(Color),
+    /// The picture does not tell; assumed to be the side at the bottom, as in puzzles.
+    AssumedFromBottom(Color),
     /// Both kings are simultaneously in check (illegal configuration; defaulted to White).
     BothKingsInCheck,
 }
@@ -160,11 +163,11 @@ impl Default for PostprocessOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecognitionResult {
     /// Recognized position draft (Standard castling mode, auto-pruned castling rights,
-    /// check-deduced turn, ready for live editing in `BoardEditorWindow`).
+    /// side to move as in `side_to_move`, ready for live editing in `BoardEditorWindow`).
     pub draft: PositionDraft,
     /// Inferred (or overridden) board perspective and ambiguity metadata.
     pub orientation: OrientationEstimate,
-    /// How side to move was inferred from check geometry.
+    /// Where the side to move comes from.
     pub side_to_move: SideToMoveInference,
     /// Per-square predictions, confidences, and repair flags indexed by `sq as usize`.
     pub squares: Box<[SquareRecognition; 64]>,
@@ -243,7 +246,12 @@ pub fn postprocess_classification_with_options(
         }
     }
 
-    let side_to_move = deduce_side_to_move(&mut draft, white_king_sq, black_king_sq);
+    let side_to_move = deduce_side_to_move(
+        &mut draft,
+        white_king_sq,
+        black_king_sq,
+        orientation.orientation,
+    );
     draft.enable_available_castling();
 
     // Assemble per-square recognition metadata.
@@ -329,6 +337,7 @@ pub fn recognize_image_with_options(
     let loc = localize_board(image)?;
     let classification = classifier.classify_board(image, loc.rect)?;
     let mut result = postprocess_classification_with_options(&classification, options);
+    use_last_move(&mut result, image, loc.rect);
     result.board_rect = Some(loc.rect);
     result.localization = Some(loc);
     Ok(result)
@@ -344,8 +353,30 @@ pub fn recognize_crop(
 ) -> Result<RecognitionResult, VisionError> {
     let classification = classifier.classify_board(image, rect)?;
     let mut result = postprocess_classification_with_options(&classification, options);
+    use_last_move(&mut result, image, rect);
     result.board_rect = Some(rect);
     Ok(result)
+}
+
+/// Replace an assumed side to move by the answer of the marked last move, if there is one.
+fn use_last_move(result: &mut RecognitionResult, image: &RgbaImage, rect: BoardRect) {
+    if !matches!(
+        result.side_to_move,
+        SideToMoveInference::AssumedFromBottom(_)
+    ) {
+        return;
+    }
+    let orientation = result.orientation.orientation;
+    let marked: Vec<Square> = marked_squares(image, rect)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, marked)| *marked)
+        .filter_map(|(index, _)| orientation.square_for_grid(index / 8, index % 8))
+        .collect();
+    if let Some(mover) = last_mover(result.draft.board(), &marked) {
+        result.draft.set_turn(!mover);
+        result.side_to_move = SideToMoveInference::DeducedFromLastMove(!mover);
+    }
 }
 
 /// Score White-bottom vs Black-bottom perspectives using chess pawn-rank and back-rank priors.
@@ -642,11 +673,13 @@ fn repair_board_constrained(
 }
 
 /// Deduce side to move from check geometry: if exactly one king is in check, that color
-/// must be to move (otherwise the position would be illegal with `OppositeCheck`).
+/// must be to move (otherwise the position would be illegal with `OppositeCheck`). Without a
+/// check, assume the side at the bottom.
 fn deduce_side_to_move(
     draft: &mut PositionDraft,
     white_king_sq: Square,
     black_king_sq: Square,
+    orientation: BoardOrientation,
 ) -> SideToMoveInference {
     let board = draft.board();
     let occupied = board.occupied();
@@ -667,12 +700,89 @@ fn deduce_side_to_move(
             SideToMoveInference::DeducedFromCheck(Color::Black)
         }
         (false, false) => {
-            draft.set_turn(Color::White);
-            SideToMoveInference::DefaultWhite
+            let bottom = match orientation {
+                BoardOrientation::WhiteBottom => Color::White,
+                BoardOrientation::BlackBottom => Color::Black,
+            };
+            draft.set_turn(bottom);
+            SideToMoveInference::AssumedFromBottom(bottom)
         }
         (true, true) => {
             draft.set_turn(Color::White);
             SideToMoveInference::BothKingsInCheck
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::last_move::tests::drawn_board;
+
+    /// The side to move for a board that is read without mistakes, from a picture with `marked`.
+    fn side_to_move(pieces: &str, marked: &str, white_below: bool) -> SideToMoveInference {
+        let draft = PositionDraft::from_fen_smart(
+            &format!("{pieces} w - - 0 1"),
+            luft_core::CastlingMode::Standard,
+        )
+        .expect("position");
+        let orientation = if white_below {
+            BoardOrientation::WhiteBottom
+        } else {
+            BoardOrientation::BlackBottom
+        };
+        let squares = std::array::from_fn(|index| {
+            let square = orientation
+                .square_for_grid(index / 8, index % 8)
+                .expect("square");
+            let mut probs = [0.0; NUM_PIECE_CLASSES];
+            probs[PieceClass::from_piece(draft.piece_at(square)).index()] = 1.0;
+            SquarePredictions { probs }
+        });
+        let classification = BoardClassification {
+            squares: Box::new(squares),
+            tile_size: 48,
+        };
+        let options = PostprocessOptions {
+            orientation_override: Some(orientation),
+            ..PostprocessOptions::default()
+        };
+        let mut result = postprocess_classification_with_options(&classification, options);
+        let (image, rect) = drawn_board(pieces, marked, white_below);
+        use_last_move(&mut result, &image, rect);
+        let turn = match result.side_to_move {
+            SideToMoveInference::DeducedFromCheck(color)
+            | SideToMoveInference::DeducedFromLastMove(color)
+            | SideToMoveInference::AssumedFromBottom(color) => color,
+            SideToMoveInference::BothKingsInCheck => Color::White,
+        };
+        assert_eq!(result.draft.turn(), turn);
+        result.side_to_move
+    }
+
+    #[test]
+    fn a_check_counts_more_than_the_last_move_and_the_last_move_more_than_the_bottom() {
+        use SideToMoveInference::{AssumedFromBottom, DeducedFromCheck, DeducedFromLastMove};
+        let quiet = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR";
+        // The marks say that Black has moved the rook, but Black is in check.
+        let check = "4k2r/8/8/8/8/8/4Q3/4K3";
+        for (white_below, bottom) in [(true, Color::White), (false, Color::Black)] {
+            assert_eq!(
+                side_to_move(quiet, "", white_below),
+                AssumedFromBottom(bottom)
+            );
+            assert_eq!(
+                side_to_move(quiet, "e4", white_below),
+                AssumedFromBottom(bottom)
+            );
+            assert_eq!(
+                side_to_move(quiet, "e2 e4", white_below),
+                DeducedFromLastMove(Color::Black)
+            );
+            assert_eq!(
+                side_to_move(check, "h1 h8", white_below),
+                DeducedFromCheck(Color::Black)
+            );
         }
     }
 }

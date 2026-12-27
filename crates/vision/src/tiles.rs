@@ -186,7 +186,7 @@ fn resample_square(
 }
 
 #[inline]
-fn composite_rgb(rgba: [u8; 4]) -> [f32; 3] {
+pub(crate) fn composite_rgb(rgba: [u8; 4]) -> [f32; 3] {
     if rgba[3] == 255 {
         [f32::from(rgba[0]), f32::from(rgba[1]), f32::from(rgba[2])]
     } else {

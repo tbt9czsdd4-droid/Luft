@@ -1,7 +1,9 @@
-# Handoff: 2026-12-27, M22.5 done
+# Handoff: 2026-12-27, M22.6 done
 
 ## Next task
-**M22.6** (side to move from the picture) in "M22: Paste Anything" of `ROADMAP.md`. Today it is right on 53% of the boards. The test pictures have the last move highlighted in all kinds except `print`; the kind `highlights` has extra marked squares, where no answer is better than a wrong one. `positions.txt` of the real screenshots has the side to move, except for one board.
+**M22.7** (better training pictures) in "M22: Paste Anything" of `ROADMAP.md`. It needs `uv sync --project tools/train_vision` (3.2 GB) and a long training run on the graphics card. Compare with the numbers of M22.5 in `DECISIONS.md` (same test pictures).
+
+**Open:** the user's check by eye of M22.6 (pictures in `target/check-m22.6`): the note below "Side to move" in the board editor.
 
 **Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up at the release offer in M22.10. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
@@ -9,9 +11,10 @@
 3. After CI and the Windows check, push the tag.
 
 ## State
-- M22.1 to M22.5 are committed but not pushed.
-- `uv run tools/train_vision/board_test.py` measures whole boards in about 35 s (see `tools/train_vision/README.md`). The numbers of the current weights are in `DECISIONS.md` (M22.5). Never use `--final` before the end of M22.8, and never train with the groups `choosing` or `final`.
-- Tests: 566 passed, 10 ignored.
+- M22.1 to M22.6 are committed but not pushed.
+- `uv run tools/train_vision/board_test.py` measures whole boards in about 35 s (see `tools/train_vision/README.md`). Never use `--final` before the end of M22.8, and never train with the groups `choosing` or `final`.
+- In the board test, "told, wrong" (side to move, M22.6) must stay 0.
+- Tests: 572 passed, 10 ignored.
 - Release 0.2.0 is on GitHub for all three systems. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. Push `main`, wait for CI, then push the tag. If GitHub has no free macOS runner: `gh run rerun <id> --failed`.
 
