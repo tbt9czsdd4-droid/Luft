@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use luft_core::{
-    FoundPosition, GameTree, NodeAnnotations, ParsedGames, PgnError, find_positions, is_san,
-    parse_pgn_bytes, plain_text,
+    FoundPosition, GameTree, NodeAnnotations, PastedGames, PgnError, find_positions,
+    is_written_move, parse_pasted_pgn, plain_text,
 };
 
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
@@ -34,7 +34,7 @@ pub struct PastedList {
 /// text, positions and links go before moves, which may only be mentioned there.
 pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
     let whole = match read_pgn(text) {
-        Ok(pgn) if pgn.skipped.is_none() && (has_headers(&pgn) || starts_a_game(text)) => {
+        Ok(pgn) if pgn.is_complete() && (has_headers(&pgn) || starts_a_game(text)) => {
             return Ok(ParsedPaste::Pgn(pgn));
         }
         whole => whole,
@@ -76,7 +76,7 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
     if let Some(error) = found.first_error {
         return Err(PasteError::InvalidFen(error.to_string()));
     }
-    let has_moves = |pgn: &ParsedGames| pgn.games.iter().any(|game| game.len() > 1);
+    let has_moves = |pgn: &PastedGames| pgn.games.iter().any(|game| game.tree.len() > 1);
     let error = match (games, whole) {
         (Ok(pgn), _) | (_, Ok(pgn)) if has_moves(&pgn) => return Ok(ParsedPaste::Pgn(pgn)),
         (games, _) => games.err(),
@@ -106,11 +106,11 @@ fn limit_links(items: &mut Vec<PastedItem>) -> usize {
 // --- Games ---
 
 /// Read the games of a text, without the empty ones that a stray `*` or `?` leaves.
-fn read_pgn(text: &str) -> Result<ParsedGames, PgnError> {
-    let mut pgn = parse_pgn_bytes(text.as_bytes())?;
+fn read_pgn(text: &str) -> Result<PastedGames, PgnError> {
+    let mut pgn = parse_pasted_pgn(text)?;
     // Luft itself writes a new game as `*`.
     if text != "*" {
-        pgn.games.retain(|game| !is_empty_game(game));
+        pgn.games.retain(|game| !is_empty_game(&game.tree));
     }
     if pgn.games.is_empty() {
         return Err(pgn
@@ -133,8 +133,9 @@ fn is_empty_game(game: &GameTree) -> bool {
         && !game.annotations(game.root()).is_ok_and(has_notes)
 }
 
-fn has_headers(pgn: &ParsedGames) -> bool {
-    pgn.games.iter().any(|game| !game.headers().is_empty())
+fn has_headers(pgn: &PastedGames) -> bool {
+    let mut games = pgn.games.iter();
+    games.any(|game| !game.tree.headers().is_empty())
 }
 
 /// True if the text starts with a move, or is one of Luft's own games without any.
@@ -153,7 +154,7 @@ fn starts_a_game(text: &str) -> bool {
 }
 
 fn is_move(token: &str) -> bool {
-    is_san(token.trim_end_matches(['!', '?', ',', ')']))
+    is_written_move(token.trim_end_matches(['!', '?', '+', '#', ',', ')']))
 }
 
 fn without_move_number(token: &str) -> &str {
@@ -349,12 +350,7 @@ mod tests {
     const LINK: &str = "https://lichess.org/AbCdEfGh";
 
     /// Cases of `cases.txt` that later tasks of M22 make work.
-    const NOT_YET: [(&str, &str); 15] = [
-        ("M22.2", "figurine moves"),
-        ("M22.2", "german moves"),
-        ("M22.2", "uci moves"),
-        ("M22.2", "long algebraic"),
-        ("M22.2", "one wrong move in the middle"),
+    const NOT_YET: [(&str, &str); 10] = [
         ("M22.3", "lichess analysis url with fen"),
         ("M22.3", "lichess analysis standard url"),
         ("M22.3", "lichess editor url"),
@@ -382,6 +378,7 @@ mod tests {
             let result = match (game.root_fen().is_some(), plies(game)) {
                 (true, 0) => "position".to_owned(),
                 (true, 1) => "position, 1 ply".to_owned(),
+                (_, 1) => "1 ply".to_owned(),
                 (_, plies) => format!("{plies} plies"),
             };
             (result, root_fen(game))
@@ -391,9 +388,16 @@ mod tests {
             Ok(ParsedPaste::Position(position)) => one_game(&position.tree),
             Ok(ParsedPaste::Pgn(pgn)) => {
                 assert_eq!(pgn.skipped, None, "{text}");
-                match pgn.games.as_slice() {
-                    [game] => one_game(game),
-                    games => (format!("{} games", games.len()), root_fen(&games[0])),
+                let stops = pgn.games.iter().flat_map(|game| &game.stops);
+                let stops: Vec<_> = stops.map(ToString::to_string).collect();
+                let (result, first) = match pgn.games.as_slice() {
+                    [game] => one_game(&game.tree),
+                    games => (format!("{} games", games.len()), root_fen(&games[0].tree)),
+                };
+                if stops.is_empty() {
+                    (result, first)
+                } else {
+                    (format!("{result} and a message"), stops.join(", "))
                 }
             }
             Ok(ParsedPaste::Link(link)) => ("link".to_owned(), link.to_string()),
@@ -454,12 +458,36 @@ mod tests {
             (commented.clone(), "4 plies", None),
             (format!("{commented} ({LINK})"), "4 plies", None),
             (with_site.clone(), "4 plies", None),
-            // A game that cannot be read does not make its notes a find.
-            (damaged, "message", Some("Qh8")),
+            // A game with a wrong move does not make its notes a find.
+            (damaged, "4 plies and a message", Some("3. Qh8")),
             (
                 format!("1. e4 {{ {LINK} }} Qh8 ; {FEN}"),
+                "1 ply and a message",
+                Some("1... Qh8"),
+            ),
+            (
+                format!("1. Qh8 {{ {LINK} }} e5 ; {FEN}"),
                 "message",
                 Some("Qh8"),
+            ),
+            // Other notations are found in the same texts.
+            (
+                format!(
+                    "> Schau mal, Anna:\n>\n> {}",
+                    GAME.replace("2. N", "2. S").replace("Nc6", "Sc6")
+                ),
+                "4 plies",
+                None,
+            ),
+            (
+                "Wir spielten 1. Sf3 Sf6 2. ♙c4 und 2... g6, dann Remis".to_owned(),
+                "4 plies",
+                None,
+            ),
+            (
+                format!("Nach Sf3 {LINK} war es verrückt"),
+                "link",
+                Some("AbCdEfGh"),
             ),
             // The text around a game, also when it is copied from a mail or a chat.
             (
@@ -580,7 +608,7 @@ mod tests {
                 "8 ranks",
             ),
             ("8/8/8/8/8/8/4P3/4K3 w - - 0 1", "Black is missing a king"),
-            ("e4 e5 Qh8", "Qh8"),
+            ("Qh8 e5", "Qh8"),
         ] {
             let message = parse_smart_paste(text).expect_err(text).to_string();
             assert!(message.contains(part), "{text}: {message}");

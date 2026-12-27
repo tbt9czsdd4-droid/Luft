@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 
-use shakmaty::san::SanPlus;
 use shakmaty::{CastlingMode, Color, File, Piece, Rank, Role, Square};
 
 use crate::chess::PositionState;
@@ -31,12 +30,6 @@ pub struct FoundPositions {
     pub positions: Vec<FoundPosition>,
     /// Why the first thing that looks like a position is none.
     pub first_error: Option<FenError>,
-}
-
-/// True for a single move in standard notation (`Nf3`, `exd5+`), legal or not.
-#[must_use]
-pub fn is_san(token: &str) -> bool {
-    SanPlus::from_ascii(token.as_bytes()).is_ok()
 }
 
 /// Replace typographic characters that only look like the ones of a FEN: dashes, special spaces,
@@ -544,7 +537,7 @@ fn rank_label(part: &str) -> Option<char> {
 }
 
 /// The piece on a square, `Some(None)` for an empty one, or `None` if this is no square.
-fn read_square(ch: char) -> Option<Option<Piece>> {
+pub(crate) fn read_square(ch: char) -> Option<Option<Piece>> {
     const ROLES: [Role; 6] = [
         Role::King,
         Role::Queen,
@@ -956,16 +949,6 @@ R . . . K . . R";
             "8\n8\n8\n8\n8\n8\n8\n8",
         ] {
             assert_eq!(error(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn tells_moves_from_words() {
-        for token in ["e4", "Nf3", "exd5+", "O-O", "e8=Q#", "R1a3"] {
-            assert!(is_san(token), "{token}");
-        }
-        for token in ["", "4", "Be", "Bob", "r1bqkbnr/pppp1ppp"] {
-            assert!(!is_san(token), "{token}");
         }
     }
 }

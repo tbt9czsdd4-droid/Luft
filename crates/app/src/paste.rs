@@ -9,7 +9,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use luft_core::{CastlingMode, FoundPosition, GameTree, ParsedGames};
+use luft_core::{CastlingMode, FoundPosition, GameTree, PastedGames};
 
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
 use crate::text_search::{PastedList, search_text};
@@ -22,8 +22,8 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"]
 pub enum ParsedPaste {
     /// A single position parsed from a 4- or 6-field Standard/Chess960 FEN.
     Fen(GameTree),
-    /// The readable games of a single- or multi-game PGN.
-    Pgn(ParsedGames),
+    /// The readable games of a single- or multi-game PGN, or of moves in another notation.
+    Pgn(PastedGames),
     /// A validated Lichess or Chess.com link ready for background HTTP import.
     Link(ChessLink),
     /// A local PNG/JPEG/WebP image file path (or decoded `file://` URI) for offline board vision.
@@ -468,9 +468,9 @@ mod tests {
     fn parses_single_and_multi_game_pgns_even_when_headers_contain_urls() {
         let headerless = "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 *";
         match parse_smart_paste(headerless).expect("headerless PGN must parse") {
-            ParsedPaste::Pgn(ParsedGames { games, .. }) => {
+            ParsedPaste::Pgn(PastedGames { games, .. }) => {
                 assert_eq!(games.len(), 1);
-                assert_eq!(games[0].main_line().len(), 7);
+                assert_eq!(games[0].tree.main_line().len(), 7);
             }
             other => panic!("expected Pgn, got {other:?}"),
         }

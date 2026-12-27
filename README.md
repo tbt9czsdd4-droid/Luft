@@ -41,7 +41,7 @@ Switch in **View → Layout** or **Preferences → General**. In both layouts yo
 - **PGN files** with one or many games, nested variations, comments, move marks, clocks, and drawings. A list with a filter helps you find a game, and `Ctrl+Right` and `Ctrl+Left` step through the file.
 - **Files with errors:** if some games cannot be read, Luft opens the others and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
 - **Import from a link:** paste a link to a Lichess game or study, or to a Chess.com game.
-- **Paste any text** (`Ctrl+V`): Luft finds the positions and links in it, for example in a mail, a forum post, or an engine log, and also boards drawn with characters. Several finds open as a list.
+- **Paste any text** (`Ctrl+V`): Luft finds the positions and links in it, for example in a mail, a forum post, or an engine log, and also boards drawn with characters. Several finds open as a list. Moves can have figurines (`♘f3`), the piece letters of German, French, Spanish, Italian, Dutch, or Portuguese, or forms such as `e2e4` and `Ng1-f3`. If a move is not legal, the game opens up to it, and Luft names it.
 - **Undo** (`Ctrl+Z`) covers all changes to a game, and also New Game, Open, and paste.
 - **Opening names** with ECO codes, recognised offline, also after transpositions.
 - **Players, result, and clocks** above and below the board, if the game has them.

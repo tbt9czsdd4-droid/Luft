@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use luft_core::{
     CastlingMode, Color, CoreError, FoundPosition, GameNode, GameTree, Move, NodeAnnotations,
-    NodeId, ParsedGames, PositionState, Role, SkippedGames, Square, has_auto_annotations,
-    strip_auto_annotations,
+    NodeId, PastedGame, PastedGames, PositionState, Role, SkippedGames, Square, StopReason,
+    has_auto_annotations, strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
 use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
@@ -1807,12 +1807,10 @@ impl AppState {
                 effects.push(Effect::ShowStatus("Pasted FEN".to_string()));
                 effects
             }
-            Ok(ParsedPaste::Pgn(ParsedGames { games, skipped })) => {
-                let status = match games.len() {
-                    1 => "Pasted PGN".to_string(),
-                    count => format!("Pasted PGN ({count} games)"),
-                };
-                self.load_pasted_games(games, loaded_message(status, skipped.as_ref()))
+            Ok(ParsedPaste::Pgn(PastedGames { games, skipped })) => {
+                let message = pasted_games_message(&games, skipped.as_ref());
+                let trees = games.into_iter().map(|game| game.tree);
+                self.load_pasted_games(trees.collect(), message)
             }
             Ok(ParsedPaste::Position(position)) => {
                 let message = pasted_positions_message(std::slice::from_ref(&position));
@@ -2370,6 +2368,42 @@ fn loaded_message(status: String, skipped: Option<&SkippedGames>) -> Effect {
         Some(SkippedGames { count, first_error }) => Effect::ShowError(format!(
             "{status} — skipped {count} unreadable games (first: {first_error})"
         )),
+    }
+}
+
+/// Message for pasted games, which names the first move that could not be played.
+fn pasted_games_message(games: &[PastedGame], skipped: Option<&SkippedGames>) -> Effect {
+    let mut status = match games.len() {
+        1 => "Pasted PGN".to_owned(),
+        count => format!("Pasted PGN ({count} games)"),
+    };
+    let mut stops = games
+        .iter()
+        .enumerate()
+        .flat_map(|(index, game)| game.stops.iter().map(move |stop| (index + 1, stop)));
+    let Some((number, first)) = stops.next() else {
+        return loaded_message(status, skipped);
+    };
+    let mut place = first.to_string();
+    if first.in_variation {
+        place.push_str(" in a variation");
+    }
+    if games.len() > 1 {
+        place.push_str(&format!(" of game {number}"));
+    }
+    let reason = match first.reason {
+        StopReason::Illegal => "not a legal move",
+        StopReason::Ambiguous => "several moves are possible",
+    };
+    status = format!("{status} — stopped at {place}: {reason}");
+    match stops.count() {
+        0 => {}
+        1 => status.push_str(" (and 1 more line)"),
+        more => status.push_str(&format!(" (and {more} more lines)")),
+    }
+    match skipped {
+        None => Effect::ShowError(status),
+        skipped => loaded_message(status, skipped),
     }
 }
 
@@ -3549,7 +3583,14 @@ mod tests {
     fn paste_and_link_import_open_the_readable_games_and_name_the_skipped_ones() {
         let mut state = AppState::new();
         let effects = state.apply(Action::ApplySmartPaste(PARTLY_READABLE_PGN.to_owned()));
-        assert!(effects.contains(&Effect::ShowError(format!("Pasted PGN — {SKIP_NOTE}"))));
+        assert!(
+            effects.contains(&Effect::ShowError(
+                "Pasted PGN (2 games) — stopped at 2. Ke3 of game 2: not a legal move \
+                 — skipped 1 unreadable game (game 3: unsupported chess variant `Crazyhouse`)"
+                    .to_owned()
+            )),
+            "{effects:?}"
+        );
         assert_eq!(state.tree().header("White"), Some("Alpha"));
 
         let parsed = luft_core::parse_pgn_bytes(
@@ -3581,6 +3622,47 @@ mod tests {
             [Effect::ShowError(message)] if message.contains("game 1, ply 1: illegal move `Ke3`")
         ));
         assert_eq!(state.game_count(), 2);
+    }
+
+    #[test]
+    fn pasted_games_open_up_to_a_wrong_move_and_the_message_names_it() {
+        for (text, plies, message) in [
+            (
+                "1. e4 e5 2. Sf3 Sc6 3. Lb5",
+                5,
+                Effect::ShowStatus("Pasted PGN".to_owned()),
+            ),
+            (
+                "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Qh8 Nf6",
+                6,
+                Effect::ShowError("Pasted PGN — stopped at 4. Qh8: not a legal move".to_owned()),
+            ),
+            (
+                "1. d4 d5 2. Sf3 Sf6 3. Sd2 e6",
+                4,
+                Effect::ShowError(
+                    "Pasted PGN — stopped at 3. Sd2: several moves are possible".to_owned(),
+                ),
+            ),
+            (
+                "1. e4 e5 (1... Ke6) (1... Kd6) (1... Kf6) 2. Nf3",
+                3,
+                Effect::ShowError(
+                    "Pasted PGN — stopped at 1... Ke6 in a variation: not a legal move \
+                     (and 2 more lines)"
+                        .to_owned(),
+                ),
+            ),
+        ] {
+            let mut state = AppState::new();
+            let effects = state.apply(Action::ApplySmartPaste(text.to_owned()));
+            assert_eq!(effects.last(), Some(&message), "{text}");
+            assert_eq!(state.tree().main_line_len() - 1, plies, "{text}");
+            assert_eq!(state.store().file_path(), None);
+            // The game before the paste is one undo away.
+            state.apply(Action::Undo);
+            assert_eq!(state.tree().len(), 1, "{text}");
+        }
     }
 
     /// Everything undo and redo must bring back: content, displayed node, and dirty flag.

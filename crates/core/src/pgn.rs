@@ -3,7 +3,7 @@
 //! `[%eval]`, `[%cal]`, `[%csl]`, plus unknown commands).
 
 use std::io::{Cursor, Seek, SeekFrom};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use pgn_reader::{RawComment, RawTag, Reader, SanPlus, Skip, Visitor};
 use shakmaty::{CastlingMode, Color, KnownOutcome, Outcome, Square};
@@ -12,6 +12,7 @@ use thiserror::Error;
 use crate::annotations::{BoardDrawing, DrawingColor, Nag, NodeAnnotations};
 use crate::error::CoreError;
 use crate::fen::FenError;
+use crate::pasted_pgn::{StoppedLine, WrittenMoves};
 use crate::tree::{GameNode, GameTree, NodeId};
 
 const SUPPORTED_TAG_LINE_BYTES: usize = 4096;
@@ -92,9 +93,31 @@ pub fn parse_pgn_games(input: &str) -> Result<Vec<GameTree>, PgnError> {
 /// Unreadable games are skipped and reported in [`ParsedGames::skipped`]. If no game is readable,
 /// the error of the first one is returned.
 pub fn parse_pgn_bytes(input: &[u8]) -> Result<ParsedGames, PgnError> {
+    let games = read_games(input)?.into_iter().map(|(_, game)| game);
+    let (games, skipped) = keep_readable(games)?;
+    Ok(ParsedGames {
+        games: games.into_iter().map(|game| game.tree).collect(),
+        skipped,
+    })
+}
+
+/// A game as the reader left it.
+#[derive(Debug)]
+pub(crate) struct ReadGame {
+    pub tree: GameTree,
+    /// Number of moves read. Two variations with the same move count it twice.
+    pub moves: usize,
+    /// Lines that end early; only for moves read as they are written ([`WrittenMoves`]).
+    pub stops: Vec<StoppedLine>,
+}
+
+/// A game, or why it cannot be read, with its place in the input.
+type PlacedGame = (Range<usize>, Result<ReadGame, PgnError>);
+
+/// Read every game of an input, the unreadable ones as errors.
+pub(crate) fn read_games(input: &[u8]) -> Result<Vec<PlacedGame>, PgnError> {
     let mut reader = make_reader(input);
     let mut games = Vec::new();
-    let mut skipped: Option<SkippedGames> = None;
 
     for game_index in 1usize.. {
         let to_error = |err: std::io::Error| reader_error(game_index, &err);
@@ -103,48 +126,75 @@ pub fn parse_pgn_bytes(input: &[u8]) -> Result<ParsedGames, PgnError> {
         }
         let game_start = reader.stream_position().map_err(to_error)?;
 
-        let (error, reader_gave_up) = match reader.read_game(&mut GameTreeVisitor::new(game_index))
-        {
-            Ok(Some(Ok(tree))) => {
-                games.push(tree);
-                continue;
-            }
-            Ok(Some(Err(err))) => (err, false),
+        let (game, reader_gave_up) = match reader.read_game(&mut GameTreeVisitor::new(game_index)) {
+            Ok(Some(game)) => (game, false),
             Ok(None) => break,
-            Err(io_err) => (to_error(io_err), true),
+            Err(io_err) => (Err(to_error(io_err)), true),
         };
-        match &mut skipped {
-            Some(skipped) => skipped.count += 1,
-            None => {
-                skipped = Some(SkippedGames {
-                    count: 1,
-                    first_error: error,
-                });
+        if game.is_err() {
+            // The reader normally continues after the skipped game. But an unclosed comment runs
+            // on into the games behind it, up to their next `}` or the end of the input, and an
+            // overlong header leaves the reader inside the game.
+            let next_headers = next_game_headers(input, game_start);
+            reader.has_more().map_err(to_error)?;
+            if reader_gave_up || reader.stream_position().map_err(to_error)? > next_headers {
+                reader
+                    .seek(SeekFrom::Start(next_headers))
+                    .map_err(to_error)?;
             }
         }
+        let game_end = reader.stream_position().map_err(to_error)?;
+        let offset = |at: u64| usize::try_from(at).map_or(input.len(), |at| at.min(input.len()));
+        games.push((offset(game_start)..offset(game_end), game));
+    }
+    Ok(games)
+}
 
-        // The reader normally continues after the skipped game. But an unclosed comment runs on
-        // into the games behind it, up to their next `}` or the end of the input, and an
-        // overlong header leaves the reader inside the game.
-        let next_headers = next_game_headers(input, game_start);
-        reader.has_more().map_err(to_error)?;
-        if reader_gave_up || reader.stream_position().map_err(to_error)? > next_headers {
-            reader
-                .seek(SeekFrom::Start(next_headers))
-                .map_err(to_error)?;
+/// Read the one game in `input`, with its moves as they are written.
+pub(crate) fn read_written_game(
+    input: &str,
+    moves: WrittenMoves<'_>,
+    game_index: usize,
+) -> Result<ReadGame, PgnError> {
+    let mut visitor = GameTreeVisitor {
+        game_index,
+        written: Some(moves),
+    };
+    match make_reader(input.as_bytes()).read_game(&mut visitor) {
+        Ok(Some(game)) => game,
+        Ok(None) => Err(PgnError::EmptyInput),
+        Err(err) => Err(reader_error(game_index, &err)),
+    }
+}
+
+/// Separate the readable games from the others; it is an error if there are none.
+pub(crate) fn keep_readable(
+    results: impl Iterator<Item = Result<ReadGame, PgnError>>,
+) -> Result<(Vec<ReadGame>, Option<SkippedGames>), PgnError> {
+    let mut games = Vec::new();
+    let mut skipped: Option<SkippedGames> = None;
+    for result in results {
+        match (result, &mut skipped) {
+            (Ok(game), _) => games.push(game),
+            (Err(_), Some(skipped)) => skipped.count += 1,
+            (Err(first_error), None) => {
+                skipped = Some(SkippedGames {
+                    count: 1,
+                    first_error,
+                });
+            }
         }
     }
 
     if skipped.is_some() {
         // Without headers and moves this is the tail of a skipped game or plain text with a
         // stray `?`, not a game worth opening.
-        games.retain(|tree| !tree.headers().is_empty() || tree.main_line_len() > 1);
+        games.retain(|game| !game.tree.headers().is_empty() || game.tree.main_line_len() > 1);
     }
     if games.is_empty() {
         return Err(skipped.map_or(PgnError::EmptyInput, |skipped| skipped.first_error));
     }
-
-    Ok(ParsedGames { games, skipped })
+    Ok((games, skipped))
 }
 
 fn reader_error(game: usize, err: &std::io::Error) -> PgnError {
@@ -204,6 +254,11 @@ struct MovetextState {
     just_closed_variation: bool,
     partial_comment: Vec<u8>,
     saw_any_content: bool,
+    moves: usize,
+    stops: Vec<StoppedLine>,
+    /// Number of open variations where a line stopped: everything up to its end is left out, and
+    /// with 0 the rest of the game.
+    stopped_in: Option<usize>,
 }
 
 impl MovetextState {
@@ -228,20 +283,25 @@ impl MovetextState {
     }
 }
 
-struct GameTreeVisitor {
+struct GameTreeVisitor<'a> {
     game_index: usize,
+    /// If set, the reader only gives the places of the moves, and these are the moves.
+    written: Option<WrittenMoves<'a>>,
 }
 
-impl GameTreeVisitor {
+impl GameTreeVisitor<'_> {
     const fn new(game_index: usize) -> Self {
-        Self { game_index }
+        Self {
+            game_index,
+            written: None,
+        }
     }
 }
 
-impl Visitor for GameTreeVisitor {
+impl Visitor for GameTreeVisitor<'_> {
     type Tags = Vec<(String, String)>;
     type Movetext = MovetextState;
-    type Output = Result<GameTree, PgnError>;
+    type Output = Result<ReadGame, PgnError>;
 
     fn begin_tags(&mut self) -> ControlFlow<Self::Output, Self::Tags> {
         ControlFlow::Continue(Vec::new())
@@ -279,6 +339,9 @@ impl Visitor for GameTreeVisitor {
             just_closed_variation: false,
             partial_comment: Vec::new(),
             saw_any_content,
+            moves: 0,
+            stops: Vec::new(),
+            stopped_in: None,
         })
     }
 
@@ -288,6 +351,13 @@ impl Visitor for GameTreeVisitor {
         san_plus: SanPlus,
     ) -> ControlFlow<Self::Output> {
         movetext.saw_any_content = true;
+        let written = self
+            .written
+            .as_mut()
+            .and_then(WrittenMoves::next_with_letters);
+        if movetext.stopped_in.is_some() {
+            return ControlFlow::Continue(());
+        }
 
         let Some(curr_node) = movetext.tree.node(movetext.current) else {
             return ControlFlow::Break(Err(PgnError::Syntax {
@@ -296,9 +366,28 @@ impl Visitor for GameTreeVisitor {
             }));
         };
         let next_ply = curr_node.ply() + 1;
-        let mv = match san_plus.san.to_move(curr_node.position().as_chess()) {
-            Ok(mv) => mv,
-            Err(_) => {
+        let mv = match written {
+            None => san_plus.san.to_move(curr_node.position().as_chess()).ok(),
+            Some((written, letters)) => match written.play(curr_node.position(), letters) {
+                Ok(mv) => Some(mv),
+                Err(reason) => {
+                    let open_variations = movetext.variation_stack.len();
+                    movetext.stops.push(StoppedLine {
+                        ply: next_ply,
+                        move_number: curr_node.position().fullmoves(),
+                        turn: curr_node.position().turn(),
+                        text: written.text().to_owned(),
+                        reason,
+                        in_variation: open_variations > 0,
+                    });
+                    movetext.stopped_in = Some(open_variations);
+                    return ControlFlow::Continue(());
+                }
+            },
+        };
+        let mv = match mv {
+            Some(mv) => mv,
+            None => {
                 return ControlFlow::Break(Err(PgnError::IllegalMove {
                     game: self.game_index,
                     ply: next_ply,
@@ -318,6 +407,7 @@ impl Visitor for GameTreeVisitor {
             }
         };
 
+        movetext.moves += 1;
         movetext.current = next_id;
         movetext.just_closed_variation = false;
         if let Some(frame) = movetext.variation_stack.last_mut() {
@@ -345,7 +435,9 @@ impl Visitor for GameTreeVisitor {
         nag: pgn_reader::Nag,
     ) -> ControlFlow<Self::Output> {
         movetext.saw_any_content = true;
-        if let Ok(ann) = movetext.tree.annotations_mut(movetext.current) {
+        if movetext.stopped_in.is_none()
+            && let Ok(ann) = movetext.tree.annotations_mut(movetext.current)
+        {
             ann.add_nag(Nag(nag.0));
         }
         ControlFlow::Continue(())
@@ -376,6 +468,9 @@ impl Visitor for GameTreeVisitor {
             full.extend_from_slice(comment.as_bytes());
             decode_pgn_text(&full)
         };
+        if movetext.stopped_in.is_some() {
+            return ControlFlow::Continue(());
+        }
         let normalized = normalize_line_endings(&raw_text);
 
         if movetext.is_expecting_pre_comment() {
@@ -392,6 +487,13 @@ impl Visitor for GameTreeVisitor {
         movetext: &mut Self::Movetext,
     ) -> ControlFlow<Self::Output, Skip> {
         movetext.saw_any_content = true;
+        if movetext.stopped_in.is_some() {
+            movetext.variation_stack.push(VariationFrame {
+                return_node: movetext.current,
+                at_variation_start: false,
+            });
+            return ControlFlow::Continue(Skip(false));
+        }
 
         // If a comment appeared between `)` and a following sibling `(`, keep it on the
         // node we returned to rather than attaching it to the sibling variation's first move.
@@ -422,7 +524,14 @@ impl Visitor for GameTreeVisitor {
     fn end_variation(&mut self, movetext: &mut Self::Movetext) -> ControlFlow<Self::Output> {
         movetext.saw_any_content = true;
 
-        let Some(frame) = movetext.variation_stack.pop() else {
+        let closed = movetext.variation_stack.pop();
+        if let Some(open_variations) = movetext.stopped_in {
+            if movetext.variation_stack.len() >= open_variations {
+                return ControlFlow::Continue(());
+            }
+            movetext.stopped_in = None;
+        }
+        let Some(frame) = closed else {
             return ControlFlow::Break(Err(PgnError::UnmatchedVariationClose {
                 game: self.game_index,
             }));
@@ -447,7 +556,7 @@ impl Visitor for GameTreeVisitor {
     }
 
     fn end_game(&mut self, mut movetext: Self::Movetext) -> Self::Output {
-        if !movetext.variation_stack.is_empty() {
+        if !movetext.variation_stack.is_empty() && movetext.stopped_in != Some(0) {
             return Err(PgnError::UnclosedVariation {
                 game: self.game_index,
             });
@@ -468,7 +577,11 @@ impl Visitor for GameTreeVisitor {
             movetext.tree.set_result(Some(header_result));
         }
 
-        Ok(movetext.tree)
+        Ok(ReadGame {
+            tree: movetext.tree,
+            moves: movetext.moves,
+            stops: movetext.stops,
+        })
     }
 }
 

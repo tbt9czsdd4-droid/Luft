@@ -11,6 +11,7 @@ pub mod eval;
 pub mod fen;
 pub mod find;
 pub mod openings;
+pub mod pasted_pgn;
 pub mod pgn;
 pub mod report;
 pub mod tree;
@@ -34,8 +35,11 @@ pub use eval::{
     cp_to_expected_score, detect_engine_kind, expected_score_to_cp,
 };
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
-pub use find::{FoundPosition, FoundPositions, find_positions, is_san, plain_text};
+pub use find::{FoundPosition, FoundPositions, find_positions, plain_text};
 pub use openings::{OpeningError, OpeningIndex, OpeningInfo, OpeningLoadStats, position_zobrist};
+pub use pasted_pgn::{
+    PastedGame, PastedGames, StopReason, StoppedLine, is_written_move, parse_pasted_pgn,
+};
 pub use pgn::{
     ParsedGames, PgnError, SkippedGames, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes,
     parse_pgn_games, serialize_pgn, serialize_pgn_games,
