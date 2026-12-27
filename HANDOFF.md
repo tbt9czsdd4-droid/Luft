@@ -4,7 +4,7 @@
 **M22.4** (copied files) of "M22: Paste Anything" in `ROADMAP.md`. No blockers. It ends with a try on Windows by the user and the offer of a release. M22.5 needs about 30 real screenshots from the user (Chess.com, ChessBase, books, videos, phone); asked on 2026-12-27, no answer yet, so remind them.
 
 ## State
-- M22.1 to M22.3 are committed but not pushed. The user checked all three by eye, except the last addition: File -> Import from Link takes links to pictures too.
+- M22.1 to M22.3 are committed but not pushed. The user checked all three by eye, also that File -> Import from Link takes links to pictures.
 - 39 of the 42 cases in `tests/fixtures/paste/cases.txt` give the expected result. `NOT_YET` in `crates/app/src/text_search.rs` lists the other 3, all for M22.4. When one starts to work, the test fails until it is removed there.
 - Tests: 562 passed, 10 ignored. The 4 live tests (`live_smoke`) passed on 2026-12-27.
 - Release 0.2.0 is on GitHub for all three systems. `~/.local/bin/luft` is the same build, without M22.
