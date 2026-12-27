@@ -1,0 +1,9 @@
+jester SVG chess piece set
+==========================
+
+Author: the Luft project
+Source: drawn for Luft by its own shape generator (tools/train_vision/piece_families.py)
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later), like Luft itself
+
+The bishop is a jester, as in French, where it is called "fou".
+Licence text: see LICENSE in the root folder of Luft, or https://www.gnu.org/licenses/gpl-3.0.html

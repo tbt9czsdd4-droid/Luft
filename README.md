@@ -70,7 +70,7 @@ This works for boards on a screen and printed diagrams, not for photos of a real
 
 ### Preferences
 
-`Ctrl+,` opens the preferences. Changes apply and are saved at once. There are 14 piece sets and 23 board themes, and you can change almost every shortcut.
+`Ctrl+,` opens the preferences. Changes apply and are saved at once. There are 16 piece sets and 23 board themes, and you can change almost every shortcut.
 
 | Board & Pieces | Analysis |
 | --- | --- |
@@ -206,7 +206,7 @@ Run `./scripts/check.sh` before a change: it checks formatting, runs Clippy, and
 Luft is free software under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)).
 
 - [Nibbler](https://github.com/rooklift/nibbler) by rooklift is the model for much of Luft's behaviour.
-- The piece sets and board textures come from [Lichess](https://github.com/lichess-org/lila) and their artists. Each set in [`assets/pieces`](assets/pieces) has its own licence file; for the textures, see [`assets/boards/textures/LICENSE`](assets/boards/textures/LICENSE).
+- The piece sets and board textures come from [Lichess](https://github.com/lichess-org/lila) and their artists; Elephant and Jester were drawn for Luft. Each set in [`assets/pieces`](assets/pieces) has its own licence file; for the textures, see [`assets/boards/textures/LICENSE`](assets/boards/textures/LICENSE).
 - The opening names come from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0).
 - The model for recognising pictures was trained for Luft; see [`assets/models/LICENSE`](assets/models/LICENSE).
 - Built with [Slint](https://slint.dev/), [shakmaty](https://github.com/niklasf/shakmaty), and [pgn-reader](https://github.com/niklasf/rust-pgn-reader).
