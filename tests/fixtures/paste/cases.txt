@@ -1,0 +1,160 @@
+fen plain -> position
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3
+=====
+fen placement only -> position
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R
+=====
+fen with label -> position
+FEN: r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3
+=====
+fen in a sentence -> position
+What should White play here? r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3 I like Bb5
+=====
+fen in backticks -> position
+`r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3`
+=====
+fen in quotes -> position
+"r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+=====
+fen with typographic dash -> position
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq – 2 3
+=====
+fen broken over two lines -> position
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/
+PPPP1PPP/RNBQKB1R w KQkq - 2 3
+=====
+fen tag only -> position
+[FEN "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"]
+=====
+three fens on three lines -> 3 positions
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3
+8/8/8/4k3/8/8/4P3/4K3 w - - 0 1
+8/5pk1/6p1/3P3p/2Q4P/6P1/5PK1/4q3 w - - 0 1
+=====
+epd with bm -> position
+r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - bm Bb5; id "x";
+=====
+uci position command -> position, 1 ply
+position fen r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3 moves f1b5
+=====
+lichess analysis url with fen -> position
+https://lichess.org/analysis/r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R_w_KQkq_-_2_3
+=====
+lichess analysis standard url -> position
+https://lichess.org/analysis/standard/r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R_w_KQkq_-_2_3
+=====
+lichess editor url -> position
+https://lichess.org/editor/r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R_w_KQkq_-_2_3?color=white
+=====
+chess.com analysis url with fen -> position
+https://www.chess.com/analysis?fen=r1bqkbnr%2Fpppp1ppp%2F2n5%2F4p3%2F4P3%2F5N2%2FPPPP1PPP%2FRNBQKB1R+w+KQkq+-+2+3
+=====
+lichess puzzle url -> link
+https://lichess.org/training/SzQDy
+=====
+lichess broadcast game url -> link
+https://lichess.org/broadcast/some-event/round-6/G1U6CbQm/G3ZdKfHI
+=====
+chess.com puzzle url -> message
+https://www.chess.com/puzzles/problem/1234567
+=====
+chess.com event game url -> message
+https://www.chess.com/events/2024-some-event/01/Carlsen_Magnus-Nakamura_Hikaru
+=====
+game link in a sentence -> link
+check this game https://lichess.org/AbCdEfGh it was crazy
+=====
+two game links -> 2 links
+https://lichess.org/AbCdEfGh
+https://lichess.org/IjKlMnOp
+=====
+markdown link -> link
+[my game](https://lichess.org/AbCdEfGh)
+=====
+moves with numbers -> 6 plies
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6
+=====
+moves without numbers -> 6 plies
+e4 e5 Nf3 Nc6 Bb5 a6
+=====
+moves with prose around -> 5 plies
+I played 1. e4 e5 2. Nf3 Nc6 3. Bb5 and my friend resigned
+=====
+figurine moves -> 6 plies
+1. e4 e5 2. ♘f3 ♞c6 3. ♗b5 a6
+=====
+german moves -> 6 plies
+1. e4 e5 2. Sf3 Sc6 3. Lb5 a6
+=====
+uci moves -> 5 plies
+e2e4 e7e5 g1f3 b8c6 f1b5
+=====
+long algebraic -> 4 plies
+1. e2-e4 e7-e5 2. Ng1-f3 Nb8-c6
+=====
+castling with zeros -> 8 plies
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. 0-0 Nf6
+=====
+pgn in code fence -> 4 plies
+```
+[White "A"]
+[Black "B"]
+
+1. e4 e5 2. Nf3 Nc6 *
+```
+=====
+quoted mail pgn -> 4 plies
+> [White "A"]
+> [Black "B"]
+>
+> 1. e4 e5 2. Nf3 Nc6 *
+=====
+one wrong move in the middle -> 6 plies and a message
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Qh8 Nf6 5. O-O Be7
+=====
+moves from the middle of a game -> message
+14. Bd3 Qe7 15. O-O Rd8
+=====
+path of a pgn file -> pgn file
+/home/someone/games/club.pgn
+=====
+uri of a pgn file -> pgn file
+file:///home/someone/games/club.pgn
+=====
+direct image url -> image link
+https://i.imgur.com/abcdefg.png
+=====
+data image url -> image
+data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+=====
+ascii board stockfish style -> position
+ +---+---+---+---+---+---+---+---+
+ | r | n | b | q | k | b | n | r | 8
+ +---+---+---+---+---+---+---+---+
+ | p | p | p | p | p | p | p | p | 7
+ +---+---+---+---+---+---+---+---+
+ |   |   |   |   |   |   |   |   | 6
+ +---+---+---+---+---+---+---+---+
+ |   |   |   |   |   |   |   |   | 5
+ +---+---+---+---+---+---+---+---+
+ |   |   |   |   | P |   |   |   | 4
+ +---+---+---+---+---+---+---+---+
+ |   |   |   |   |   |   |   |   | 3
+ +---+---+---+---+---+---+---+---+
+ | P | P | P | P |   | P | P | P | 2
+ +---+---+---+---+---+---+---+---+
+ | R | N | B | Q | K | B | N | R | 1
+ +---+---+---+---+---+---+---+---+
+=====
+unicode board -> position
+♜♞♝♛♚♝♞♜
+♟♟♟♟♟♟♟♟
+........
+........
+....♙...
+........
+♙♙♙♙.♙♙♙
+♖♘♗♕♔♗♘♖
+=====
+piece list -> position
+White: Kg1, Qd1, Rf1, pawns f2 g2 h2. Black: Kg8, Qd8, pawns f7 g7 h7
