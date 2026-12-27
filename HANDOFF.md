@@ -4,7 +4,7 @@
 **M22.2** (forgiving moves) of "M22: Paste Anything" in `ROADMAP.md`. No blockers for M22.2 to M22.4. M22.5 needs about 30 real screenshots from the user (Chess.com, ChessBase, books, videos, phone); asked on 2026-12-27, no answer yet, so remind them.
 
 ## State
-- M22.1 is committed but not pushed. The user has been asked to try it by eye; no answer yet.
+- M22.1 is committed but not pushed. The user checked it by eye (2026-12-27): passed.
 - 27 of the 42 cases in `tests/fixtures/paste/cases.txt` open. `NOT_YET` in `crates/app/src/text_search.rs` lists the others with their task. When one starts to work, the test fails until it is removed there.
 - Tests: 542 passed, 8 ignored.
 - Release 0.2.0 is on GitHub for all three systems. `~/.local/bin/luft` is the same build, without M22.1.
