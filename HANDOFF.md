@@ -3,8 +3,6 @@
 ## Next task
 **M22.7** (better training pictures) in "M22: Paste Anything" of `ROADMAP.md`. It needs `uv sync --project tools/train_vision` (3.2 GB) and a long training run on the graphics card. Compare with the numbers of M22.5 in `DECISIONS.md` (same test pictures).
 
-**Open:** the user's check by eye of M22.6 (pictures in `target/check-m22.6`): the note below "Side to move" in the board editor.
-
 **Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up at the release offer in M22.10. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
 2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip`.
