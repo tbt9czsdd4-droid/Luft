@@ -5,7 +5,7 @@
 
 After that M22.12 (more varied training pieces) and then M22.10.
 
-**Waiting for the user:** the check by eye of M22.9 (list of positions from a book page). Ask for the result first.
+The user checked M22.9 by eye on 2026-12-27: everything passed.
 
 **For M22.10:** covered or cut boards are rated sure more often than before (59 of 232, was 41). Details: M22.8 in `DECISIONS.md`.
 
