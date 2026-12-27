@@ -1,9 +1,7 @@
-# Handoff: 2026-12-27, M22.14 done, M22 complete
+# Handoff: 2026-12-27, 0.3.0 released
 
 ## Next task
-**Release 0.3.0 is under way (user, 2026-12-27):** version set and `main` pushed; after CI, push the tag `v0.3.0`, wait for the packages, and install the Linux one into `~/.local`. Then the user tries the Windows package (copied files of M22.4 above all).
-
-After that, no new milestone is planned: "Future growth" in `ROADMAP.md` has the ideas, and the user decides.
+**The user tries 0.3.0 on Windows** (after the next dual boot; copied files of M22.4 above all). Then ask what comes next: no milestone is planned, "Future growth" in `ROADMAP.md` has the ideas.
 
 ## Milestone check of M22 (2026-12-27)
 - Paste: all 42 cases give the expected result.
@@ -11,12 +9,13 @@ After that, no new milestone is planned: "Future growth" in `ROADMAP.md` has the
 - Wrong but sure: 0 for normal boards, 2 of 336 covered ones (accepted by the user).
 - Real screenshots: 96.2%. Time per picture: 127 ms, slowest 193.
 - Start 22 ms and 16 wakeups in 8 s at rest, both as in 0.2.0.
-- Not tried: Windows by hand, and macOS at all.
+- Not tried by hand: Windows and macOS.
 
 ## State
-- Ask before every push. CI run 52156724685 (M22.15): Linux and Windows passed; macOS got no machine.
+- Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. Later commits are local. Ask before every push.
 - Tests: 594 passed.
-- Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
+- `~/.local/bin/luft` is the released Linux package 0.3.0, so `gate.py` compares with it.
+- Cleaned up on 2026-12-27 (33 to 17 GB): `target/debug/incremental`, `target/ui`, and `target/check-*` are gone, so run `tools/ui/build.sh` before the UI scripts.
 - No free macOS runner: `gh run rerun <id> --failed`.
 
 ## Tools
