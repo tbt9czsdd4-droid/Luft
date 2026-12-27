@@ -1,7 +1,7 @@
 # Handoff: 2026-12-27, M22.12 done
 
 ## Next task
-**M22.10** (straight to the board) in `ROADMAP.md`: make "sure" trustworthy, then load sure boards without the board editor. Then M22.14 (new `README.md`, Smart Paste in front) and the release.
+**M22.10** (straight to the board) in `ROADMAP.md`: make "sure" trustworthy, then load sure boards without the board editor. Then M22.15 (unreliable test), M22.14 (new `README.md`, Smart Paste in front), and the release.
 
 - **New weights** (run `e1`): the user accepted them although they narrowly miss the conditions; details under M22.12 in `DECISIONS.md`.
 - **Start values:** `target/vision-test/m22.12.txt`, with one line per picture in `m22.12.tsv`. Wrong but rated sure: 5 for `choosing`, 1 drawn page.
@@ -18,7 +18,7 @@
 3. After CI and the Windows check, push the tag.
 
 ## State
-- M22.1 to M22.9 and M22.11 to M22.13 are pushed to `main` (the user asked for it), without a tag or release. Ask before every further push.
+- M22.1 to M22.9 and M22.11 to M22.13 are pushed to `main`, without a tag or release. Ask before every push. CI: Linux and Windows passed; macOS never got a runner, so M22 is untested there.
 - Tests: 586 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. No free macOS runner: `gh run rerun <id> --failed`.
@@ -28,7 +28,7 @@
 - `tools/ui` (see its `README.md`): drive the app without a display.
 
 ## Gotchas
-- `headless_low_nibbler_area_shows_moves_instead_of_the_graph` often fails when all tests run at once, and passes alone.
+- `headless_low_nibbler_area_shows_moves_instead_of_the_graph` often fails when all tests run at once (M22.15).
 - `target/` is a Btrfs subvolume and grows fast: delete what you put there, but not `target/` itself and not with `cargo clean`. Keep scripts in `tools/`, without personal paths.
 - For checks by eye, have a release build and test files ready in `target/check-<task>`.
 - Ask before deleting anything outside the project.
