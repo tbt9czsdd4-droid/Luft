@@ -23,7 +23,7 @@ use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame};
 use crate::link_fetch::FetchedLink;
-use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::link_import::{ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link};
 use crate::link_list::LinkList;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::{PgnStore, SaveToken};
@@ -130,6 +130,8 @@ pub enum Effect {
     FetchLink(ChessLink),
     /// Fetch several links from one pasted text, one after the other, off the UI thread.
     FetchLinkList(LinkList),
+    /// Download the picture behind a pasted link off the UI thread and recognize its board.
+    FetchPicture(PictureLink),
     /// Cancel/ignore any in-flight background link import and hide progress feedback.
     CancelLinkImport,
     /// Request cancellation of any active whole-game batch analysis.
@@ -1812,10 +1814,7 @@ impl AppState {
                 let trees = games.into_iter().map(|game| game.tree);
                 self.load_pasted_games(trees.collect(), message)
             }
-            Ok(ParsedPaste::Position(position)) => {
-                let message = pasted_positions_message(std::slice::from_ref(&position));
-                self.load_pasted_games(vec![position.tree], message)
-            }
+            Ok(ParsedPaste::Position(position)) => self.load_found_position(position),
             Ok(ParsedPaste::List(list)) => {
                 let positions: Option<Vec<_>> = list
                     .items
@@ -1833,9 +1832,19 @@ impl AppState {
                 self.load_pasted_games(trees.collect(), message)
             }
             Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
+            Ok(ParsedPaste::PictureLink(link)) => vec![Effect::FetchPicture(link)],
             Ok(ParsedPaste::ImageFile(path)) => vec![Effect::RecognizeImageFile(path)],
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
+    }
+
+    /// Load a position from a text or a link, seen from the side that the link shows at the bottom.
+    fn load_found_position(&mut self, position: FoundPosition) -> Vec<Effect> {
+        let message = pasted_positions_message(std::slice::from_ref(&position));
+        if let Some(bottom) = position.bottom {
+            self.board_flipped = bottom == Color::Black;
+        }
+        self.load_pasted_games(vec![position.tree], message)
     }
 
     /// Load games that belong to no file, and open the game picker if there are several.
@@ -1876,8 +1885,9 @@ impl AppState {
     }
 
     fn import_link(&mut self, raw: &str) -> Vec<Effect> {
-        match parse_chess_url(raw) {
-            Ok(link) => {
+        match parse_link(raw) {
+            Ok(ParsedLink::Position(position)) => self.load_found_position(*position),
+            Ok(ParsedLink::Fetch(link)) => {
                 let mut effects = Vec::new();
                 if self.link_import_open {
                     self.link_import_open = false;
@@ -1924,6 +1934,11 @@ impl AppState {
             );
 
         self.install_store(store);
+        if let Some(node) = fetched.initial_node
+            && self.tree().contains(node)
+        {
+            self.current = node;
+        }
         self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
@@ -1946,6 +1961,13 @@ impl AppState {
                 )
             }
             link if multi => format!("Imported {link} ({count} games)"),
+            link @ ChessLink::LichessPuzzle { .. } => {
+                // As on Lichess, whoever has to find the solution sits at the bottom.
+                let turn = self.current_position().turn();
+                self.board_flipped = turn == Color::Black;
+                let side = turn.fold_wb("White", "Black");
+                format!("Imported {link} — {side} to move, the solution is in the move list")
+            }
             link => format!("Imported {link}"),
         };
 
@@ -3605,6 +3627,7 @@ mod tests {
             games: parsed.games,
             skipped: parsed.skipped,
             initial_game_index: 0,
+            initial_node: None,
         }));
         assert!(
             effects.contains(&Effect::ShowError(
@@ -3919,6 +3942,7 @@ mod tests {
                 games: vec![GameTree::new()],
                 skipped: None,
                 initial_game_index: 0,
+                initial_node: None,
             }),
         ]
     }
@@ -4491,6 +4515,7 @@ mod tests {
             games: chapter_games,
             skipped: None,
             initial_game_index: 1,
+            initial_node: None,
         }));
         assert!(chapter_effects.contains(&Effect::GameReplaced));
         assert!(chapter_effects.contains(&Effect::ShowStatus(
@@ -4511,6 +4536,7 @@ mod tests {
             games: study_games,
             skipped: None,
             initial_game_index: 0,
+            initial_node: None,
         }));
         assert!(study_effects.contains(&Effect::ShowStatus(
             "Imported Lichess study XyZ98765 (2 chapters)".to_string()
@@ -4525,6 +4551,50 @@ mod tests {
         ));
         assert!(matches!(fail_effects.as_slice(), [Effect::ShowError(_)]));
         assert_eq!(state.tree().to_pgn(), before);
+    }
+
+    #[test]
+    fn positions_and_puzzles_from_links_open_from_the_right_side() {
+        const LINK: &str = "https://lichess.org/analysis/8/8/8/4k3/8/8/4P3/4K3_w_-_-_0_1";
+        let mut state = AppState::new();
+        let effects = state.apply(Action::ApplySmartPaste(format!("{LINK}?color=black")));
+        assert_eq!(
+            effects.last(),
+            Some(&Effect::ShowStatus("Pasted position".to_owned()))
+        );
+        assert!(state.board_flipped());
+        // Without a side in the link, the board stays as it is, as for a pasted FEN.
+        state.apply(Action::ApplySmartPaste(LINK.to_owned()));
+        assert!(state.board_flipped());
+
+        // The dialog opens the same links.
+        state.apply(Action::OpenLinkImport);
+        let effects = state.apply(Action::ImportLink(format!("{LINK}?color=white")));
+        assert!(effects.contains(&Effect::GameReplaced));
+        assert!(!state.link_import_open() && !state.board_flipped());
+
+        // A puzzle opens where it starts, with the side that has to find the move at the bottom.
+        let mut game = GameTree::new();
+        let start = game.add_san_move(game.root(), "e4").expect("e4");
+        game.add_san_move(start, "e5").expect("e5");
+        let id = "SzQDy".to_owned();
+        let effects = state.apply(Action::LinkImported(FetchedLink {
+            link: ChessLink::LichessPuzzle { id },
+            games: vec![game],
+            skipped: None,
+            initial_game_index: 0,
+            initial_node: Some(start),
+        }));
+        assert_eq!(state.current_node_id(), start);
+        assert!(effects.contains(&Effect::PositionChanged(start)));
+        assert!(state.board_flipped());
+        assert_eq!(
+            effects.last(),
+            Some(&Effect::ShowStatus(
+                "Imported Lichess puzzle SzQDy — Black to move, the solution is in the move list"
+                    .to_owned()
+            ))
+        );
     }
 
     #[test]

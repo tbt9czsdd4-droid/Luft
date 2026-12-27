@@ -135,6 +135,7 @@ mod tests {
             games: parsed.games,
             skipped: parsed.skipped,
             initial_game_index: 0,
+            initial_node: None,
         }
     }
 

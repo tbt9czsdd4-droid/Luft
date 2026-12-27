@@ -19,8 +19,8 @@ use luft::{
     EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSearchResult, EngineSession,
     EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, FoundEngine, GameAnalysisForm,
     GamePicker, Keymap, KnownEngine, LineHover, LinkImportEvent, LinkImportWorker, LinkList,
-    MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, SuggestedSettings, VisionEvent,
-    VisionRequest, VisionWorker, WindowConfig, WindowLayout, parse_startup_args,
+    MAX_ANIMATED_PIECES, MoveListView, PictureLink, PieceSet, RepaintThrottle, SuggestedSettings,
+    VisionEvent, VisionRequest, VisionWorker, WindowConfig, WindowLayout, parse_startup_args,
     resolve_board_theme,
 };
 use luft_core::{
@@ -192,12 +192,17 @@ impl FileIoSink for FileIoWorker {
 /// Non-blocking HTTP link-import driver abstracted for deterministic headless testing.
 trait LinkImportSink {
     fn submit(&mut self, link: ChessLink) -> u64;
+    fn submit_picture(&mut self, picture: PictureLink) -> u64;
     fn drain_events(&mut self) -> Vec<LinkImportEvent>;
 }
 
 impl LinkImportSink for LinkImportWorker {
     fn submit(&mut self, link: ChessLink) -> u64 {
         LinkImportWorker::submit(self, link)
+    }
+
+    fn submit_picture(&mut self, picture: PictureLink) -> u64 {
+        LinkImportWorker::submit_picture(self, picture)
     }
 
     fn drain_events(&mut self) -> Vec<LinkImportEvent> {

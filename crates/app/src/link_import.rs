@@ -1,10 +1,16 @@
 //! URL parser and classifier for Lichess and Chess.com link import.
 //!
 //! Pure offline parsing (no network I/O): normalizes pasted or typed chess links
-//! into typed targets ([`ChessLink`]) and returns specific diagnostics
-//! ([`LinkParseError`]) for malformed or unsupported URLs.
+//! into typed targets ([`ChessLink`]), reads positions that are written in the link
+//! itself, and returns specific diagnostics ([`LinkParseError`]) for malformed or
+//! unsupported URLs.
 
 use std::fmt;
+use std::path::Path;
+
+use luft_core::{CastlingMode, Color, FoundPosition, GameTree, find_positions, plain_text};
+
+use crate::paste::{has_supported_image_extension, percent_decode_utf8};
 
 /// Kind of Chess.com game referenced by an importable URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +50,15 @@ pub enum ChessLink {
         chapter_id: Option<String>,
     },
 
+    /// A Lichess puzzle, by its 5-character ID.
+    LichessPuzzle { id: String },
+
+    /// A round of a Lichess broadcast, or a single game of it.
+    LichessBroadcast {
+        round_id: String,
+        game_id: Option<String>,
+    },
+
     /// A Chess.com live or daily game (including `/analysis/game/{live|daily}/{id}` URLs).
     ChessComGame { kind: ChessComGameKind, id: String },
 }
@@ -52,7 +67,10 @@ impl ChessLink {
     /// Human-readable site name (`"Lichess"` or `"Chess.com"`).
     pub const fn site_name(&self) -> &'static str {
         match self {
-            Self::LichessGame { .. } | Self::LichessStudy { .. } => "Lichess",
+            Self::LichessGame { .. }
+            | Self::LichessStudy { .. }
+            | Self::LichessPuzzle { .. }
+            | Self::LichessBroadcast { .. } => "Lichess",
             Self::ChessComGame { .. } => "Chess.com",
         }
     }
@@ -70,9 +88,27 @@ impl fmt::Display for ChessLink {
                 study_id,
                 chapter_id: None,
             } => write!(f, "Lichess study {study_id}"),
+            Self::LichessPuzzle { id } => write!(f, "Lichess puzzle {id}"),
+            Self::LichessBroadcast {
+                game_id: Some(game_id),
+                ..
+            } => write!(f, "Lichess broadcast game {game_id}"),
+            Self::LichessBroadcast {
+                round_id,
+                game_id: None,
+            } => write!(f, "Lichess broadcast round {round_id}"),
             Self::ChessComGame { kind, id } => write!(f, "Chess.com {kind} game {id}"),
         }
     }
+}
+
+/// What a link stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedLink {
+    /// Games that have to be fetched.
+    Fetch(ChessLink),
+    /// A position whose FEN is part of the link, so nothing has to be fetched.
+    Position(Box<FoundPosition>),
 }
 
 /// Specific error explaining why a string could not be parsed as an importable chess link.
@@ -88,6 +124,8 @@ pub enum LinkParseError {
     UnsupportedLichessUrl { reason: String },
     /// Chess.com URL does not point to an importable live or daily game.
     UnsupportedChessComUrl { reason: String },
+    /// A known page that cannot be opened. The message is complete and says what to do instead.
+    Explained(String),
 }
 
 impl fmt::Display for LinkParseError {
@@ -111,18 +149,50 @@ impl fmt::Display for LinkParseError {
                     "Unsupported Chess.com link: {reason} (paste the PGN instead)"
                 )
             }
+            Self::Explained(message) => f.write_str(message),
         }
     }
 }
 
 impl std::error::Error for LinkParseError {}
 
-/// Parse and classify a Lichess or Chess.com URL.
+/// Find out what a link stands for: games to fetch, or a position that is written in it.
+///
+/// Every website may have a FEN as `fen=...` in its links; other than that, only Lichess and
+/// Chess.com are known. The accepted forms are those of [`parse_chess_url`].
+pub fn parse_link(input: &str) -> Result<ParsedLink, LinkParseError> {
+    let parts = split_link(input)?;
+    let error = match classify(&parts) {
+        Ok(link) => return Ok(ParsedLink::Fetch(link)),
+        Err(error) => error,
+    };
+    match position_in_link(&parts)? {
+        Some(position) => Ok(ParsedLink::Position(Box::new(position))),
+        None => Err(error),
+    }
+}
+
+/// Parse and classify a Lichess or Chess.com URL whose games have to be fetched.
 ///
 /// Accepts `https://`, `http://`, and scheme-less links (such as `lichess.org/AbCdEfGh`
 /// or `www.chess.com/game/live/123456789`), optional angle-bracket wrappers (`<...>`),
 /// and preserves case in Lichess IDs.
 pub fn parse_chess_url(input: &str) -> Result<ChessLink, LinkParseError> {
+    classify(&split_link(input)?)
+}
+
+fn classify(parts: &UrlParts<'_>) -> Result<ChessLink, LinkParseError> {
+    if is_lichess_host(&parts.host) {
+        parse_lichess_url(parts)
+    } else if is_chesscom_host(&parts.host) {
+        parse_chesscom_url(parts)
+    } else {
+        let host = parts.host.clone();
+        Err(LinkParseError::UnsupportedHost { host })
+    }
+}
+
+fn split_link(input: &str) -> Result<UrlParts<'_>, LinkParseError> {
     let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err(LinkParseError::Empty);
@@ -143,15 +213,99 @@ pub fn parse_chess_url(input: &str) -> Result<ChessLink, LinkParseError> {
         return Err(LinkParseError::Empty);
     }
 
-    let parts = split_http_url(candidate)?;
+    split_http_url(candidate)
+}
 
-    if is_lichess_host(&parts.host) {
-        parse_lichess_url(&parts)
-    } else if is_chesscom_host(&parts.host) {
-        parse_chesscom_url(&parts)
+/// A link to a PNG, JPEG, or WebP picture on any website.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureLink {
+    pub url: String,
+    pub host: String,
+}
+
+/// Recognize a link to a picture by the end of its path (`.png`), or by `format=png`.
+pub fn parse_picture_link(input: &str) -> Option<PictureLink> {
+    let url = input.trim().trim_matches(['<', '>']);
+    let parts = split_link(url).ok().filter(|_| url.contains("://"))?;
+    let format = parts.query.and_then(|q| find_query_param(q, "format"));
+    let is_picture = |name: &str| has_supported_image_extension(Path::new(name));
+    let by_name = parts.segments.last().is_some_and(|name| is_picture(name));
+    let by_format = format.is_some_and(|format| is_picture(&format!("picture.{format}")));
+    (by_name || by_format).then(|| PictureLink {
+        url: url.to_string(),
+        host: parts.host,
+    })
+}
+
+// --- Positions ---
+
+/// Variants of Lichess whose rules Luft does not have.
+const UNKNOWN_VARIANTS: [&str; 7] = [
+    "antichess",
+    "atomic",
+    "crazyhouse",
+    "horde",
+    "kingOfTheHill",
+    "racingKings",
+    "threeCheck",
+];
+
+/// Read the FEN of an analysis or editor page of Lichess, or the value of `fen=`.
+fn position_in_link(parts: &UrlParts<'_>) -> Result<Option<FoundPosition>, LinkParseError> {
+    let value = |key| parts.query.and_then(|query| find_query_param(query, key));
+    let is_chess960;
+    let fen = if let Some(fen) = value("fen") {
+        is_chess960 = false;
+        fen.replace('+', " ")
+    } else if is_lichess_host(&parts.host)
+        && let [page, rest @ ..] = parts.segments.as_slice()
+        && (page.eq_ignore_ascii_case("analysis") || page.eq_ignore_ascii_case("editor"))
+    {
+        let variant = rest.first().copied().unwrap_or_default();
+        if UNKNOWN_VARIANTS.contains(&variant) {
+            return Err(LinkParseError::Explained(format!(
+                "This link is about the variant \"{variant}\", which Luft does not support"
+            )));
+        }
+        is_chess960 = variant == "chess960";
+        let has_variant = is_chess960 || matches!(variant, "standard" | "fromPosition");
+        rest[usize::from(has_variant)..].join("/")
     } else {
-        Err(LinkParseError::UnsupportedHost { host: parts.host })
-    }
+        return Ok(None);
+    };
+    let text = plain_text(&percent_decode_utf8(&fen).unwrap_or(fen));
+
+    let mut position = if is_chess960
+        && let Ok(tree) = GameTree::from_fen(&text.replace('_', " "), CastlingMode::Chess960)
+    {
+        FoundPosition {
+            tree,
+            offset: 0,
+            turn_assumed: false,
+            illegal_move: None,
+            bottom: None,
+        }
+    } else {
+        let found = find_positions(&text);
+        match (found.positions.into_iter().next(), found.first_error) {
+            (Some(position), _) => position,
+            (None, Some(error))
+                if is_lichess_host(&parts.host) || is_chesscom_host(&parts.host) =>
+            {
+                return Err(LinkParseError::Explained(format!(
+                    "The FEN in this link cannot be read: {error}"
+                )));
+            }
+            (None, _) => return Ok(None),
+        }
+    };
+    // Lichess writes `color=black`, Chess.com `flip=true`.
+    position.bottom = match (value("color"), value("flip")) {
+        (Some("black"), _) | (_, Some("true" | "1")) => Some(Color::Black),
+        (Some("white"), _) | (_, Some("false" | "0")) => Some(Color::White),
+        _ => None,
+    };
+    Ok(Some(position))
 }
 
 struct UrlParts<'a> {
@@ -299,6 +453,27 @@ fn parse_lichess_url(parts: &UrlParts<'_>) -> Result<ChessLink, LinkParseError> 
         return parse_lichess_study_segments(&segs[2..], true);
     }
 
+    // Puzzle routes:
+    // - /training/{id}
+    // - /training/{theme or opening}/{id}
+    if segs[0].eq_ignore_ascii_case("training") && segs.len() > 1 {
+        return parse_lichess_puzzle_segments(&segs[1..]);
+    }
+
+    // Broadcast routes:
+    // - /broadcast/{event}/{round}/{roundId}[/{gameId}]
+    // - /api/broadcast/round/{roundId}.pgn
+    if segs[0].eq_ignore_ascii_case("broadcast") {
+        return parse_lichess_broadcast_segments(segs);
+    }
+    if let [api, broadcast, _, raw_round] = segs.as_slice()
+        && api.eq_ignore_ascii_case("api")
+        && broadcast.eq_ignore_ascii_case("broadcast")
+    {
+        let round = strip_pgn_suffix(raw_round);
+        return parse_lichess_broadcast_segments(&["broadcast", "-", "-", round]);
+    }
+
     // Game routes:
     // - /game/export/{id}[.pgn]
     // - /game/{id}[/white|/black]
@@ -401,6 +576,48 @@ fn parse_lichess_study_segments(
     }
 }
 
+fn parse_lichess_puzzle_segments(segs: &[&str]) -> Result<ChessLink, LinkParseError> {
+    match segs {
+        // `short` is a theme.
+        [id] | [_, id]
+            if id.len() == 5 && id.bytes().all(|b| b.is_ascii_alphanumeric()) && *id != "short" =>
+        {
+            Ok(ChessLink::LichessPuzzle {
+                id: (*id).to_string(),
+            })
+        }
+        // Newer IDs can be five digits as well, so only Lichess knows about those.
+        [id] if id.bytes().all(|b| b.is_ascii_digit()) => Err(LinkParseError::Explained(format!(
+            "Lichess puzzle {id}: {OLD_PUZZLE_NOTE}"
+        ))),
+        _ => Err(LinkParseError::Explained(
+            "This link leads to a kind of puzzles, not to a single one — open a puzzle and copy \
+             its link"
+                .to_string(),
+        )),
+    }
+}
+
+/// `segs` is the whole path, starting with `broadcast`.
+fn parse_lichess_broadcast_segments(segs: &[&str]) -> Result<ChessLink, LinkParseError> {
+    let (round_id, game_id) = match segs {
+        [_, _, _, round] => (*round, None),
+        [_, _, _, round, game] => (*round, Some(*game)),
+        _ => ("", None),
+    };
+    if !is_lichess_short_id(round_id) || !game_id.is_none_or(is_lichess_short_id) {
+        return Err(LinkParseError::Explained(
+            "This link does not lead to a round of a Lichess broadcast — open a round or one of \
+             its games and copy that link"
+                .to_string(),
+        ));
+    }
+    Ok(ChessLink::LichessBroadcast {
+        round_id: round_id.to_string(),
+        game_id: game_id.map(str::to_string),
+    })
+}
+
 fn parse_lichess_game_segments(
     segs: &[&str],
     reject_reserved_routes: bool,
@@ -442,6 +659,10 @@ fn parse_lichess_game_segments(
 
     Ok(ChessLink::LichessGame { id })
 }
+
+/// What to say about the puzzles that Lichess had before its present collection.
+pub(crate) const OLD_PUZZLE_NOTE: &str =
+    "Lichess no longer has its old puzzles with a number — paste a screenshot of the board instead";
 
 fn strip_pgn_suffix(segment: &str) -> &str {
     let stem_len = segment.len().saturating_sub(4);
@@ -493,6 +714,25 @@ fn parse_chesscom_url(parts: &UrlParts<'_>) -> Result<ChessLink, LinkParseError>
         return Err(LinkParseError::UnsupportedChessComUrl {
             reason: "URL points to the Chess.com homepage, not a game".to_string(),
         });
+    }
+
+    // Pages without a public way to their games:
+    // - /puzzles/..., /daily-chess-puzzle, /daily/{date}
+    // - /events/{event}/{round}/{players}
+    let page = segs[0].to_ascii_lowercase();
+    let is_daily_puzzle = page == "daily" && segs.get(1).is_some_and(|date| date.contains('-'));
+    if is_daily_puzzle || matches!(page.as_str(), "puzzles" | "daily-chess-puzzle") {
+        return Err(LinkParseError::Explained(
+            "Chess.com does not give out its puzzles — paste a screenshot of the board instead"
+                .to_string(),
+        ));
+    }
+    if page == "events" {
+        return Err(LinkParseError::Explained(
+            "Chess.com does not give out the games of its events — paste the PGN of the game or \
+             a screenshot of the board instead"
+                .to_string(),
+        ));
     }
 
     // Modern game URLs:
@@ -621,6 +861,9 @@ fn is_chesscom_route_root(seg: &str) -> bool {
         "callback",
         "echess",
         "livechess",
+        "puzzles",
+        "daily-chess-puzzle",
+        "events",
     ];
     ROOTS.iter().any(|root| seg.eq_ignore_ascii_case(root))
 }
@@ -973,7 +1216,9 @@ mod tests {
             "https://lichess.org/training",
             "https://lichess.org/analysis",
             "https://lichess.org/practice",
-            "https://lichess.org/training/61053",
+            "https://lichess.org/analysis/standard",
+            "https://lichess.org/analysis/pgn/e4_e5",
+            "https://lichess.org/editor",
             "https://lichess.org/@/DrNykterstein",
             "https://lichess.org/AbCdEfG",        // 7 chars
             "https://lichess.org/AbCdEfGh123",    // 11 chars
@@ -987,7 +1232,6 @@ mod tests {
             "https://lichess.org/study",
             "https://lichess.org/study/all/hot",
             "https://lichess.org/study/XyZ98765/short",
-            "https://lichess.org/broadcast/world-cup/round-1/AbCdEfGh",
             // The fourth byte from the end lies inside a character.
             "https://lichess.org/study/éabc",
             "https://lichess.org/study/XyZ98765/éabc",
@@ -1005,7 +1249,6 @@ mod tests {
         for bad_chesscom in [
             "https://www.chess.com/",
             "https://www.chess.com/member/hikaru",
-            "https://www.chess.com/puzzles/rated",
             "https://www.chess.com/analysis?tab=analysis",
             "https://www.chess.com/game/computer/12345678",
             "https://www.chess.com/analysis/game/pgn/12345678",
@@ -1023,6 +1266,187 @@ mod tests {
                 "expected UnsupportedChessComUrl for {bad_chesscom:?}, got {err:?}"
             );
             assert!(err.to_string().contains("paste the PGN instead"));
+        }
+    }
+
+    #[test]
+    fn parses_lichess_puzzles_and_broadcasts() {
+        for (link, expected) in [
+            ("https://lichess.org/training/SzQDy", "SzQDy"),
+            ("https://lichess.org/training/mateIn2/00008?x=1#5", "00008"),
+            ("lichess.org/training/Sicilian_Defense/61053", "61053"),
+            ("https://lichess.org/training/daily", "daily"),
+        ] {
+            let id = expected.to_string();
+            assert_eq!(parse_chess_url(link), Ok(ChessLink::LichessPuzzle { id }));
+        }
+        for (link, game_id) in [
+            (
+                "https://lichess.org/broadcast/an-event/round-6/G1U6CbQm",
+                None,
+            ),
+            ("https://lichess.org/broadcast/-/-/G1U6CbQm#boards", None),
+            ("https://lichess.org/api/broadcast/round/G1U6CbQm.pgn", None),
+            (
+                "https://lichess.org/broadcast/an-event/round-6/G1U6CbQm/G3ZdKfHI",
+                Some("G3ZdKfHI"),
+            ),
+        ] {
+            let expected = ChessLink::LichessBroadcast {
+                round_id: "G1U6CbQm".to_string(),
+                game_id: game_id.map(str::to_string),
+            };
+            assert_eq!(parse_chess_url(link), Ok(expected), "{link}");
+        }
+    }
+
+    #[test]
+    fn known_pages_that_cannot_be_opened_say_what_to_do_instead() {
+        for (link, advice) in [
+            ("https://lichess.org/training/125", "screenshot"),
+            ("https://lichess.org/training/mateIn2", "open a puzzle"),
+            ("https://lichess.org/training/short", "open a puzzle"),
+            ("https://lichess.org/broadcast", "open a round"),
+            (
+                "https://lichess.org/broadcast/an-event/wUgQa6Qd",
+                "open a round",
+            ),
+            (
+                "https://lichess.org/analysis/atomic/8/8/8/4k3/8/8/4P3/4K3_w_-_-_0_1",
+                "variant \"atomic\"",
+            ),
+            (
+                "https://lichess.org/editor/8/8/8/8/8/8/4P3/4K3_w_-_-_0_1",
+                "missing a king",
+            ),
+            (
+                "https://www.chess.com/analysis?fen=8/8/8/4k3/8/4P3/4K3+w+-+-+0+1",
+                "8 ranks",
+            ),
+            (
+                "https://www.chess.com/puzzles/problem/1234567",
+                "screenshot",
+            ),
+            ("https://www.chess.com/de/puzzles/rated", "screenshot"),
+            ("https://www.chess.com/daily/2026-12-26", "screenshot"),
+            (
+                "https://www.chess.com/events/2026-an-event/01/A-B",
+                "PGN of the game or a screenshot",
+            ),
+        ] {
+            let error = parse_link(link).expect_err(link);
+            assert!(matches!(error, LinkParseError::Explained(_)), "{error:?}");
+            assert!(error.to_string().contains(advice), "{link}: {error}");
+        }
+    }
+
+    #[test]
+    fn reads_the_position_that_is_written_in_a_link() {
+        let position = |link: &str| match parse_link(link) {
+            Ok(ParsedLink::Position(position)) => *position,
+            other => panic!("{link}: {other:?}"),
+        };
+        const FEN: &str = "8/8/8/4k3/8/8/4P3/4K3 b - - 2 3";
+        for (link, bottom) in [
+            (
+                "https://lichess.org/analysis/8/8/8/4k3/8/8/4P3/4K3_b_-_-_2_3",
+                None,
+            ),
+            (
+                "https://lichess.org/analysis/standard/8/8/8/4k3/8/8/4P3/4K3_b_-_-_2_3?color=black#4",
+                Some(Color::Black),
+            ),
+            (
+                "lichess.org/analysis/fromPosition/8/8/8/4k3/8/8/4P3/4K3%20b%20-%20-%202%203",
+                None,
+            ),
+            (
+                "https://lichess.org/editor/8/8/8/4k3/8/8/4P3/4K3_b_-_-_2_3?color=white",
+                Some(Color::White),
+            ),
+            (
+                "https://lichess.org/?fen=8/8/8/4k3/8/8/4P3/4K3_b_-_-_2_3#friend",
+                None,
+            ),
+            (
+                "https://www.chess.com/analysis?tab=analysis&flip=true&fen=8%2F8%2F8%2F4k3%2F8%2F8%2F4P3%2F4K3+b+-+-+2+3",
+                Some(Color::Black),
+            ),
+            (
+                "https://example.org/board.gif?fen=8/8/8/4k3/8/8/4P3/4K3%20b%20-%20-%202%203",
+                None,
+            ),
+        ] {
+            let position = position(link);
+            assert_eq!(position.tree.root_fen(), Some(FEN), "{link}");
+            assert_eq!(position.bottom, bottom, "{link}");
+            assert!(!position.turn_assumed);
+        }
+
+        // Only the board is given.
+        let board = position("https://lichess.org/analysis/8/8/8/4k3/8/8/4P3/4K3");
+        assert!(board.turn_assumed);
+
+        // Chess960 is kept, also where the pieces stand as in normal chess.
+        for (link, mode) in [
+            (
+                "https://lichess.org/analysis/chess960/bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR_w_KQkq_-_0_1",
+                CastlingMode::Chess960,
+            ),
+            (
+                "https://lichess.org/analysis/chess960/rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-_0_1",
+                CastlingMode::Chess960,
+            ),
+            (
+                "https://lichess.org/editor/bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR_w_KQkq_-_0_1",
+                CastlingMode::Chess960,
+            ),
+            (
+                "https://lichess.org/analysis/rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-_0_1",
+                CastlingMode::Standard,
+            ),
+        ] {
+            assert_eq!(position(link).tree.castling_mode(), mode, "{link}");
+        }
+
+        // A game stays a game, and a broken FEN on another website is not worth a message.
+        assert!(matches!(
+            parse_link("https://www.chess.com/game/live/123?fen=8/8/8/4k3/8/8/4P3/4K3"),
+            Ok(ParsedLink::Fetch(_))
+        ));
+        assert!(matches!(
+            parse_link("https://example.org/?fen=8/8/8/4k3/8/4P3/4K3"),
+            Err(LinkParseError::UnsupportedHost { .. })
+        ));
+    }
+
+    #[test]
+    fn recognizes_links_to_pictures_on_any_website() {
+        for (link, host) in [
+            ("https://i.imgur.com/abcdefg.png", "i.imgur.com"),
+            (
+                "<HTTP://Example.org:8080/a/b.JPEG?width=640>",
+                "example.org",
+            ),
+            ("https://example.org/b.webp#top", "example.org"),
+            (
+                "https://pbs.twimg.com/media/AbC?format=jpg&name=large",
+                "pbs.twimg.com",
+            ),
+        ] {
+            let picture = parse_picture_link(link).expect(link);
+            assert_eq!(picture.host, host);
+            assert_eq!(picture.url, link.trim_matches(['<', '>']));
+        }
+        for link in [
+            "https://example.org/b.gif",
+            "https://example.org/b.png/page",
+            "https://example.org/?name=b.png",
+            "example.org/b.png",
+            "file:///home/user/b.png",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            assert_eq!(parse_picture_link(link), None, "{link}");
         }
     }
 

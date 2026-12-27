@@ -21,6 +21,8 @@ pub struct FoundPosition {
     pub turn_assumed: bool,
     /// The move of a `position` command that is not legal; it and the moves after it are missing.
     pub illegal_move: Option<String>,
+    /// The side at the bottom of the board. Only some links tell it, never the text itself.
+    pub bottom: Option<Color>,
 }
 
 /// Result of [`find_positions`].
@@ -156,6 +158,7 @@ impl Candidate<'_> {
             offset: self.start,
             turn_assumed,
             illegal_move,
+            bottom: None,
         })
     }
 }

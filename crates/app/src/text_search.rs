@@ -7,7 +7,9 @@ use luft_core::{
     is_written_move, parse_pasted_pgn, plain_text,
 };
 
-use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::link_import::{
+    ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link, parse_picture_link,
+};
 use crate::paste::{ParsedPaste, PasteError, is_supported_chess_host};
 
 /// More links than this are not fetched from one text, out of respect for the servers.
@@ -46,19 +48,21 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
         games => games,
     };
 
-    let (links, link_error, rest) = take_links(&blank_game_notes(&plain_text(&unquoted)));
-    let found = find_positions(&rest);
+    let links = take_links(&blank_game_notes(&plain_text(&unquoted)));
+    let found = find_positions(&links.rest);
     let mut finds: Vec<(usize, PastedItem)> = found
         .positions
         .into_iter()
         .map(|position| (position.offset, PastedItem::Position(position)))
-        .chain(
-            links
-                .into_iter()
-                .map(|(offset, link)| (offset, PastedItem::Link(link))),
-        )
+        .chain(links.finds)
         .collect();
     finds.sort_by_key(|(offset, _)| *offset);
+    // The same position often stands in a link and beside it.
+    let mut seen = HashSet::new();
+    finds.retain(|(_, item)| match item {
+        PastedItem::Position(position) => seen.insert(position.tree.to_pgn()),
+        PastedItem::Link(_) => true,
+    });
     let mut items: Vec<PastedItem> = finds.into_iter().map(|(_, item)| item).collect();
     if items.len() > 1 {
         let links_left_out = limit_links(&mut items);
@@ -72,6 +76,11 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
         Some(PastedItem::Link(link)) => return Ok(ParsedPaste::Link(link)),
         None => {}
     }
+    if let Some(picture) = links.picture
+        && !has_numbered_move(&unquoted)
+    {
+        return Ok(ParsedPaste::PictureLink(picture));
+    }
 
     if let Some(error) = found.first_error {
         return Err(PasteError::InvalidFen(error.to_string()));
@@ -81,7 +90,7 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
         (Ok(pgn), _) | (_, Ok(pgn)) if has_moves(&pgn) => return Ok(ParsedPaste::Pgn(pgn)),
         (games, _) => games.err(),
     };
-    Err(match (link_error, error) {
+    Err(match (links.first_error, error) {
         (Some(error), _) => PasteError::InvalidLink(error),
         (None, Some(error))
             if matches!(error, PgnError::IllegalMove { .. }) || has_games(&unquoted) =>
@@ -285,10 +294,17 @@ fn push_blank(target: &mut String, text: &str) {
 
 // --- Links ---
 
-type FoundLinks = (Vec<(usize, ChessLink)>, Option<LinkParseError>, String);
+struct FoundLinks {
+    /// The different links to games, and the positions that are written in links.
+    finds: Vec<(usize, PastedItem)>,
+    /// The first link to a picture.
+    picture: Option<PictureLink>,
+    /// Why the first other link to Lichess or Chess.com cannot be opened.
+    first_error: Option<LinkParseError>,
+    /// The text with all web addresses blanked out.
+    rest: String,
+}
 
-/// Find the different links to games, the reason why the first other link to Lichess or Chess.com
-/// is none, and the text with all web addresses blanked out.
 fn take_links(text: &str) -> FoundLinks {
     let is_delimiter = |ch: char| {
         ch.is_whitespace()
@@ -301,8 +317,9 @@ fn take_links(text: &str) -> FoundLinks {
                 '"' | '\'' | '`' | '\u{ab}' | '\u{bb}' | '\u{2018}'..='\u{201f}'
             )
     };
-    let mut links = Vec::new();
+    let mut finds = Vec::new();
     let mut seen = HashSet::new();
+    let mut picture = None;
     let mut first_error = None;
     let mut rest = String::with_capacity(text.len());
     for word in text.split_inclusive(is_delimiter) {
@@ -313,18 +330,38 @@ fn take_links(text: &str) -> FoundLinks {
         let address = word[start..].trim_end_matches(|ch: char| {
             is_delimiter(ch) || matches!(ch, '.' | ';' | ':' | '!' | '?' | '*' | '_' | '~')
         });
-        match parse_chess_url(address) {
-            Ok(link) if seen.insert(link.clone()) => links.push((rest.len() + start, link)),
-            Ok(_) | Err(LinkParseError::UnsupportedHost { .. }) => {}
+        let offset = rest.len() + start;
+        match parse_link(address) {
+            Ok(ParsedLink::Fetch(link)) => {
+                if seen.insert(link.clone()) {
+                    finds.push((offset, PastedItem::Link(link)));
+                }
+            }
+            Ok(ParsedLink::Position(position)) => {
+                let position = FoundPosition {
+                    offset,
+                    ..*position
+                };
+                finds.push((offset, PastedItem::Position(position)));
+            }
             Err(error) => {
-                first_error.get_or_insert(error);
+                if let Some(link) = parse_picture_link(address) {
+                    picture.get_or_insert(link);
+                } else if !matches!(error, LinkParseError::UnsupportedHost { .. }) {
+                    first_error.get_or_insert(error);
+                }
             }
         }
         rest.push_str(&word[..start]);
         push_blank(&mut rest, address);
         rest.push_str(&word[start + address.len()..]);
     }
-    (links, first_error, rest)
+    FoundLinks {
+        finds,
+        picture,
+        first_error,
+        rest,
+    }
 }
 
 /// Where a web address starts in a word: at `https://`, or at a chess site without it.
@@ -350,14 +387,7 @@ mod tests {
     const LINK: &str = "https://lichess.org/AbCdEfGh";
 
     /// Cases of `cases.txt` that later tasks of M22 make work.
-    const NOT_YET: [(&str, &str); 10] = [
-        ("M22.3", "lichess analysis url with fen"),
-        ("M22.3", "lichess analysis standard url"),
-        ("M22.3", "lichess editor url"),
-        ("M22.3", "chess.com analysis url with fen"),
-        ("M22.3", "lichess puzzle url"),
-        ("M22.3", "lichess broadcast game url"),
-        ("M22.3", "direct image url"),
+    const NOT_YET: [(&str, &str); 3] = [
         ("M22.4", "path of a pgn file"),
         ("M22.4", "uri of a pgn file"),
         ("M22.4", "data image url"),
@@ -401,6 +431,7 @@ mod tests {
                 }
             }
             Ok(ParsedPaste::Link(link)) => ("link".to_owned(), link.to_string()),
+            Ok(ParsedPaste::PictureLink(link)) => ("image link".to_owned(), link.url),
             Ok(ParsedPaste::ImageFile(_)) => ("image".to_owned(), String::new()),
             Ok(ParsedPaste::List(list)) => {
                 let describe = |item: &PastedItem| match item {
@@ -559,6 +590,37 @@ mod tests {
             outcome(&format!("{FEN} {LINK}")),
             ("2 finds".to_owned(), FEN.to_owned())
         );
+
+        // A position in a link is found like one in the text, but only once.
+        let analysis = format!("https://lichess.org/analysis/{}", FEN.replace(' ', "_"));
+        for text in [
+            format!("[the position]({analysis}?color=black)!"),
+            format!("{analysis}?color=black shows {FEN}"),
+        ] {
+            let Ok(ParsedPaste::Position(position)) = parse_smart_paste(&text) else {
+                panic!("a position: {text}");
+            };
+            assert_eq!(root_fen(&position.tree), FEN);
+            assert_eq!(position.bottom, Some(luft_core::Color::Black), "{text}");
+        }
+        assert_eq!(
+            outcome(&format!("{analysis} {ENDGAME} {LINK}")).0,
+            "3 finds"
+        );
+
+        // A picture is only worth a download if there is nothing else.
+        const PICTURE: &str = "https://i.imgur.com/abcdefg.png";
+        for (text, expected) in [
+            (format!("![board]({PICTURE}) what about Nf3?"), "image link"),
+            (format!("{PICTURE} {FEN}"), "position"),
+            (format!("{PICTURE} {LINK}"), "link"),
+            (
+                format!("We played 1. e4 e5 2. Nf3, see {PICTURE}"),
+                "3 plies",
+            ),
+        ] {
+            assert_eq!(outcome(&text).0, expected, "{text}");
+        }
 
         // Another page of a known site is worth a specific message, other sites are not.
         let (result, message) = outcome("Look at https://lichess.org/training please");

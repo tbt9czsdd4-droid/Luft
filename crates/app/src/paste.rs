@@ -1,7 +1,7 @@
 //! Smart Paste auto-detection and parsing for clipboard text (`Ctrl+V`).
 //!
 //! Classifies clipboard text into a validated Lichess/Chess.com link ([`ChessLink`]),
-//! a Standard or Chess960 FEN position, a single-/multi-game PGN, or a local image
+//! a link to a picture on any website ([`PictureLink`]), a Standard or Chess960 FEN position, a single-/multi-game PGN, or a local image
 //! file path / `file://` URI (PNG/JPEG/WebP), returning specific diagnostics (and
 //! suggesting PGN paste for unsupported URLs) when input cannot be imported.
 //! Anything else is searched for chess in `text_search.rs`.
@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use luft_core::{CastlingMode, FoundPosition, GameTree, PastedGames};
 
-use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::link_import::{
+    ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link, parse_picture_link,
+};
 use crate::text_search::{PastedList, search_text};
 
 /// Supported raster image extensions for local file / `file://` Smart Paste and image import.
@@ -26,9 +28,11 @@ pub enum ParsedPaste {
     Pgn(PastedGames),
     /// A validated Lichess or Chess.com link ready for background HTTP import.
     Link(ChessLink),
+    /// A link to a picture on any website, which has to be downloaded for offline board vision.
+    PictureLink(PictureLink),
     /// A local PNG/JPEG/WebP image file path (or decoded `file://` URI) for offline board vision.
     ImageFile(PathBuf),
-    /// The only position in a longer text, or one that is not written as a complete FEN.
+    /// The only position in a longer text or in a link, or one that is no complete FEN.
     Position(FoundPosition),
     /// Several positions and links in one text.
     List(PastedList),
@@ -52,7 +56,7 @@ impl fmt::Display for PasteError {
             Self::InvalidFen(msg) => f.write_str(msg),
             Self::InvalidLink(err) => {
                 let message = err.to_string();
-                if message.contains("PGN") {
+                if message.contains("PGN") || matches!(err, LinkParseError::Explained(_)) {
                     f.write_str(&message)
                 } else {
                     write!(f, "{message} — paste the PGN instead")
@@ -77,7 +81,7 @@ impl std::error::Error for PasteError {}
 /// or local image file path / `file://` URI.
 ///
 /// Priority order:
-/// 1. Game URL (`http://`, `https://`, or Lichess/Chess.com links)
+/// 1. URL (`http://`, `https://`, or Lichess/Chess.com links) of games, a position, or a picture
 /// 2. Local image file path or `file://` URI (checked before FEN so deep `/a/b/c/d/e/f.png` paths
 ///    with 5+ slashes are never misclassified as malformed FENs)
 /// 3. Standard or Chess960 FEN
@@ -90,9 +94,13 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
     }
 
     if looks_like_url(trimmed) {
-        return parse_chess_url(trimmed)
-            .map(ParsedPaste::Link)
-            .map_err(PasteError::InvalidLink);
+        return match parse_link(trimmed) {
+            Ok(ParsedLink::Fetch(link)) => Ok(ParsedPaste::Link(link)),
+            Ok(ParsedLink::Position(position)) => Ok(ParsedPaste::Position(*position)),
+            Err(error) => parse_picture_link(trimmed)
+                .map(ParsedPaste::PictureLink)
+                .ok_or(PasteError::InvalidLink(error)),
+        };
     }
 
     if let Some(image_path) = parse_image_file_paste(trimmed) {
@@ -228,7 +236,7 @@ fn strip_windows_uri_leading_slash(path: &str) -> &str {
     }
 }
 
-fn percent_decode_utf8(input: &str) -> Option<String> {
+pub(crate) fn percent_decode_utf8(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -541,10 +549,11 @@ mod tests {
             )))
         );
 
-        // Remote HTTP/HTTPS image URLs must stay in URL handling (never downloaded offline).
-        let remote_img = parse_smart_paste("https://example.org/diagrams/board.png")
-            .expect_err("remote image URL must not be treated as a local file");
-        assert!(matches!(remote_img, PasteError::InvalidLink(_)));
+        // A picture on a website is no local file.
+        assert!(matches!(
+            parse_smart_paste("https://example.org/diagrams/board.png"),
+            Ok(ParsedPaste::PictureLink(_))
+        ));
 
         // Non-image file URI or prose mentioning a `.png` file must not match ImageFile.
         assert!(parse_image_file_paste("file:///home/user/game.pgn").is_none());

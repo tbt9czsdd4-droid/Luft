@@ -1046,3 +1046,90 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_linked_picture_is_downloaded_unless_the_clipboard_has_the_picture_itself() {
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("linked_picture");
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+    let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
+    let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+    let link_events = Rc::new(RefCell::new(Vec::new()));
+    let links = RecordingLinkImport::new(Rc::default(), Rc::clone(&link_events));
+    let downloads = Rc::clone(&links.pictures);
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            ConfigStore::load_from_path(dir.join("config.toml")),
+            Box::new(RecordingClipboard {
+                next_read: Rc::new(RefCell::new(Some(
+                    "https://i.imgur.com/abcdefg.png".to_owned(),
+                ))),
+                next_image: Rc::clone(&clip_image),
+                ..RecordingClipboard::default()
+            }),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )
+        .with_link_import(Box::new(links))
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::clone(&vision_requests),
+            Rc::default(),
+            Rc::default(),
+        ))),
+    ));
+    let window = MainWindow::new().expect("main window");
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+    let picture = RgbaImage::from_rgba(4, 4, vec![180; 4 * 4 * 4]).expect("picture");
+
+    // "Copy Image" in a browser gives the address and the picture.
+    *clip_image.borrow_mut() = Some(picture.clone());
+    window.invoke_menu_action("smart-paste".into());
+    assert!(downloads.borrow().is_empty());
+    assert_eq!(vision_requests.borrow().len(), 1);
+
+    // The address alone is downloaded, and the window names the website.
+    *clip_image.borrow_mut() = None;
+    window.invoke_menu_action("smart-paste".into());
+    assert_eq!(downloads.borrow().len(), 1);
+    assert!(window.get_link_import_running());
+    assert_eq!(
+        window.get_link_import_status().as_str(),
+        "Fetching the picture from i.imgur.com..."
+    );
+    let image = Arc::new(picture);
+    let loaded = |request_id: u64| {
+        link_events
+            .borrow_mut()
+            .push(LinkImportEvent::PictureLoaded {
+                request_id,
+                host: "i.imgur.com".to_owned(),
+                image: Arc::clone(&image),
+            });
+        controller.borrow_mut().poll_link_import(&window);
+    };
+    loaded(downloads.borrow()[0].0);
+    assert!(!window.get_link_import_running());
+    let expected = VisionRequest::RecognizeImage {
+        source: VisionImageSource::Link {
+            host: "i.imgur.com".to_owned(),
+        },
+        image: Arc::clone(&image),
+    };
+    assert_eq!(vision_requests.borrow()[1].1, expected);
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Recognizing chessboard from i.imgur.com picture..."
+    );
+
+    // A cancelled download is ignored when it arrives after all.
+    window.invoke_menu_action("smart-paste".into());
+    window.invoke_link_import_cancelled();
+    loaded(downloads.borrow()[1].0);
+    assert_eq!(vision_requests.borrow().len(), 2);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -26,6 +26,8 @@ pub enum VisionImageSource {
     Clipboard,
     /// Image file loaded from disk (via Smart Paste path/`file://` URI or file picker).
     File(PathBuf),
+    /// Picture downloaded from a pasted link; `host` is the website.
+    Link { host: String },
 }
 
 impl VisionImageSource {
@@ -39,6 +41,7 @@ impl VisionImageSource {
                 .and_then(|name| name.to_str())
                 .filter(|name| !name.is_empty())
                 .map_or_else(|| path.display().to_string(), str::to_owned),
+            Self::Link { host } => format!("{host} picture"),
         }
     }
 }

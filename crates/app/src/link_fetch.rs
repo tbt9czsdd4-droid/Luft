@@ -3,10 +3,15 @@
 //! Uses blocking `ureq` (+ `rustls`) on a dedicated background thread communicating
 //! over `std::sync::mpsc` channels so the UI thread never blocks on network I/O.
 //!
+//! Pictures behind a pasted link are downloaded here as well, by `picture_fetch.rs`.
+//!
 //! Supported endpoints:
 //! - Lichess games: `GET https://lichess.org/game/export/{id}?clocks=true&evals=true`
 //! - Lichess studies: `GET https://lichess.org/api/study/{studyId}.pgn` (loads all
 //!   chapters and records `initial_game_index` when a specific chapter was linked)
+//! - Lichess puzzles: `GET https://lichess.org/api/puzzle/{id}` (JSON with the game's moves)
+//! - Lichess broadcasts: `GET https://lichess.org/api/broadcast/round/{roundId}.pgn`, or
+//!   `GET https://lichess.org/api/study/{roundId}/{gameId}.pgn` for a single game
 //! - Chess.com games: `GET https://www.chess.com/callback/{live|daily}/game/{id}`
 //!   to resolve players and archive month(s), followed by serial lookups against
 //!   `GET https://api.chess.com/pub/player/{user}/games/{YYYY}/{MM}` matching the
@@ -19,12 +24,16 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use luft_core::{GameTree, ParsedGames, SkippedGames, parse_pgn_bytes};
+use luft_core::{GameTree, NodeId, ParsedGames, SkippedGames, parse_pgn_bytes};
+use luft_vision::RgbaImage;
 use serde::Deserialize;
 use ureq::Agent;
 use ureq::tls::TlsConfig;
 
-use crate::link_import::{ChessComGameKind, ChessLink, parse_chess_url};
+use crate::link_import::{
+    ChessComGameKind, ChessLink, OLD_PUZZLE_NOTE, PictureLink, parse_chess_url,
+};
+use crate::picture_fetch::fetch_picture;
 
 /// `User-Agent` sent on every link-import HTTP request (required by Chess.com PubAPI).
 pub const LINK_IMPORT_USER_AGENT: &str = concat!(
@@ -57,6 +66,19 @@ pub fn lichess_study_export_url(study_id: &str) -> String {
     format!("https://lichess.org/api/study/{study_id}.pgn")
 }
 
+/// Build the Lichess puzzle API URL.
+pub fn lichess_puzzle_url(id: &str) -> String {
+    format!("https://lichess.org/api/puzzle/{id}")
+}
+
+/// Build the Lichess PGN export URL for a broadcast round or one game of it.
+pub fn lichess_broadcast_export_url(round_id: &str, game_id: Option<&str>) -> String {
+    match game_id {
+        Some(game_id) => format!("https://lichess.org/api/study/{round_id}/{game_id}.pgn"),
+        None => format!("https://lichess.org/api/broadcast/round/{round_id}.pgn"),
+    }
+}
+
 /// Build the Chess.com metadata callback URL for a live or daily game.
 pub fn chesscom_callback_url(kind: ChessComGameKind, id: &str) -> String {
     format!("https://www.chess.com/callback/{}/game/{id}", kind.as_str())
@@ -79,6 +101,8 @@ pub struct FetchedLink {
     pub skipped: Option<SkippedGames>,
     /// Index in `games` to select initially (e.g. matching chapter of a Lichess study).
     pub initial_game_index: usize,
+    /// Node of that game to display first, if not its start (e.g. the position of a puzzle).
+    pub initial_node: Option<NodeId>,
 }
 
 /// User-facing error when fetching or parsing a chess link over HTTP.
@@ -87,6 +111,7 @@ pub enum LinkFetchError {
     Timeout { site: &'static str },
     Network { site: &'static str, detail: String },
     NotFound { message: String },
+    PuzzleNotFound { id: String },
     AccessDenied { message: String },
     RateLimited { site: &'static str },
     HttpStatus { site: &'static str, status: u16 },
@@ -109,6 +134,13 @@ impl fmt::Display for LinkFetchError {
             Self::NotFound { message } => {
                 write!(f, "{message} — paste the PGN instead")
             }
+            Self::PuzzleNotFound { id } if id.bytes().all(|b| b.is_ascii_digit()) => {
+                write!(f, "Lichess puzzle {id} was not found: {OLD_PUZZLE_NOTE}")
+            }
+            Self::PuzzleNotFound { id } => write!(
+                f,
+                "Lichess puzzle {id} was not found — paste a screenshot of the board instead"
+            ),
             Self::AccessDenied { message } => {
                 write!(f, "{message} — paste the PGN instead")
             }
@@ -377,6 +409,85 @@ fn unix_seconds_to_year_month(timestamp: i64) -> Option<(u16, u8)> {
 }
 
 #[derive(Debug, Deserialize)]
+struct PuzzlePayload {
+    game: PuzzleGame,
+    puzzle: PuzzleSolution,
+}
+
+#[derive(Debug, Deserialize)]
+struct PuzzleGame {
+    /// The moves up to the position of the puzzle, without numbers.
+    pgn: String,
+    #[serde(default)]
+    players: Vec<PuzzlePlayer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PuzzlePlayer {
+    name: String,
+    color: String,
+    #[serde(default)]
+    rating: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PuzzleSolution {
+    fen: String,
+    /// The solution in UCI notation, with the answers of the other side.
+    solution: Vec<String>,
+}
+
+/// Read a Lichess puzzle: the game it comes from, with the solution as the following moves, and
+/// the node where the puzzle starts.
+fn parse_lichess_puzzle_json(json: &str, id: &str) -> Result<(GameTree, NodeId), LinkFetchError> {
+    let invalid = |detail: String| LinkFetchError::InvalidResponse {
+        site: "Lichess",
+        detail,
+    };
+    let PuzzlePayload { game, puzzle } =
+        serde_json::from_str(json).map_err(|err| invalid(format!("invalid puzzle JSON: {err}")))?;
+
+    let mut tree = GameTree::new();
+    tree.set_header("Event", format!("Lichess puzzle {id}"));
+    tree.set_header("Site", format!("https://lichess.org/training/{id}"));
+    for player in game.players {
+        let (name, elo) = match player.color.as_str() {
+            "white" => ("White", "WhiteElo"),
+            _ => ("Black", "BlackElo"),
+        };
+        tree.set_header(name, player.name);
+        if let Some(rating) = player.rating {
+            tree.set_header(elo, rating.to_string());
+        }
+    }
+
+    let mut start = tree.root();
+    for san in game.pgn.split_whitespace() {
+        start = tree
+            .add_san_move(start, san)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    // The move counters of Lichess differ, so only the board and the side to move are compared.
+    let board_and_turn = |fen: &str| {
+        fen.split(' ')
+            .take(2)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let reached = tree.node(start).map(|node| node.position().to_fen());
+    if reached.is_none_or(|fen| board_and_turn(&fen) != board_and_turn(&puzzle.fen)) {
+        return Err(invalid("the game does not lead to the puzzle".to_string()));
+    }
+    let mut last = start;
+    for uci in &puzzle.solution {
+        last = tree
+            .add_uci_move(last, uci)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    Ok((tree, start))
+}
+
+#[derive(Debug, Deserialize)]
 struct MonthlyArchivePayload {
     #[serde(default)]
     games: Vec<ArchiveGameEntry>,
@@ -507,18 +618,23 @@ struct UreqTransport {
 
 impl UreqTransport {
     fn new() -> Self {
-        let config = Agent::config_builder()
-            .https_only(true)
-            .http_status_as_error(false)
-            .user_agent(LINK_IMPORT_USER_AGENT)
-            .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
-            .timeout_global(Some(HTTP_REQUEST_TIMEOUT))
-            .tls_config(tls_config())
-            .build();
         Self {
-            agent: Agent::new_with_config(config),
+            agent: http_agent(true),
         }
     }
+}
+
+/// A client with the time limits of this module. It has no cookies.
+pub(crate) fn http_agent(https_only: bool) -> Agent {
+    let config = Agent::config_builder()
+        .https_only(https_only)
+        .http_status_as_error(false)
+        .user_agent(LINK_IMPORT_USER_AGENT)
+        .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
+        .timeout_global(Some(HTTP_REQUEST_TIMEOUT))
+        .tls_config(tls_config())
+        .build();
+    Agent::new_with_config(config)
 }
 
 /// HTTPS settings with `ring` for the cryptography. `ureq` is built without a provider
@@ -633,6 +749,7 @@ where
                 games,
                 skipped,
                 initial_game_index: 0,
+                initial_node: None,
             })
         }
         ChessLink::LichessStudy {
@@ -659,6 +776,49 @@ where
                 games,
                 skipped,
                 initial_game_index,
+                initial_node: None,
+            })
+        }
+        ChessLink::LichessPuzzle { id } => {
+            on_progress(format!("Fetching {link}..."));
+            let resp = transport.get(&lichess_puzzle_url(id), ACCEPT_JSON, "Lichess")?;
+            if resp.status == 404 {
+                return Err(LinkFetchError::PuzzleNotFound { id: id.clone() });
+            }
+            let refused = || format!("Lichess refused access to puzzle {id}");
+            check_lichess_status(resp.status, refused, refused)?;
+
+            let (game, start) = parse_lichess_puzzle_json(&resp.body, id)?;
+            Ok(FetchedLink {
+                link: link.clone(),
+                games: vec![game],
+                skipped: None,
+                initial_game_index: 0,
+                initial_node: Some(start),
+            })
+        }
+        ChessLink::LichessBroadcast { round_id, game_id } => {
+            on_progress(format!("Fetching {link}..."));
+            let url = lichess_broadcast_export_url(round_id, game_id.as_deref());
+            let resp = transport.get(&url, ACCEPT_PGN, "Lichess")?;
+            check_lichess_status(
+                resp.status,
+                || format!("{link} was not found"),
+                || format!("Lichess refused access to {link}"),
+            )?;
+            if resp.body.trim().is_empty() {
+                return Err(LinkFetchError::NotFound {
+                    message: format!("{link} has no games yet"),
+                });
+            }
+
+            let ParsedGames { games, skipped } = parse_fetched_pgn("Lichess", &resp.body)?;
+            Ok(FetchedLink {
+                link: link.clone(),
+                games,
+                skipped,
+                initial_game_index: 0,
+                initial_node: None,
             })
         }
         ChessLink::ChessComGame { kind, id } => {
@@ -716,6 +876,7 @@ where
                                     games,
                                     skipped,
                                     initial_game_index: 0,
+                                    initial_node: None,
                                 });
                             }
                         }
@@ -811,10 +972,16 @@ pub enum LinkImportEvent {
         request_id: u64,
         result: FetchedLink,
     },
+    /// The picture behind a link was downloaded and decoded.
+    PictureLoaded {
+        request_id: u64,
+        /// Website that sent it.
+        host: String,
+        image: Arc<RgbaImage>,
+    },
     /// Link import failed with a user-facing diagnostic message.
     Failed {
         request_id: u64,
-        link: ChessLink,
         error: String,
         /// The site did not answer or refuses more requests, so other links would fail as well.
         site_unavailable: bool,
@@ -823,7 +990,12 @@ pub enum LinkImportEvent {
 
 struct WorkerRequest {
     request_id: u64,
-    link: ChessLink,
+    target: Target,
+}
+
+enum Target {
+    Games(ChessLink),
+    Picture(PictureLink),
 }
 
 type FetchFn = Box<
@@ -871,6 +1043,15 @@ impl LinkImportWorker {
 
     /// Queue a non-blocking link import on the background thread and return its `request_id`.
     pub fn submit(&mut self, link: ChessLink) -> u64 {
+        self.enqueue(Target::Games(link))
+    }
+
+    /// Queue the download of a picture like a link import, and return its `request_id`.
+    pub fn submit_picture(&mut self, picture: PictureLink) -> u64 {
+        self.enqueue(Target::Picture(picture))
+    }
+
+    fn enqueue(&mut self, target: Target) -> u64 {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
 
@@ -879,7 +1060,6 @@ impl LinkImportWorker {
         {
             self.pending_events.push_back(LinkImportEvent::Failed {
                 request_id,
-                link,
                 error: format!(
                     "Failed to start link import worker ({err}) — paste the PGN instead"
                 ),
@@ -890,19 +1070,12 @@ impl LinkImportWorker {
 
         if let Some(tx) = &self.tx {
             self.active_request_id = Some(request_id);
-            if tx
-                .send(WorkerRequest {
-                    request_id,
-                    link: link.clone(),
-                })
-                .is_err()
-            {
+            if tx.send(WorkerRequest { request_id, target }).is_err() {
                 self.active_request_id = None;
                 self.tx = None;
                 self.rx = None;
                 self.pending_events.push_back(LinkImportEvent::Failed {
                     request_id,
-                    link,
                     error: "Link import worker thread stopped unexpectedly — paste the PGN instead"
                         .to_string(),
                     site_unavailable: true,
@@ -924,6 +1097,7 @@ impl LinkImportWorker {
                     Ok(event) => {
                         match &event {
                             LinkImportEvent::Loaded { request_id, .. }
+                            | LinkImportEvent::PictureLoaded { request_id, .. }
                             | LinkImportEvent::Failed { request_id, .. }
                                 if self.active_request_id == Some(*request_id) =>
                             {
@@ -972,12 +1146,23 @@ impl LinkImportWorker {
                         });
                     };
 
-                    let outcome = fetcher(&request.link, &mut emit_progress);
-                    let final_event = match outcome {
-                        Ok(result) => LinkImportEvent::Loaded { request_id, result },
-                        Err(err) => {
-                            LinkFetchError::into_failed_event(err, request_id, request.link)
-                        }
+                    let final_event = match request.target {
+                        Target::Games(link) => match fetcher(&link, &mut emit_progress) {
+                            Ok(result) => LinkImportEvent::Loaded { request_id, result },
+                            Err(err) => err.into_failed_event(request_id),
+                        },
+                        Target::Picture(picture) => match fetch_picture(&picture) {
+                            Ok(image) => LinkImportEvent::PictureLoaded {
+                                request_id,
+                                host: picture.host,
+                                image: Arc::new(image),
+                            },
+                            Err(error) => LinkImportEvent::Failed {
+                                request_id,
+                                error,
+                                site_unavailable: false,
+                            },
+                        },
                     };
 
                     if ev_tx.send(final_event).is_err() {
@@ -993,10 +1178,9 @@ impl LinkImportWorker {
 }
 
 impl LinkFetchError {
-    fn into_failed_event(self, request_id: u64, link: ChessLink) -> LinkImportEvent {
+    fn into_failed_event(self, request_id: u64) -> LinkImportEvent {
         LinkImportEvent::Failed {
             request_id,
-            link,
             error: self.to_string(),
             site_unavailable: match self {
                 Self::Timeout { .. } | Self::Network { .. } | Self::RateLimited { .. } => true,
@@ -1208,6 +1392,89 @@ mod tests {
     }
 
     #[test]
+    fn fetches_a_lichess_puzzle_as_its_game_with_the_solution() {
+        let url = "https://lichess.org/api/puzzle/SzQDy";
+        let json = read_fixture("lichess_puzzle.json");
+        let link = parse_chess_url("https://lichess.org/training/SzQDy").expect("puzzle link");
+        let fetch = |status: u16, body: &str| {
+            let mut transport = MockTransport::new();
+            transport.insert_ok(url, status, body);
+            fetch_chess_link_with(&transport, &link, |_| {})
+        };
+
+        let fetched = fetch(200, &json).expect("puzzle");
+        let game = &fetched.games[0];
+        assert_eq!(game.header("White"), Some("puzzle_white"));
+        assert_eq!(game.header("BlackElo"), Some("1603"));
+        assert_eq!(game.header("Event"), Some("Lichess puzzle SzQDy"));
+        let start = fetched.initial_node.expect("start of the puzzle");
+        let node = game.node(start).expect("node");
+        assert_eq!(node.ply(), 40);
+        assert!(
+            node.position()
+                .to_fen()
+                .starts_with("r4rk1/p4ppp/p1N5/8/3Bn2P/1Pb2p1b/P1P5/R2K2R1 w")
+        );
+        let end = game.end_of_line(start).expect("end");
+        let moves = game.uci_moves_to_node(end).expect("moves");
+        assert_eq!(moves[40..], ["g1g7", "g8h8", "g7g8", "h8g8", "c6e7"]);
+
+        // Answers that do not fit together are not opened.
+        for body in [
+            "<html>".to_owned(),
+            json.replace("d4 bxa6", "d4 Ra8a1"),
+            json.replace("r4rk1/", "r4r1k/"),
+            json.replace("g1g7", "g1g8"),
+        ] {
+            let error = fetch(200, &body).expect_err("damaged answer");
+            assert!(matches!(error, LinkFetchError::InvalidResponse { .. }));
+        }
+        let missing = fetch(404, "").expect_err("404").to_string();
+        assert!(missing.contains("screenshot") && !missing.contains("old"));
+        let id = "61053".to_owned();
+        let old = LinkFetchError::PuzzleNotFound { id }.to_string();
+        assert!(old.contains("old puzzles with a number"), "{old}");
+        assert_eq!(
+            fetch(429, ""),
+            Err(LinkFetchError::RateLimited { site: "Lichess" })
+        );
+    }
+
+    #[test]
+    fn fetches_a_lichess_broadcast_round_or_one_game_of_it() {
+        let round = read_fixture("lichess_broadcast_round.pgn");
+        let second = &round[round.rfind("[Event ").expect("second game")..];
+        let mut transport = MockTransport::new();
+        transport.insert_ok(
+            "https://lichess.org/api/broadcast/round/RoUnD123.pgn",
+            200,
+            round.as_str(),
+        );
+        transport.insert_ok(
+            "https://lichess.org/api/study/RoUnD123/GaMe0002.pgn",
+            200,
+            second,
+        );
+        transport.insert_ok(
+            "https://lichess.org/api/broadcast/round/NotYet12.pgn",
+            200,
+            "\n",
+        );
+        let fetch = |path: &str| {
+            let url = format!("https://lichess.org/broadcast/sample-open-2026/round-1/{path}");
+            let link = parse_chess_url(&url).expect("broadcast link");
+            fetch_chess_link_with(&transport, &link, |_| {})
+        };
+
+        assert_eq!(fetch("RoUnD123").expect("round").games.len(), 2);
+        let game = fetch("RoUnD123/GaMe0002").expect("game").games;
+        assert_eq!(game.len(), 1);
+        assert_eq!(game[0].header("White"), Some("Player, Carol"));
+        let empty = fetch("NotYet12").expect_err("no games").to_string();
+        assert!(empty.contains("has no games yet"), "{empty}");
+    }
+
+    #[test]
     fn fetches_chesscom_live_and_daily_games_via_callback_and_archive_fallback() {
         let live_callback = read_fixture("chesscom_callback_live.json");
         let daily_callback = read_fixture("chesscom_callback_daily.json");
@@ -1376,6 +1643,7 @@ mod tests {
                     games: luft_core::parse_pgn_games(&game_pgn).expect("fixture parses"),
                     skipped: None,
                     initial_game_index: 0,
+                    initial_node: None,
                 }),
                 _ => Err(LinkFetchError::NotFound {
                     message: "mock not found".to_string(),
@@ -1436,6 +1704,31 @@ mod tests {
     }
 
     #[test]
+    fn worker_downloads_pictures_as_well() {
+        let mut worker = LinkImportWorker::new();
+        // Nothing listens on the port of a listener that is gone.
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free port");
+        let request_id = worker.submit_picture(PictureLink {
+            url: format!("http://{address}/board.png"),
+            host: "example.org".to_owned(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut events = Vec::new();
+        while Instant::now() < deadline && events.is_empty() {
+            thread::sleep(Duration::from_millis(10));
+            events = worker.drain_events();
+        }
+        assert!(matches!(
+            events.as_slice(),
+            [LinkImportEvent::Failed { request_id: failed, error, .. }]
+                if *failed == request_id && error.contains("picture from example.org")
+        ));
+        assert_eq!(worker.active_request_id, None);
+    }
+
+    #[test]
     fn a_failure_tells_whether_other_links_are_worth_a_try() {
         let site = "Lichess";
         let message = String::new;
@@ -1446,8 +1739,7 @@ mod tests {
             (LinkFetchError::HttpStatus { site, status: 418 }, false),
             (LinkFetchError::NotFound { message: message() }, false),
         ] {
-            let id = "AbCdEfGh".to_string();
-            let event = error.into_failed_event(1, ChessLink::LichessGame { id });
+            let event = error.into_failed_event(1);
             assert!(matches!(
                 event,
                 LinkImportEvent::Failed { site_unavailable, .. } if site_unavailable == unavailable
@@ -1514,6 +1806,31 @@ mod tests {
             .expect("live Lichess game fetch must succeed");
         assert_eq!(fetched.games.len(), 1);
         assert!(!fetched.games[0].main_line().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires live network access to lichess.org"]
+    fn live_smoke_fetches_lichess_puzzle_and_broadcast() {
+        const ROUND: &str =
+            "https://lichess.org/broadcast/sunway-sitges-2026-playoff/final-game-2/haUAitG4";
+        for (url, games) in [
+            ("https://lichess.org/training/SzQDy".to_owned(), 1),
+            ("https://lichess.org/training/00008".to_owned(), 1),
+            ("https://lichess.org/training/daily".to_owned(), 1),
+            (ROUND.to_owned(), 2),
+            (format!("{ROUND}/iEdB5MwY"), 1),
+        ] {
+            let link = parse_chess_url(&url).expect("link");
+            let fetched = fetch_chess_link_with(&UreqTransport::new(), &link, |_| {});
+            assert_eq!(fetched.expect(&url).games.len(), games, "{url}");
+        }
+        let id = "61053".to_owned();
+        let old = fetch_chess_link_with(
+            &UreqTransport::new(),
+            &ChessLink::LichessPuzzle { id: id.clone() },
+            |_| {},
+        );
+        assert_eq!(old, Err(LinkFetchError::PuzzleNotFound { id }));
     }
 
     #[test]

@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use luft::{
-    Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, LinkList, PathPickTarget,
-    PreferenceUpdate, UciOptionValue, parse_chess_url, parse_smart_paste,
+    Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, LinkList, ParsedLink, ParsedPaste,
+    PathPickTarget, PictureLink, PreferenceUpdate, UciOptionValue, VisionImageSource,
+    VisionRequest, parse_link, parse_smart_paste,
 };
 use slint::{Model, SharedString};
 
@@ -127,11 +128,12 @@ impl UiController {
         if window.get_link_import_url().as_str() != self.link_import_url_text.as_str() {
             window.set_link_import_url(SharedString::from(self.link_import_url_text.as_str()));
         }
-        let parsed = parse_chess_url(&self.link_import_url_text).ok();
-        let hint = parsed
-            .as_ref()
-            .map(|link| format!("Will import {link}"))
-            .unwrap_or_default();
+        let parsed = parse_link(&self.link_import_url_text).ok();
+        let hint = match &parsed {
+            Some(ParsedLink::Fetch(link)) => format!("Will import {link}"),
+            Some(ParsedLink::Position(_)) => "Will open the position in this link".to_owned(),
+            None => String::new(),
+        };
         window.set_link_import_hint(SharedString::from(hint));
         window.set_link_import_error(SharedString::from(self.link_import_error.as_str()));
         window.set_link_import_can_submit(parsed.is_some());
@@ -159,6 +161,23 @@ impl UiController {
             None => message,
         };
         let request_id = self.link_import.submit(link);
+        self.show_link_import(request_id, status, list, window);
+    }
+
+    /// Download the picture behind a pasted link. Its board is recognized once it is here.
+    pub(super) fn start_picture_download(&mut self, link: PictureLink, window: &MainWindow) {
+        let status = format!("Fetching the picture from {}...", link.host);
+        let request_id = self.link_import.submit_picture(link);
+        self.show_link_import(request_id, status, None, window);
+    }
+
+    fn show_link_import(
+        &mut self,
+        request_id: u64,
+        status: String,
+        list: Option<LinkList>,
+        window: &MainWindow,
+    ) {
         self.active_link_import = Some(ActiveLinkImport {
             request_id,
             status,
@@ -227,6 +246,17 @@ impl UiController {
                         self.dispatch(window, Action::LinkImported(result));
                     }
                 }
+                LinkImportEvent::PictureLoaded {
+                    request_id,
+                    host,
+                    image,
+                } => {
+                    if self.take_link_import(request_id, window).is_some() {
+                        let source = VisionImageSource::Link { host };
+                        let request = VisionRequest::RecognizeImage { source, image };
+                        self.start_vision_recognition(request, window, false);
+                    }
+                }
                 LinkImportEvent::Failed {
                     request_id,
                     error,
@@ -251,14 +281,17 @@ impl UiController {
         match self.clipboard.get_text() {
             Ok(Some(text)) => {
                 // Priority 1: text FEN / PGN / game URL / local image path or `file://` URI.
-                if parse_smart_paste(&text).is_ok() {
+                if parse_smart_paste(&text)
+                    .is_ok_and(|parsed| !matches!(parsed, ParsedPaste::PictureLink(_)))
+                {
                     let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
                     self.apply_effects(&paste_effects, window);
                     return;
                 }
                 // Priority 2: if text was empty/unrecognized/non-chess URL (e.g. browser
                 // "Copy Image" placing alt-text or image URL alongside an RGBA bitmap),
-                // prefer the clipboard bitmap when present.
+                // prefer the clipboard bitmap when present. So a picture that is already here is
+                // not downloaded again.
                 if let Ok(Some(image)) = self.clipboard.get_image() {
                     let paste_effects = self
                         .state
@@ -266,7 +299,7 @@ impl UiController {
                     self.apply_effects(&paste_effects, window);
                     return;
                 }
-                // Otherwise surface the specific text Smart Paste diagnostic.
+                // Otherwise download the linked picture, or surface the specific diagnostic.
                 let paste_effects = self.state.apply(Action::ApplySmartPaste(text));
                 self.apply_effects(&paste_effects, window);
             }

@@ -2,7 +2,7 @@
 
 Luft is a fast desktop program for analysing chess games with an engine. It is written in Rust with [Slint](https://slint.dev/) and inspired by [Nibbler](https://github.com/rooklift/nibbler).
 
-An engine of your choice runs on the position in front of you, and its best moves appear as arrows on the board. Engines like Stockfish and neural network engines like Lc0 are supported equally well. Your games stay in normal PGN files. There is no database, no account, and no telemetry, and Luft goes online only when you import a game from a link.
+An engine of your choice runs on the position in front of you, and its best moves appear as arrows on the board. Engines like Stockfish and neural network engines like Lc0 are supported equally well. Your games stay in normal PGN files. There is no database, no account, and no telemetry, and Luft goes online only for a link that you paste or import.
 
 ![Luft in the Classic layout: Stockfish analyses a position of the Immortal Game, with arrows on the board, engine lines, moves with variations, accuracy, evaluation graph, and a comment beside it](docs/screenshots/layout-classic.png)
 
@@ -40,7 +40,7 @@ Switch in **View → Layout** or **Preferences → General**. In both layouts yo
 
 - **PGN files** with one or many games, nested variations, comments, move marks, clocks, and drawings. A list with a filter helps you find a game, and `Ctrl+Right` and `Ctrl+Left` step through the file.
 - **Files with errors:** if some games cannot be read, Luft opens the others and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
-- **Import from a link:** paste a link to a Lichess game or study, or to a Chess.com game.
+- **Import from a link:** paste a link to a Lichess game, study, puzzle, or broadcast, or to a Chess.com game. A puzzle opens where it starts, with the solution as the next moves. Links to an analysis board or a board editor open their position without going online, and a link to a picture on any website is downloaded and read like a pasted picture.
 - **Paste any text** (`Ctrl+V`): Luft finds the positions and links in it, for example in a mail, a forum post, or an engine log, and also boards drawn with characters. Several finds open as a list. Moves can have figurines (`♘f3`), the piece letters of German, French, Spanish, Italian, Dutch, or Portuguese, or forms such as `e2e4` and `Ng1-f3`. If a move is not legal, the game opens up to it, and Luft names it.
 - **Undo** (`Ctrl+Z`) covers all changes to a game, and also New Game, Open, and paste.
 - **Opening names** with ECO codes, recognised offline, also after transpositions.

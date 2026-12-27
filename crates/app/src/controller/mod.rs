@@ -29,8 +29,8 @@ use luft::{
     BoardEditorState, BoardPointerController, BoardTheme, ChessLink, ConfigStore, Effect,
     EngineFinder, EngineIoLog, EngineLogFilter, EngineProbeWorker, EvalGraphView, FileIoRequest,
     FileIoWorker, GameAnalysisForm, Keymap, LinkImportWorker, LinkList, MAX_ANIMATED_PIECES,
-    PathPickTarget, RepaintThrottle, Rgb, VisionImageSource, VisionRequest, VisionWorker,
-    is_navigation_note, project_move_list,
+    PathPickTarget, PictureLink, RepaintThrottle, Rgb, VisionImageSource, VisionRequest,
+    VisionWorker, is_navigation_note, project_move_list,
 };
 use luft_engine::EngineWaker;
 use luft_vision::PostprocessOptions;
@@ -488,6 +488,7 @@ impl UiController {
         let mut cancel_batch = false;
         let mut fetch_link: Option<ChessLink> = None;
         let mut fetch_link_list: Option<LinkList> = None;
+        let mut fetch_picture: Option<PictureLink> = None;
         let mut cancel_link_import = false;
         let mut link_import_error: Option<&str> = None;
 
@@ -524,6 +525,9 @@ impl UiController {
                 }
                 Effect::FetchLinkList(list) => {
                     fetch_link_list = Some(list.clone());
+                }
+                Effect::FetchPicture(link) => {
+                    fetch_picture = Some(link.clone());
                 }
                 Effect::CancelLinkImport => {
                     cancel_link_import = true;
@@ -826,6 +830,9 @@ impl UiController {
         }
         if let Some(list) = fetch_link_list {
             self.continue_link_list(list, window);
+        }
+        if let Some(link) = fetch_picture {
+            self.start_picture_download(link, window);
         }
         if needs_window_title {
             self.sync_window_title(window);

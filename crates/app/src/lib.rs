@@ -33,6 +33,7 @@ pub mod menu;
 pub mod movelist;
 pub mod paste;
 pub mod pgn_store;
+pub mod picture_fetch;
 pub mod players;
 pub mod preferences;
 pub mod preview;
@@ -130,9 +131,13 @@ pub use link_fetch::{
     ChessComCallbackInfo, FetchedLink, HTTP_CONNECT_TIMEOUT, HTTP_REQUEST_TIMEOUT,
     LINK_IMPORT_USER_AGENT, LinkFetchError, LinkImportEvent, LinkImportWorker, MAX_RESPONSE_BYTES,
     chesscom_archive_url, chesscom_callback_url, find_chesscom_game_pgn_in_archive,
-    lichess_game_export_url, lichess_study_export_url, parse_chesscom_callback_json,
+    lichess_broadcast_export_url, lichess_game_export_url, lichess_puzzle_url,
+    lichess_study_export_url, parse_chesscom_callback_json,
 };
-pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
+pub use link_import::{
+    ChessComGameKind, ChessLink, LinkParseError, ParsedLink, PictureLink, parse_chess_url,
+    parse_link, parse_picture_link,
+};
 pub use link_list::LinkList;
 pub use menu::{
     AnalysisContextCommand, Menu, MenuEntry, MenuGroup, MoveContextCommand, MoveContextMenuState,
@@ -147,6 +152,7 @@ pub use paste::{
     parse_image_file_paste, parse_smart_paste,
 };
 pub use pgn_store::{GameSummary, PgnStore, SaveToken};
+pub use picture_fetch::MAX_PICTURE_BYTES;
 pub use players::{PlayerLineView, PlayerLinesView, project_player_lines};
 pub use preferences::{
     PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,

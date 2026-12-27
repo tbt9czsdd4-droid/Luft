@@ -1,0 +1,46 @@
+[Event "Round 1: Player, Alice - Player, Bob"]
+[Site "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123/GaMe0001"]
+[Date "2026.12.22"]
+[Round "1.1"]
+[White "Player, Alice"]
+[Black "Player, Bob"]
+[Result "0-1"]
+[WhiteElo "2371"]
+[WhiteTitle "IM"]
+[BlackElo "2653"]
+[BlackTitle "GM"]
+[Variant "Standard"]
+[ECO "B40"]
+[Opening "Sicilian Defense"]
+[UTCDate "2026.12.22"]
+[UTCTime "17:44:18"]
+[BroadcastName "Sample Open 2026"]
+[BroadcastURL "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123"]
+[GameURL "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123/GaMe0001"]
+
+1. e4 { [%eval 0.18] [%clk 0:05:04] } 1... c5 { [%eval 0.32] [%clk 0:05:03] } 2. Nf3 { [%eval 0.2] [%clk 0:05:05] } 2... Nc6 { [%eval 0.3] [%clk 0:05:04] } 0-1
+
+
+[Event "Round 1: Player, Carol - Player, Dan"]
+[Site "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123/GaMe0002"]
+[Date "2026.12.22"]
+[Round "1.2"]
+[White "Player, Carol"]
+[Black "Player, Dan"]
+[Result "1/2-1/2"]
+[WhiteElo "2371"]
+[WhiteTitle "IM"]
+[BlackElo "2653"]
+[BlackTitle "GM"]
+[Variant "Standard"]
+[ECO "B40"]
+[Opening "Sicilian Defense"]
+[UTCDate "2026.12.22"]
+[UTCTime "17:44:18"]
+[BroadcastName "Sample Open 2026"]
+[BroadcastURL "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123"]
+[GameURL "https://lichess.org/broadcast/sample-open-2026/round-1/RoUnD123/GaMe0002"]
+
+1. e4 { [%eval 0.18] [%clk 0:05:05] } 1... c5 { [%eval 0.32] [%clk 0:05:05] } 2. Nf3 { [%eval 0.2] [%clk 0:05:07] } 2... a6 { [%eval 0.47] [%clk 0:05:07] } 3. c4 { [%eval 0.52] [%clk 0:05:09] } 1/2-1/2
+
+

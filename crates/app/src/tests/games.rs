@@ -85,6 +85,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
             games: chesscom_games,
             skipped: None,
             initial_game_index: 0,
+            initial_node: None,
         },
     });
     controller.borrow_mut().poll_link_import(&window);
@@ -166,6 +167,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
             games: study_games,
             skipped: None,
             initial_game_index: 1,
+            initial_node: None,
         },
     });
     controller.borrow_mut().poll_link_import(&window);
@@ -191,6 +193,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
             games: whole_study,
             skipped: None,
             initial_game_index: 0,
+            initial_node: None,
         },
     });
     controller.borrow_mut().poll_link_import(&window);
@@ -220,6 +223,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
             games: late_games,
             skipped: None,
             initial_game_index: 0,
+            initial_node: None,
         },
     });
     controller.borrow_mut().poll_link_import(&window);
@@ -232,10 +236,9 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
     // 6. Failed network fetch hides progress bar, shows clear error suggesting PGN paste, and preserves game.
     *clipboard_content.borrow_mut() = Some("https://lichess.org/Missing1".to_string());
     window.invoke_menu_action("smart-paste".into());
-    let (req5, link5) = link_requests.borrow()[4].clone();
+    let (req5, _) = link_requests.borrow()[4].clone();
     link_events.borrow_mut().push(LinkImportEvent::Failed {
         request_id: req5,
-        link: link5,
         error: "Lichess game Missing1 was not found (it may be private or deleted) — paste the PGN instead".to_string(),
         site_unavailable: false,
     });
@@ -267,15 +270,15 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
                 games: luft_core::parse_pgn_games(pgn).expect("games"),
                 skipped: None,
                 initial_game_index,
+                initial_node: None,
             },
         });
         controller.borrow_mut().poll_link_import(&window);
     };
     let fail = |site_unavailable: bool| {
-        let (request_id, link) = link_requests.borrow().last().expect("request").clone();
+        let (request_id, _) = link_requests.borrow().last().expect("request").clone();
         link_events.borrow_mut().push(LinkImportEvent::Failed {
             request_id,
-            link,
             error: "Not found".to_string(),
             site_unavailable,
         });

@@ -189,6 +189,7 @@ impl FileIoSink for RecordingFileIo {
 struct RecordingLinkImport {
     next_id: u64,
     requests: Rc<RefCell<Vec<(u64, ChessLink)>>>,
+    pictures: Rc<RefCell<Vec<(u64, PictureLink)>>>,
     events: Rc<RefCell<Vec<LinkImportEvent>>>,
 }
 
@@ -200,6 +201,7 @@ impl RecordingLinkImport {
         Self {
             next_id: 1,
             requests,
+            pictures: Rc::default(),
             events,
         }
     }
@@ -210,6 +212,13 @@ impl LinkImportSink for RecordingLinkImport {
         let id = self.next_id;
         self.next_id += 1;
         self.requests.borrow_mut().push((id, link));
+        id
+    }
+
+    fn submit_picture(&mut self, picture: PictureLink) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pictures.borrow_mut().push((id, picture));
         id
     }
 
