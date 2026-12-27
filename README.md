@@ -56,6 +56,8 @@ Copy a screenshot that contains a chessboard, for example from a website, a vide
 
 The result opens in the board editor, where uncertain squares are marked. The side to move comes from a check or from the marked squares of the last move. If the picture shows neither, Luft assumes the side at the bottom and says so below **Side to move**. If the board is upside down, use **Rotate 180°**; if it was not found, use **Adjust Crop** and select it yourself. With **Fast image paste** in **Preferences → General**, clear results go straight to the main board.
 
+If the picture shows several boards, for example a page of a chess book, they open as a list in reading order, with the board from the picture beside each position. Positions marked **Check** were not read for sure and open in the board editor first. Loading one from there changes only this position, and the list stays.
+
 This works for boards on a screen and printed diagrams, not for photos of a real board.
 
 ![A screenshot with a chessboard on the left, and the recognised position in the board editor on the right](docs/screenshots/image-import.png)

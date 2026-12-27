@@ -76,7 +76,10 @@ uv run tools/train_vision/board_test.py --model new.lvis
 It takes about 35 seconds on 8 cores. The first run fetches the Lichess piece sets (6 MB, fixed
 commit) into `~/.cache/luft-vision-test`, because some of them may only be used for tests. The
 pictures are always the same; they and `results.tsv`, with one line per picture, are in
-`target/vision-test`. The column "side told" counts boards
+`target/vision-test`. The group `sheets` has pages
+with several boards: in rows, in columns of text, and one board with small previews beside it. The
+section "Pictures with several boards" says how many were found and whether their order is right,
+and "Taken for a board, but none" must stay close to 0. The column "side told" counts boards
 where a check or the marked last move gives the side to move, and "told, wrong" how often that was
 wrong; it should stay 0. `--final` measures the piece sets that are kept back until the work on a
 model is finished: do not use it to choose between models. It was measured after M22.8, so the next

@@ -1311,3 +1311,160 @@ fn copied_files_go_before_the_text_and_the_icon_that_come_with_them() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_page_of_boards_opens_as_a_list_whose_unsure_boards_go_to_the_editor() {
+    use luft_vision::{
+        BoardOrientation, OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
+    };
+
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("picture_list");
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+    let events = Rc::new(RefCell::new(Vec::<VisionEvent>::new()));
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            ConfigStore::load_from_path(dir.join("config.toml")),
+            Box::new(RecordingClipboard::default()),
+            Box::new(RecordingFileIo {
+                requests: Rc::default(),
+                events: Rc::default(),
+            }),
+        )
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::default(),
+            Rc::clone(&events),
+            Rc::default(),
+        ))),
+    ));
+    let window = MainWindow::new().expect("MainWindow");
+    let editor_win = BoardEditorWindow::new().expect("BoardEditorWindow");
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    // Two boards of 40 pixels side by side, the left one black and the right one white.
+    let pixels = (0..40 * 80).flat_map(|n| {
+        let shade = if n % 80 < 40 { 0 } else { 255 };
+        [shade, shade, shade, 255]
+    });
+    let page = Arc::new(RgbaImage::from_rgba(80, 40, pixels.collect()).expect("page"));
+    let result = |fen: &str, x: u32, sure: bool| {
+        let draft =
+            luft_core::PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("fen");
+        let confidence = if sure { 0.99 } else { 0.4 };
+        RecognitionResult {
+            squares: Box::new(std::array::from_fn(|index| {
+                let class = PieceClass::from_piece(draft.piece_at(Square::ALL[index]));
+                SquareRecognition {
+                    square: Square::ALL[index],
+                    raw_class: class,
+                    raw_confidence: confidence,
+                    final_class: class,
+                    confidence,
+                    margin: 0.9,
+                    repaired: false,
+                    repair_reason: None,
+                    low_confidence: !sure,
+                }
+            })),
+            draft,
+            orientation: OrientationEstimate {
+                orientation: BoardOrientation::WhiteBottom,
+                white_bottom_score: 5.0,
+                black_bottom_score: 1.0,
+                confidence: 0.99,
+                ambiguous: false,
+            },
+            side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
+            overall_confidence: confidence,
+            localization: None,
+            board_rect: Some(BoardRect {
+                x,
+                y: 0,
+                width: 40,
+                height: 40,
+            }),
+        }
+    };
+    let queen = "4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1";
+    let rook = "4k3/8/8/8/8/8/3R4/4K3 w - - 0 1";
+    let recognized = || VisionEvent::RecognizedSeveral {
+        request_id: 7,
+        source: VisionImageSource::Clipboard,
+        image: Arc::clone(&page),
+        results: vec![result(queen, 0, true), result(rook, 40, false)],
+    };
+    let current = || {
+        let controller = controller.borrow();
+        controller.state.current_position().to_fen()
+    };
+    let recognize = |from_editor: bool| {
+        let mut controller = controller.borrow_mut();
+        controller.active_vision = Some(crate::ActiveVision {
+            request_id: 7,
+            from_editor,
+        });
+        events.borrow_mut().push(recognized());
+        controller.poll_vision(&window);
+    };
+
+    recognize(false);
+    assert!(window.get_game_picker_open());
+    assert_eq!(window.get_game_picker_pictures(), 2);
+    assert_eq!(
+        window.get_game_picker_subtitle(),
+        "2 positions · 1 to check"
+    );
+    assert!(!controller.borrow().board_editor_visible);
+    assert_eq!(current(), queen);
+    let rows: Vec<_> = window.get_game_picker_items().iter().collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].needs_check, rows[1].needs_check), (false, true));
+    for (row, shade) in rows.iter().zip([0, 255]) {
+        let picture = row.picture.to_rgba8().expect("the board of the page");
+        assert!(picture.as_slice().iter().all(|pixel| pixel.r == shade));
+    }
+
+    // The board that is not sure opens in the editor, beside its part of the picture.
+    window.invoke_game_picker_selection_moved(1);
+    window.invoke_game_picker_accepted();
+    assert!(!window.get_game_picker_open());
+    assert!(controller.borrow().board_editor_visible);
+    assert_eq!(editor_win.get_fen_text(), rook);
+    assert_eq!(current(), queen);
+    editor_win.invoke_load_position_requested();
+    assert_eq!(current(), rook);
+    assert_eq!(window.get_game_badge_label(), "Game 2/2");
+
+    // The list is still there, and nothing is left to check.
+    window.invoke_game_picker_requested();
+    assert_eq!(window.get_game_picker_subtitle(), "2 positions");
+    let rows: Vec<_> = window.get_game_picker_items().iter().collect();
+    assert!(rows.iter().all(|row| !row.needs_check));
+    window.invoke_game_picker_selected(0);
+    assert_eq!(current(), queen);
+
+    // Setting up the displayed position again changes only this one, for example its side to move.
+    controller
+        .borrow_mut()
+        .dispatch(&window, Action::OpenBoardEditor);
+    editor_win.invoke_load_position_requested();
+    assert_eq!(controller.borrow().state.game_count(), 2);
+
+    // The editor itself holds one position: the first board, with a remark about the others.
+    controller
+        .borrow_mut()
+        .dispatch(&window, Action::OpenBoardEditor);
+    recognize(true);
+    assert!(!window.get_game_picker_open());
+    assert_eq!(editor_win.get_fen_text(), queen);
+    let notice = editor_win.get_validation_message();
+    assert!(notice.contains("first of 2 boards"), "{notice}");
+    editor_win.invoke_load_position_requested();
+    assert_eq!(controller.borrow().state.game_count(), 1);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

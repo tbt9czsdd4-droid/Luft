@@ -166,6 +166,10 @@ export struct GamePickerItem {
     subtitle: string,
     result: string,
     is-active: bool,
+    // Read from a picture and not checked yet.
+    needs-check: bool,
+    // The board in that picture, if the list has pictures.
+    picture: image,
 }
 
 // One move of an analysis line (SAN, with its move number where shown).
@@ -1509,6 +1513,9 @@ export component MainWindow inherits Window {
     in property <string> game-badge-label: "";
     in property <bool> game-picker-open: false;
     in property <string> game-picker-subtitle: "";
+    // Number of positions, if the list shows the boards of a picture, or 0.
+    in property <int> game-picker-pictures;
+    private property <bool> game-picker-has-pictures: root.game-picker-pictures > 0;
     in property <[GamePickerItem]> game-picker-items;
     in-out property <string> game-picker-filter;
     in property <int> game-picker-selected-row: -1;
@@ -4132,7 +4139,7 @@ export component MainWindow inherits Window {
         // Multi-game PGN picker.
         if root.game-picker-open : DialogFrame {
             card-width: Math.min(540px, Math.max(300px, self.width - 48px));
-            card-height: Math.min(460px, Math.max(240px, self.height - 64px));
+            card-height: Math.min(root.game-picker-has-pictures ? Math.min(680px, 134px + root.game-picker-pictures * 88px) : 460px, Math.max(240px, self.height - 64px));
             dismissed => {
                 key-handler.focus();
                 root.game-picker-closed();
@@ -4140,7 +4147,7 @@ export component MainWindow inherits Window {
 
             VerticalLayout {
                 DialogHeader {
-                    title: "Choose Game";
+                    title: root.game-picker-has-pictures ? "Choose Position" : "Choose Game";
                     subtitle: root.game-picker-subtitle;
                     closed => {
                         key-handler.focus();
@@ -4157,7 +4164,7 @@ export component MainWindow inherits Window {
                     TextField {
                         auto-focus: true;
                         text <=> root.game-picker-filter;
-                        placeholder: "Filter by player, event, date, or result";
+                        placeholder: root.game-picker-has-pictures ? "Filter" : "Filter by player, event, date, or result";
                         edited(value) => {
                             root.game-picker-filter-changed(value);
                         }
@@ -4172,7 +4179,7 @@ export component MainWindow inherits Window {
                     if root.game-picker-items.length == 0 : Text {
                         y: 24px;
                         width: parent.width;
-                        text: "No matching games";
+                        text: root.game-picker-has-pictures ? "No matching positions" : "No matching games";
                         color: UiColors.text-muted;
                         font-size: 12px;
                         horizontal-alignment: center;
@@ -4196,13 +4203,13 @@ export component MainWindow inherits Window {
 
                         for item[row] in root.game-picker-items : Rectangle {
                             width: picker-list.visible-width;
-                            height: 54px;
+                            height: root.game-picker-has-pictures ? 88px : 54px;
 
                             Rectangle {
                                 x: 10px;
                                 y: 3px;
                                 width: Math.max(0px, parent.width - 20px);
-                                height: 48px;
+                                height: parent.height - 6px;
                                 border-radius: 5px;
                                 background: item.is-active ? UiColors.accent-dim : (item-touch.has-hover ? UiColors.chip-hover : UiColors.chip);
                                 border-width: row == root.game-picker-selected-row ? 2px : 1px;
@@ -4216,7 +4223,7 @@ export component MainWindow inherits Window {
                                     spacing: 10px;
 
                                     Text {
-                                        width: 34px;
+                                        width: root.game-picker-has-pictures ? 22px : 34px;
                                         text: item.number-label;
                                         color: item.is-active ? UiColors.notice-text-soft : #8b949e;
                                         font-size: 12px;
@@ -4225,8 +4232,15 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                     }
 
+                                    if root.game-picker-has-pictures : Image {
+                                        width: 70px;
+                                        source: item.picture;
+                                        image-fit: contain;
+                                    }
+
                                     VerticalLayout {
                                         horizontal-stretch: 1;
+                                        alignment: root.game-picker-has-pictures ? center : stretch;
                                         spacing: 2px;
 
                                         Text {
@@ -4247,8 +4261,8 @@ export component MainWindow inherits Window {
 
                                     Text {
                                         width: 48px;
-                                        text: item.result;
-                                        color: item.is-active ? #ffffff : UiColors.text-soft;
+                                        text: item.needs-check ? "Check" : item.result;
+                                        color: item.needs-check ? #fcd34d : (item.is-active ? #ffffff : UiColors.text-soft);
                                         font-size: 12px;
                                         font-weight: 700;
                                         horizontal-alignment: right;
@@ -4273,7 +4287,7 @@ export component MainWindow inherits Window {
                     left-padding: 0px;
                     right-padding: 0px;
                     edge-padding: 0px;
-                    hint: "Click a game or press Enter to open it · Up / Down to select · Esc to close";
+                    hint: (root.game-picker-has-pictures ? "Click a position" : "Click a game") + " or press Enter to open it · Up / Down to select · Esc to close";
                     hint-alignment: center;
                 }
             }

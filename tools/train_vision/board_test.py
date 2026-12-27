@@ -292,6 +292,68 @@ def draw_set(job: tuple[str, str, str, str, int]) -> list[str]:
     return lines
 
 
+# --- Sheets with several boards --------------------------------------------------------------
+
+def draw_sheet(pieces: str, layout: str, seed: str, target: str) -> list[str]:
+    """Saves a page with boards and returns them in reading order."""
+    rng = random.Random(seed)
+    folder = f"{pieces}/{rng.choice((GROUPS['trained'] + ' ' + GROUPS['choosing']).split())}"
+    printed, size, below = rng.random() < 0.6, rng.choice([20, 24, 28]), rng.random() < 0.8
+    side, shown = 8 * size, []
+
+    def board(square: int) -> Image.Image:
+        position = rng.choice(positions())
+        shown.append(position.board)
+        return draw_board(rng, folder, position, "print" if printed else "normal", square, below)
+
+    def words(count: int) -> str:
+        return " ".join(rng.choice(["Nf3", "e4", "Qxd5+", "12.", "White", "O-O", "is better", "Rad1"]) for _ in range(count))
+
+    places: list[tuple[int, int, Image.Image]] = []
+    if layout == "previews":  # A large board and small ones: only the large one counts.
+        places.append((40, 60, board(64)))
+        places += [(40 + 512 + 40 + (n % 2) * 150, 60 + (n // 2) * 160, board(16)) for n in range(rng.choice([2, 4, 6]))]
+        del shown[1:]
+        width, height = 940, 680
+    elif layout == "grid":
+        columns, rows = rng.choice([(2, 2), (2, 3), (3, 3), (3, 4), (2, 1), (4, 2)])
+        gap = [rng.randint(size, 3 * size) for _ in range(2)]
+        count = columns * rows - rng.randint(0, 1) * (columns * rows > 4)
+        places = [(50 + n % columns * (side + gap[0]), 70 + n // columns * (side + gap[1] + 30), board(size)) for n in range(count)]
+        width, height = 100 + columns * (side + gap[0]), 90 + rows * (side + gap[1] + 30)
+    else:  # Two columns of text with boards at different heights.
+        starts = rng.choice([(60, 60 + side), (60 + side, 60), (60 + side // 2, 60)])
+        for column, top in enumerate(starts):
+            for _ in range(rng.randint(1, 2)):
+                places.append((50 + column * (side + 60), top, board(size)))
+                top += 2 * side + rng.randint(-size // 3, size // 3)
+        width, height = 160 + 2 * side, 60 + 5 * side
+    page = Image.new("RGB", (width, height), "white" if printed else rng.choice([(250, 250, 250), (38, 36, 33)]))
+    draw, ink = ImageDraw.Draw(page), (90, 90, 90)
+    if layout == "columns":
+        for column in range(2):
+            for y in range(40, height - 30, 22):
+                draw.text((50 + column * (side + 60), y), words(4)[: side // 9], font=font(13), fill=ink)
+    for x, y, picture in places:
+        if printed:
+            draw.rectangle((x - 2, y - 2, x + picture.width + 1, y + picture.height + 1), fill=(20, 20, 20))
+        if layout != "columns":
+            draw.text((x, y - 22), words(3), font=font(13), fill=ink)
+        page.paste(picture, (x, y))
+    page.save(target, compress_level=1)
+    return shown
+
+
+def draw_sheets(job: tuple[str, str, str, int]) -> list[str]:
+    layout, pieces, out, count = job
+    lines = []
+    for i in range(count):
+        file = f"sheet-{layout}-{i:02}.png"
+        shown = draw_sheet(pieces, layout, f"sheet/{layout}/{i}", f"{out}/{file}")
+        lines.append("\t".join([file, "sheets", layout, "-", "read", "-", ";".join(shown)]))
+    return lines
+
+
 # --- Real screenshots -----------------------------------------------------------------------
 
 def real_pictures(folder: Path) -> list[str]:
@@ -346,7 +408,10 @@ def main() -> None:
         started = time.monotonic()
         jobs = [(group, name, str(pieces), str(pictures), args.boards) for group in groups for name in GROUPS[group].split()]
         with ProcessPoolExecutor() as pool:
+            sheets = [] if args.final else [(layout, str(pieces), str(pictures), 2 * args.boards) for layout in ("grid", "columns", "previews")]
+            sheets = pool.map(draw_sheets, sheets)
             lines = [line for result in pool.map(draw_set, jobs) for line in result]
+            lines += [line for result in sheets for line in result]
         listing.write_text("\n".join(lines) + "\n")
         stamp.write_text(version)
         print(f"Drew {len(lines)} pictures in {time.monotonic() - started:.1f} s")

@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use luft_core::{GameTree, NodeId};
 
 use crate::pgn_store::PgnStore;
+use crate::picture_list::PictureEntry;
 
 /// Most edits that can be undone; older ones are dropped first.
 pub const MAX_UNDO_STEPS: usize = 200;
@@ -32,6 +33,8 @@ pub enum EditKind {
     /// Annotations written by the whole-game analysis run with this id, forming a single step.
     GameAnalysis(u64),
     RemoveAutoAnnotations,
+    /// A position from a picture was replaced by the one from the Board Editor.
+    CheckPosition,
 }
 
 impl EditKind {
@@ -46,6 +49,7 @@ impl EditKind {
             Self::Drawings => "drawing change",
             Self::GameAnalysis(_) => "whole-game analysis",
             Self::RemoveAutoAnnotations => "removal of auto-annotations",
+            Self::CheckPosition => "position check",
         }
     }
 }
@@ -58,6 +62,8 @@ pub struct EditSnapshot {
     pub tree: GameTree,
     /// Node to display when this snapshot is restored; always live in `tree`.
     pub node: NodeId,
+    /// State of the game's position, if it was read from a picture with several boards.
+    pub picture_entry: Option<PictureEntry>,
     /// Content revision of the whole store, compared with the last saved one.
     pub revision: u64,
 }

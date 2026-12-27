@@ -1,9 +1,11 @@
-# Handoff: 2026-12-27, M22.8 done
+# Handoff: 2026-12-27, M22.9 done
 
 ## Next task
-**M22.9** (several boards in one picture) in `ROADMAP.md`: show the user a picture of the list before building it.
+**M22.11** (new test sets) in `ROADMAP.md`. The data is in `~/Pictures/luft-test-sets` (`SUMMARY.md`; rules in `tools/train_vision/TEST_DATA.md`): private, never for training or the repository, and not scored in M22.11. Do not describe which sets look difficult.
 
-After that M22.11 (new test sets), M22.12 (more varied training pieces), and then M22.10. The data for M22.11 may be collected in parallel by another agent: `tools/train_vision/TEST_DATA.md`, stored in `~/Pictures/luft-test-sets`. Do not look at it or measure it before M22.11.
+After that M22.12 (more varied training pieces) and then M22.10.
+
+**Waiting for the user:** the check by eye of M22.9 (list of positions from a book page). Ask for the result first.
 
 **For M22.10:** covered or cut boards are rated sure more often than before (59 of 232, was 41). Details: M22.8 in `DECISIONS.md`.
 
@@ -13,11 +15,11 @@ After that M22.11 (new test sets), M22.12 (more varied training pieces), and the
 3. After CI and the Windows check, push the tag.
 
 ## State
-- M22.1 to M22.8 are committed but not pushed.
-- `uv run tools/train_vision/board_test.py` measures whole boards in 35 s; last output: `target/vision-test/m22.8.txt`. Never use `--final` to choose between models, and never train with `choosing` or `final`.
+- M22.1 to M22.9 are committed but not pushed.
+- `uv run tools/train_vision/board_test.py` measures whole boards in 40 s; last output: `target/vision-test/m22.9.txt`. Never use `--final` to choose between models, and never train with `choosing` or `final`.
 - Training: `train.py` (26 minutes, 41 GB of disk space), then `train_boards.py` (5 minutes); see `tools/train_vision/README.md`.
 - In the board test, "told, wrong" (side to move, M22.6) must stay 0.
-- Tests: 573 passed, 10 ignored.
+- Tests: 586 passed, 10 ignored.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. Push `main`, wait for CI, then push the tag. No free macOS runner: `gh run rerun <id> --failed`.
 

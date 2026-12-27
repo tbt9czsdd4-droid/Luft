@@ -588,6 +588,9 @@ struct UiController {
     last_eval_bar: Option<EvalBar>,
     /// Filter and selection of the game picker while it is open.
     game_picker: Option<GamePicker>,
+    /// The boards beside the positions of the open picker, by index of the game. Empty unless the
+    /// positions were read from a picture.
+    game_picker_pictures: Vec<Image>,
     game_picker_items_model: Rc<VecModel<GamePickerItem>>,
     /// Slint model of `analysis_rows`, updated in place (see `controller::update_model_in_place`).
     analysis_rows_model: Rc<VecModel<AnalysisRow>>,

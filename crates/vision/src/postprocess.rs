@@ -12,7 +12,7 @@ use crate::classify::{BoardClassification, PieceClass, PieceClassifier, SquarePr
 use crate::cnn::NUM_PIECE_CLASSES;
 use crate::image_buf::{BoardRect, RgbaImage};
 use crate::last_move::{last_mover, marked_squares};
-use crate::localize::{LocalizationResult, localize_board};
+use crate::localize::{LocalizationResult, localize_board, localize_boards};
 
 /// Default per-square confidence threshold below which a square is flagged `low_confidence`.
 pub const DEFAULT_LOW_CONFIDENCE_THRESHOLD: f32 = 0.80;
@@ -341,6 +341,17 @@ pub fn recognize_image_with_options(
     result.board_rect = Some(loc.rect);
     result.localization = Some(loc);
     Ok(result)
+}
+
+/// Recognize every chessboard in `image`, in reading order (see [`localize_boards`]).
+pub fn recognize_boards(
+    image: &RgbaImage,
+    classifier: &PieceClassifier,
+) -> Result<Vec<RecognitionResult>, VisionError> {
+    localize_boards(image)?
+        .into_iter()
+        .map(|board| recognize_crop(image, board.rect, classifier, PostprocessOptions::default()))
+        .collect()
 }
 
 /// Run Stages 2 and 3 directly on a user-specified board rectangle (used by the manual

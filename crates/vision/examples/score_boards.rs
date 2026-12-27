@@ -9,7 +9,7 @@
 //! its group, piece set, and kind, `read` or `unsure`, the board as `x,y,width,height` or `-`, and
 //! the boards that count as right, as `pieces side` with `;` between them (`?` for an unknown side).
 //! `unsure` marks pictures nobody can read completely: they only must not be rated as sure.
-//! DETAILS gets one line per picture.
+//! With several boards, their order counts too. DETAILS gets one line per board.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use luft_vision::{
-    BoardRect, PieceClassifier, RecognitionResult, RgbaImage, SideToMoveInference, recognize_image,
+    BoardRect, PieceClassifier, RecognitionResult, RgbaImage, SideToMoveInference, recognize_boards,
 };
 
 /// Pictures measured one at a time at the end, because all cores at once slow each other down.
@@ -46,10 +46,19 @@ struct Board {
     turn: char,
 }
 
+/// What was read from one picture.
+struct Reading {
+    /// One for each board of the list. A picture nobody can read has at most one: its worst.
+    boards: Vec<Outcome>,
+    /// Places that were taken for a board, but are none in the list.
+    extra: usize,
+    in_order: bool,
+}
+
 enum Outcome {
     NotFound(String),
     Found {
-        /// Wrong squares, compared with the most similar board.
+        /// Wrong squares, compared with the board of the list.
         wrong: Vec<MixUp>,
         /// The board was read from the wrong side.
         turned: bool,
@@ -64,7 +73,7 @@ enum Outcome {
 
 #[derive(Default)]
 struct Tally {
-    pictures: usize,
+    boards: usize,
     right: usize,
     wrong_squares: usize,
     not_found: usize,
@@ -94,16 +103,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let classifier = PieceClassifier::from_file(model)?;
 
     let started = Instant::now();
-    let outcomes = score_all(&cases, &classifier)?;
+    let readings = score_all(&cases, &classifier)?;
     let scoring = started.elapsed();
 
-    print_readable(&cases, &outcomes);
-    print_unsure(&cases, &outcomes);
-    print_mix_ups(&cases, &outcomes);
+    print_readable(&cases, &readings);
+    print_unsure(&cases, &readings);
+    print_several(&cases, &readings);
+    print_mix_ups(&cases, &readings);
     print_times(&cases, &classifier)?;
     println!("{} pictures in {:.1} s", cases.len(), scoring.as_secs_f32());
     if let Some(details) = args.get(2) {
-        std::fs::write(details, details_table(&cases, &outcomes)?)?;
+        std::fs::write(details, details_table(&cases, &readings)?)?;
         println!("Every picture: {details}");
     }
     Ok(())
@@ -171,7 +181,7 @@ fn read_board(text: &str) -> Result<Board, String> {
     })
 }
 
-fn score_all(cases: &[Case], classifier: &PieceClassifier) -> Result<Vec<Outcome>, Box<dyn Error>> {
+fn score_all(cases: &[Case], classifier: &PieceClassifier) -> Result<Vec<Reading>, Box<dyn Error>> {
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let mut scored = std::thread::scope(|scope| {
@@ -198,50 +208,115 @@ fn score_all(cases: &[Case], classifier: &PieceClassifier) -> Result<Vec<Outcome
         Ok::<_, Box<dyn Error>>(all)
     })?;
     scored.sort_by_key(|(index, _)| *index);
-    Ok(scored.into_iter().map(|(_, outcome)| outcome).collect())
+    Ok(scored.into_iter().map(|(_, reading)| reading).collect())
 }
 
-fn score(case: &Case, classifier: &PieceClassifier) -> Result<Outcome, String> {
+fn score(case: &Case, classifier: &PieceClassifier) -> Result<Reading, String> {
     // A picture that cannot be opened is a mistake of the test, not of the recognition.
     let image =
         RgbaImage::from_file(&case.path).map_err(|error| format!("{}: {error}", case.picture))?;
-    Ok(match recognize_image(&image, classifier) {
-        Ok(result) => compare(case, &result),
-        Err(error) => Outcome::NotFound(error.to_string()),
+    let (results, error) = match recognize_boards(&image, classifier) {
+        Ok(results) => (results, String::new()),
+        Err(error) => (Vec::new(), error.to_string()),
+    };
+    if !case.readable {
+        let mut all: Vec<Outcome> = results
+            .iter()
+            .map(|result| {
+                case.boards
+                    .iter()
+                    .map(|board| compare(case, board, result))
+                    .min_by_key(Outcome::wrong_squares)
+                    .unwrap_or_else(|| compare(case, &Board::unknown(), result))
+            })
+            .collect();
+        let worst = all.iter().position(|outcome| outcome.is_sure_mistake(case));
+        return Ok(Reading {
+            boards: match worst {
+                Some(worst) => vec![all.swap_remove(worst)],
+                None if all.is_empty() => vec![Outcome::NotFound(error)],
+                None => vec![all.swap_remove(0)],
+            },
+            extra: 0,
+            in_order: true,
+        });
+    }
+
+    // Each board of the list gets the reading that fits best.
+    let mut pairs: Vec<(usize, usize, Outcome)> = Vec::new();
+    for (n, board) in case.boards.iter().enumerate() {
+        for (m, result) in results.iter().enumerate() {
+            pairs.push((n, m, compare(case, board, result)));
+        }
+    }
+    pairs.sort_by_key(|(_, _, outcome)| outcome.wrong_squares());
+    let mut boards: Vec<Option<(usize, Outcome)>> = case.boards.iter().map(|_| None).collect();
+    let mut taken = vec![false; results.len()];
+    for (n, m, outcome) in pairs {
+        if boards[n].is_none() && !taken[m] {
+            boards[n] = Some((m, outcome));
+            taken[m] = true;
+        }
+    }
+    Ok(Reading {
+        in_order: boards.iter().flatten().is_sorted_by_key(|(m, _)| *m),
+        extra: taken.iter().filter(|taken| !**taken).count(),
+        boards: boards
+            .into_iter()
+            .map(|found| found.map_or(Outcome::NotFound(error.clone()), |(_, outcome)| outcome))
+            .collect(),
     })
 }
 
-fn compare(case: &Case, result: &RecognitionResult) -> Outcome {
+impl Outcome {
+    fn wrong_squares(&self) -> usize {
+        match self {
+            Self::NotFound(_) => 64,
+            Self::Found { wrong, .. } => wrong.len(),
+        }
+    }
+
+    /// Whether a picture that nobody can read completely was rated as sure.
+    fn is_sure_mistake(&self, case: &Case) -> bool {
+        match self {
+            Self::NotFound(_) => false,
+            // A picture can show a second board that is complete.
+            Self::Found {
+                sure,
+                wrong,
+                turned,
+                ..
+            } => *sure && (case.boards.is_empty() || !wrong.is_empty() || *turned),
+        }
+    }
+}
+
+impl Board {
+    const fn unknown() -> Self {
+        Self {
+            squares: ['?'; 64],
+            turn: '?',
+        }
+    }
+}
+
+fn compare(case: &Case, board: &Board, result: &RecognitionResult) -> Outcome {
     let fen = result.draft.to_fen();
     // INVARIANT: a FEN written by `PositionDraft` always has 64 squares and a side to move.
-    let read = read_board(&fen).unwrap_or(Board {
-        squares: ['?'; 64],
-        turn: '?',
-    });
-    let (wrong, turned, turn) = case
-        .boards
-        .iter()
-        .map(|board| {
-            let (upright, turned) = (mix_ups(board, &read, false), mix_ups(board, &read, true));
-            // Clearly better, because a board that is mostly wrong fits both ways equally badly.
-            if turned.len() * 2 < upright.len() {
-                (turned, true, board.turn)
-            } else {
-                (upright, false, board.turn)
-            }
-        })
-        .min_by_key(|(wrong, ..)| wrong.len())
-        .unwrap_or((Vec::new(), false, '?'));
+    let read = read_board(&fen).unwrap_or(Board::unknown());
+    let (upright, around) = (mix_ups(board, &read, false), mix_ups(board, &read, true));
+    // Clearly better, because a board that is mostly wrong fits both ways equally badly.
+    let turned = around.len() * 2 < upright.len();
     let elsewhere = match (case.rect, result.board_rect) {
         (Some(real), Some(found)) => shared_area(real, found) < SAME_PLACE,
         _ => false,
     };
     Outcome::Found {
-        wrong,
+        wrong: if turned { around } else { upright },
         turned,
         elsewhere,
         sure: result.is_high_confidence(),
-        turn_right: (turn != '?').then_some(turn == read.turn),
+        turn_right: (board.turn != '?').then_some(board.turn == read.turn),
         turn_from: result.side_to_move,
         fen,
     }
@@ -269,7 +344,7 @@ fn shared_area(a: BoardRect, b: BoardRect) -> f64 {
 
 impl Tally {
     fn add(&mut self, outcome: &Outcome) {
-        self.pictures += 1;
+        self.boards += 1;
         match outcome {
             Outcome::NotFound(_) => self.not_found += 1,
             Outcome::Found {
@@ -302,11 +377,11 @@ impl Tally {
     }
 
     fn row(&self, name: &str) -> String {
-        let read = (self.pictures - self.not_found) * 64;
+        let read = (self.boards - self.not_found) * 64;
         format!(
             "{name:<30}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}{:>8}{:>9}{:>7}{:>7}{:>7}",
-            self.pictures,
-            percent(self.right, self.pictures),
+            self.boards,
+            percent(self.right, self.boards),
             percent(self.wrong_squares, read),
             self.not_found,
             self.elsewhere,
@@ -327,20 +402,22 @@ fn percent(part: usize, whole: usize) -> String {
     format!("{:.1}%", 100.0 * part as f64 / whole as f64)
 }
 
-fn print_readable(cases: &[Case], outcomes: &[Outcome]) {
+fn print_readable(cases: &[Case], readings: &[Reading]) {
     let mut groups: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut sets: BTreeMap<String, Tally> = BTreeMap::new();
     let mut kinds: BTreeMap<String, Tally> = BTreeMap::new();
-    for (case, outcome) in std::iter::zip(cases, outcomes) {
+    for (case, reading) in std::iter::zip(cases, readings) {
         if !case.readable {
             continue;
         }
-        groups.entry(&case.group).or_default().add(outcome);
-        let set = format!("{}: {}", case.group, case.set);
-        sets.entry(set).or_default().add(outcome);
-        if case.kind != "-" {
-            let kind = format!("{}: {}", case.group, case.kind);
-            kinds.entry(kind).or_default().add(outcome);
+        for outcome in &reading.boards {
+            groups.entry(&case.group).or_default().add(outcome);
+            let set = format!("{}: {}", case.group, case.set);
+            sets.entry(set).or_default().add(outcome);
+            if case.kind != "-" {
+                let kind = format!("{}: {}", case.group, case.kind);
+                kinds.entry(kind).or_default().add(outcome);
+            }
         }
     }
     let header = format!(
@@ -376,26 +453,20 @@ fn print_readable(cases: &[Case], outcomes: &[Outcome]) {
     }
 }
 
-fn print_unsure(cases: &[Case], outcomes: &[Outcome]) {
+fn print_unsure(cases: &[Case], readings: &[Reading]) {
     let mut groups: BTreeMap<String, [usize; 4]> = BTreeMap::new();
-    for (case, outcome) in std::iter::zip(cases, outcomes) {
-        if case.readable {
+    for (case, reading) in std::iter::zip(cases, readings) {
+        let (false, Some(outcome)) = (case.readable, reading.boards.first()) else {
             continue;
-        }
+        };
         let counts = groups
             .entry(format!("{}: {}", case.group, case.kind))
             .or_default();
         counts[0] += 1;
         counts[match outcome {
             Outcome::NotFound(_) => 1,
-            Outcome::Found { sure: false, .. } => 2,
-            // A picture can show a second board that is complete.
-            Outcome::Found { wrong, turned, .. }
-                if !case.boards.is_empty() && wrong.is_empty() && !turned =>
-            {
-                2
-            }
-            Outcome::Found { .. } => 3,
+            outcome if outcome.is_sure_mistake(case) => 3,
+            Outcome::Found { .. } => 2,
         }] += 1;
     }
     println!("\nPictures that nobody can read completely");
@@ -408,13 +479,60 @@ fn print_unsure(cases: &[Case], outcomes: &[Outcome]) {
     }
 }
 
-fn print_mix_ups(cases: &[Case], outcomes: &[Outcome]) {
+fn print_several(cases: &[Case], readings: &[Reading]) {
+    let mut groups: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    let mut problems = Vec::new();
+    for (case, reading) in std::iter::zip(cases, readings) {
+        let missing = reading
+            .boards
+            .iter()
+            .filter(|outcome| matches!(outcome, Outcome::NotFound(_)))
+            .count();
+        if case.boards.len() > 1 && case.readable {
+            let counts = groups
+                .entry(format!("{}: {}", case.group, case.set))
+                .or_default();
+            counts[0] += 1;
+            counts[1] += case.boards.len();
+            counts[2] += case.boards.len() - missing;
+            counts[3] += usize::from(!reading.in_order);
+            if missing > 0 || !reading.in_order {
+                let order = if reading.in_order {
+                    ""
+                } else {
+                    ", wrong order"
+                };
+                problems.push(format!("{}: {missing} missing{order}", case.picture));
+            }
+        }
+        if reading.extra > 0 {
+            problems.push(format!("{}: {} too many", case.picture, reading.extra));
+        }
+    }
+    println!("\nPictures with several boards");
+    println!(
+        "{:<30}{:>8}{:>8}{:>7}{:>13}",
+        "", "pictures", "boards", "found", "wrong order"
+    );
+    for (name, [pictures, boards, found, order]) in &groups {
+        println!("{name:<30}{pictures:>8}{boards:>8}{found:>7}{order:>13}");
+    }
+    let extra: usize = readings.iter().map(|reading| reading.extra).sum();
+    println!("Taken for a board, but none: {extra} (all pictures)");
+    for problem in problems {
+        println!("  {problem}");
+    }
+}
+
+fn print_mix_ups(cases: &[Case], readings: &[Reading]) {
     let mut groups: BTreeMap<&str, BTreeMap<MixUp, usize>> = BTreeMap::new();
-    for (case, outcome) in std::iter::zip(cases, outcomes) {
-        if let (true, Outcome::Found { wrong, .. }) = (case.readable, outcome) {
-            let counts = groups.entry(&case.group).or_default();
-            for pair in wrong {
-                *counts.entry(*pair).or_default() += 1;
+    for (case, reading) in std::iter::zip(cases, readings) {
+        for outcome in &reading.boards {
+            if let (true, Outcome::Found { wrong, .. }) = (case.readable, outcome) {
+                let counts = groups.entry(&case.group).or_default();
+                for pair in wrong {
+                    *counts.entry(*pair).or_default() += 1;
+                }
             }
         }
     }
@@ -439,7 +557,7 @@ fn print_times(cases: &[Case], classifier: &PieceClassifier) -> Result<(), Box<d
         let image = RgbaImage::from_file(&case.path)?;
         let started = Instant::now();
         // Not finding a board takes time too.
-        let _ = recognize_image(&image, classifier);
+        let _ = recognize_boards(&image, classifier);
         times.push(started.elapsed());
     }
     times.sort_unstable();
@@ -454,10 +572,12 @@ fn print_times(cases: &[Case], classifier: &PieceClassifier) -> Result<(), Box<d
     Ok(())
 }
 
-fn details_table(cases: &[Case], outcomes: &[Outcome]) -> Result<String, std::fmt::Error> {
+fn details_table(cases: &[Case], readings: &[Reading]) -> Result<String, std::fmt::Error> {
     let mut table =
         String::from("picture\tgroup\tset\tkind\tresult\tsure\twrong squares\tread\tside from\n");
-    for (case, outcome) in std::iter::zip(cases, outcomes) {
+    let all = std::iter::zip(cases, readings)
+        .flat_map(|(case, reading)| reading.boards.iter().map(move |outcome| (case, outcome)));
+    for (case, outcome) in all {
         write!(
             table,
             "{}\t{}\t{}\t{}\t",

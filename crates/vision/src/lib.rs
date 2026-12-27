@@ -23,11 +23,13 @@ pub use classify::{
 pub use cnn::{LvisModel, NUM_PIECE_CLASSES, softmax_13};
 pub use error::VisionError;
 pub use image_buf::{BoardRect, MIN_IMAGE_SIDE, RgbaImage};
-pub use localize::{BoardCandidate, CheckerboardPolarity, LocalizationResult, localize_board};
+pub use localize::{
+    BoardCandidate, CheckerboardPolarity, LocalizationResult, localize_board, localize_boards,
+};
 pub use postprocess::{
     BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, FAST_PASTE_MIN_OVERALL_CONFIDENCE,
     OrientationEstimate, PostprocessOptions, RecognitionResult, RepairReason, SideToMoveInference,
-    SquareRecognition, postprocess_classification_with_options, recognize_crop, recognize_image,
-    recognize_image_with_options,
+    SquareRecognition, postprocess_classification_with_options, recognize_boards, recognize_crop,
+    recognize_image, recognize_image_with_options,
 };
 pub use tiles::{RgbTile, extract_64_tiles};

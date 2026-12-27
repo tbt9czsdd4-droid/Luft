@@ -5,8 +5,13 @@
 //! collection without loss.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use luft_core::{Color, GameTree, serialize_pgn_games};
+use luft_vision::{RecognitionResult, RgbaImage};
+
+use crate::picture_list::{self, PictureEntry, PictureList};
+use crate::vision_worker::VisionImageSource;
 
 /// Display metadata for one game inside [`PgnStore`], projected for the game picker dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +31,8 @@ pub struct GameSummary {
     pub main_line_plies: usize,
     /// True if this game is currently selected in the store.
     pub is_active: bool,
+    /// True if the position was read from a picture and still has to be checked by the user.
+    pub needs_check: bool,
 }
 
 /// Identifies which loaded [`PgnStore`] and which edit of it a background save captured.
@@ -48,6 +55,8 @@ pub struct PgnStore {
     file_path: Option<PathBuf>,
     /// The opened file, if it also holds games that could not be read. It must not be overwritten.
     partly_read_file: Option<PathBuf>,
+    /// Where the positions come from, if they were read from a picture with several boards.
+    pictures: Option<PictureList>,
 }
 
 impl Default for PgnStore {
@@ -69,6 +78,7 @@ impl PgnStore {
             active_index: 0,
             file_path: None,
             partly_read_file: None,
+            pictures: None,
         }
     }
 
@@ -84,7 +94,49 @@ impl PgnStore {
             active_index: 0,
             file_path,
             partly_read_file: None,
+            pictures: None,
         })
+    }
+
+    /// Create a store from the boards of one picture. The first position that needs no check is
+    /// the active one.
+    ///
+    /// Returns `None` if `results` is empty.
+    pub fn from_picture(
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        results: Vec<RecognitionResult>,
+    ) -> Option<Self> {
+        let pictures = PictureList::new(source, image, results);
+        let mut store = Self::from_games(pictures.games(), None)?;
+        store.active_index = (0..store.len())
+            .find(|&index| !pictures.needs_check(index))
+            .unwrap_or(0);
+        store.pictures = Some(pictures);
+        Some(store)
+    }
+
+    /// The picture that the positions were read from, if there is one.
+    pub const fn pictures(&self) -> Option<&PictureList> {
+        self.pictures.as_ref()
+    }
+
+    /// What is known about the position at `index`, if it was read from a picture.
+    pub fn picture_entry(&self, index: usize) -> Option<PictureEntry> {
+        self.pictures.as_ref()?.entry(index)
+    }
+
+    pub(crate) fn set_picture_entry(&mut self, index: usize, entry: PictureEntry) {
+        if let Some(pictures) = &mut self.pictures {
+            pictures.set_entry(index, entry);
+        }
+    }
+
+    /// Whether the position at `index` was read from a picture and is not checked yet.
+    pub fn needs_check(&self, index: usize) -> bool {
+        self.pictures
+            .as_ref()
+            .is_some_and(|pictures| pictures.needs_check(index))
     }
 
     /// All games currently held in memory.
@@ -173,8 +225,39 @@ impl PgnStore {
     }
 
     /// Serialize every game in the store to a single PGN string.
+    ///
+    /// Boards of a picture that were read as an impossible position are left out.
     pub fn serialize_all(&self) -> String {
-        serialize_pgn_games(&self.games)
+        match &self.pictures {
+            Some(pictures) if (0..self.len()).any(|index| pictures.is_unreadable(index)) => {
+                let games: Vec<GameTree> = self
+                    .games
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !pictures.is_unreadable(*index))
+                    .map(|(_, game)| game.clone())
+                    .collect();
+                serialize_pgn_games(&games)
+            }
+            _ => serialize_pgn_games(&self.games),
+        }
+    }
+
+    /// What to add to the message after saving, if positions of a picture are not checked yet.
+    pub fn unchecked_note(&self) -> Option<String> {
+        let pictures = self.pictures.as_ref()?;
+        let left_out = (0..self.len())
+            .filter(|&index| pictures.is_unreadable(index))
+            .count();
+        let note = match pictures.unchecked() {
+            0 => return None,
+            1 => "1 position is not checked yet".to_owned(),
+            count => format!("{count} positions are not checked yet"),
+        };
+        Some(match left_out {
+            0 => note,
+            count => format!("{note}, {count} left out as unreadable"),
+        })
     }
 
     /// Project presentational summaries for all games in the store.
@@ -182,7 +265,13 @@ impl PgnStore {
         self.games
             .iter()
             .enumerate()
-            .map(|(index, tree)| summarize_game(index, tree, index == self.active_index))
+            .map(|(index, tree)| {
+                let mut summary = summarize_game(index, tree, index == self.active_index);
+                if let Some(pictures) = &self.pictures {
+                    pictures.describe(&mut summary);
+                }
+                summary
+            })
             .collect()
     }
 
@@ -283,12 +372,8 @@ fn summarize_game(index: usize, tree: &GameTree, is_active: bool) -> GameSummary
         (ev.to_string(), true)
     } else if tree.root_fen().is_some() {
         let turn = tree.node(tree.root()).map(|root| root.position().turn());
-        let side = if turn == Some(Color::Black) {
-            "Black"
-        } else {
-            "White"
-        };
-        (format!("Position {}, {side} to move", index + 1), false)
+        let title = picture_list::title(index, turn.unwrap_or(Color::White));
+        (title, false)
     } else {
         (format!("Game {}", index + 1), false)
     };
@@ -335,6 +420,7 @@ fn summarize_game(index: usize, tree: &GameTree, is_active: bool) -> GameSummary
         result,
         main_line_plies,
         is_active,
+        needs_check: false,
     }
 }
 

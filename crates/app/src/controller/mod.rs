@@ -235,6 +235,7 @@ impl UiController {
             shown_report: None,
             last_eval_bar: None,
             game_picker: None,
+            game_picker_pictures: Vec::new(),
             game_picker_items_model: Rc::new(VecModel::default()),
             analysis_rows_model: Rc::new(VecModel::default()),
             pv_models: Vec::new(),
@@ -746,8 +747,9 @@ impl UiController {
                     source,
                     image,
                     result,
+                    entry,
                 } => {
-                    self.open_recognized_position(source, image, result);
+                    self.open_recognized_position(source, image, result, *entry);
                 }
                 Effect::OpenBoardEditorForCrop {
                     source,

@@ -34,6 +34,7 @@ pub mod movelist;
 pub mod paste;
 pub mod pgn_store;
 pub mod picture_fetch;
+pub mod picture_list;
 pub mod players;
 pub mod preferences;
 pub mod preview;
@@ -153,6 +154,7 @@ pub use paste::{
 };
 pub use pgn_store::{GameSummary, PgnStore, SaveToken};
 pub use picture_fetch::MAX_PICTURE_BYTES;
+pub use picture_list::{PictureEntry, PictureEntryId, PictureList, Reading};
 pub use players::{PlayerLineView, PlayerLinesView, project_player_lines};
 pub use preferences::{
     PreferenceUpdate, ShortcutOverviewRow, UciOptionRowView, UciOptionWidgetKind,

@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use luft::{
-    Action, BoardCoordinates, BoardEditorState, EditorTool, Key, Modifiers, VisionEvent,
-    VisionImageSource, VisionRequest, has_supported_image_extension, no_usable_file_message,
-    outside_coordinate_labels, parse_file_paste, piece_asset_code,
+    Action, BoardCoordinates, BoardEditorState, EditorTool, Key, Modifiers, PictureEntryId,
+    VisionEvent, VisionImageSource, VisionRequest, has_supported_image_extension,
+    no_usable_file_message, outside_coordinate_labels, parse_file_paste, piece_asset_code,
 };
 use luft_core::Color;
 use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
@@ -25,7 +25,7 @@ use crate::{ActiveVision, BannerAction, UiController};
 /// by `max_side` on its longest edge so thumbnails and Adjust Crop previews stay fast and
 /// memory-light even for 4K screenshots.
 #[allow(clippy::cast_possible_truncation)]
-fn rgba_image_region_to_slint(
+pub(super) fn rgba_image_region_to_slint(
     image: &RgbaImage,
     region: Option<BoardRect>,
     max_side: u32,
@@ -168,10 +168,22 @@ impl UiController {
 
     pub(super) fn open_board_editor(&mut self) {
         if !self.board_editor_visible {
+            let entry = self.state.replaceable_picture_entry();
+            // A position from a picture that is not checked yet needs its picture beside it.
+            if let Some(entry) = entry
+                && self.state.store().needs_check(entry.index)
+                && let Some(pictures) = self.state.store().pictures()
+                && let Some(result) = pictures.result(entry.index).cloned()
+            {
+                let (source, image) = (pictures.source().clone(), Arc::clone(pictures.image()));
+                self.open_recognized_position(&source, &image, &result, Some(entry));
+                return;
+            }
             self.board_editor_state = BoardEditorState::from_position(
                 self.state.current_position(),
                 self.state.board_flipped(),
             );
+            self.board_editor_state.set_picture_entry(entry);
             self.board_editor_vision_image_gen = 0;
             self.board_editor_vision_thumbnail = Image::default();
             self.board_editor_crop_image = Image::default();
@@ -192,7 +204,16 @@ impl UiController {
         source: &VisionImageSource,
         image: &Arc<RgbaImage>,
         result: &RecognitionResult,
+        entry: Option<PictureEntryId>,
     ) {
+        // After "Adjust Crop", the board still belongs to the same position of the list.
+        let shown = self.board_editor_state.vision_source_image();
+        let entry = match shown {
+            Some((shown, _)) if self.board_editor_visible && Arc::ptr_eq(shown, image) => {
+                entry.or(self.board_editor_state.picture_entry())
+            }
+            _ => entry,
+        };
         if !self.board_editor_visible {
             self.board_editor_state =
                 BoardEditorState::from_recognition(source.clone(), Arc::clone(image), result);
@@ -200,6 +221,11 @@ impl UiController {
         } else {
             self.board_editor_state
                 .apply_recognition(source.clone(), Arc::clone(image), result);
+        }
+        self.board_editor_state.set_picture_entry(entry);
+        if let Some(entry) = entry {
+            self.board_editor_state
+                .extend_notice(&format!("position {} of the list", entry.index + 1));
         }
         self.note_files_left_out_in_editor(source);
         self.refresh_board_editor_vision_images();
@@ -678,6 +704,7 @@ impl UiController {
         analyze: bool,
     ) {
         let flipped = self.board_editor_state.flipped();
+        let replaces = self.board_editor_state.picture_entry();
         match self.board_editor_state.validate_for_load() {
             Ok(position) => {
                 self.close_board_editor(editor_win);
@@ -687,6 +714,7 @@ impl UiController {
                         position,
                         analyze,
                         flipped,
+                        replaces,
                     },
                 );
             }
@@ -877,6 +905,48 @@ impl UiController {
                         );
                         self.show_files_left_out_of(&opened, window);
                     }
+                }
+                VisionEvent::RecognizedSeveral {
+                    request_id,
+                    source,
+                    image,
+                    mut results,
+                } => {
+                    let Some(active) = self
+                        .active_vision
+                        .take_if(|active| active.request_id == request_id)
+                    else {
+                        continue;
+                    };
+                    self.board_editor_state.set_vision_busy(None);
+                    let opened = source.clone();
+                    let count = results.len();
+                    if active.from_editor && count > 0 {
+                        // The editor holds one position. The list is opened from the main window.
+                        self.dispatch(
+                            window,
+                            Action::ImageRecognitionCompleted {
+                                source,
+                                image,
+                                result: Box::new(results.swap_remove(0)),
+                                allow_fast_paste: false,
+                            },
+                        );
+                        self.board_editor_state.extend_notice(&format!(
+                            "first of {count} boards, paste the picture in the main window for all"
+                        ));
+                        self.sync_board_editor_if_visible();
+                    } else {
+                        self.dispatch(
+                            window,
+                            Action::PictureBoardsRecognized {
+                                source,
+                                image,
+                                results,
+                            },
+                        );
+                    }
+                    self.show_files_left_out_of(&opened, window);
                 }
                 VisionEvent::Failed {
                     request_id,

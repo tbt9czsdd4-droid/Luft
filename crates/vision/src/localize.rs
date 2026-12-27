@@ -16,6 +16,12 @@ const MAX_WORK_SIDE: u32 = 1024;
 const MIN_SQUARE_PX: f32 = 8.0;
 const MAX_ASPECT_RATIO: f32 = 1.15;
 const MIN_ACCEPT_CONFIDENCE: f32 = 0.45;
+/// Most boards read from one picture.
+const MAX_BOARDS: usize = 30;
+/// Boards smaller than this part of the largest one in the picture are only previews.
+const MIN_SAME_SIZE: f32 = 0.7;
+/// Part of a board that may lie on another one, for borders that are a little too wide.
+const MAX_SHARED_PART: f32 = 0.05;
 
 /// Detected luminance parity of the top-left square (`a8` when White is at bottom, `h1` when Black is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,23 +55,75 @@ pub struct LocalizationResult {
 
 /// Locate an axis-aligned 2D 8x8 chessboard inside `image`.
 pub fn localize_board(image: &RgbaImage) -> Result<LocalizationResult, VisionError> {
-    if image.width() < MIN_IMAGE_SIDE || image.height() < MIN_IMAGE_SIDE {
-        return Err(VisionError::ImageTooSmall {
-            width: image.width(),
-            height: image.height(),
-            min_side: MIN_IMAGE_SIDE,
-        });
-    }
+    let work = WorkImage::for_search(image)?;
+    let unique = search(&work, &[]);
+    let best = accept_best(&unique)?;
+    let alternates = unique
+        .iter()
+        .skip(1)
+        .take(3)
+        .filter(|c| c.final_confidence >= 0.30)
+        .map(|c| c.in_original(&work, image))
+        .collect();
+    let BoardCandidate {
+        rect,
+        confidence,
+        polarity,
+    } = best.in_original(&work, image);
+    Ok(LocalizationResult {
+        rect,
+        confidence,
+        polarity,
+        alternates,
+    })
+}
 
-    let work = WorkImage::from_rgba(image);
-    let raw_boxes = propose_candidates(&work);
-
-    let mut scored: Vec<ScoredBox> = Vec::with_capacity(raw_boxes.len());
-    for cand in raw_boxes {
-        if let Some(ev) = evaluate_box(&work, cand) {
-            scored.push(ev);
+/// Locate every chessboard in `image`, in reading order.
+///
+/// Each has to pass the same checks as in [`localize_board`]. Only boards of about the size of the
+/// largest one count, so that small previews beside a board do not.
+pub fn localize_boards(image: &RgbaImage) -> Result<Vec<BoardCandidate>, VisionError> {
+    let mut work = WorkImage::for_search(image)?;
+    let mut candidates = search(&work, &[]);
+    let mut boards = vec![accept_best(&candidates)?];
+    let mut hidden = 0;
+    loop {
+        for candidate in candidates {
+            let fits = |board: ScoredBox| board.is_board() && !board.rect.touches_any(&boards);
+            if boards.len() < MAX_BOARDS && fits(candidate) {
+                let settled = settle(&work, candidate);
+                if fits(settled) {
+                    boards.push(settled);
+                }
+            }
         }
+        if hidden == boards.len() || boards.len() == MAX_BOARDS {
+            break;
+        }
+        // What is found hides weaker boards, so look again without it.
+        for board in &boards[hidden..] {
+            work.hide(board.rect);
+        }
+        hidden = boards.len();
+        candidates = search(&work, &boards);
     }
+    let largest = boards.iter().map(|board| board.rect.w).fold(0.0, f32::max);
+    let mut boards: Vec<BoardCandidate> = boards
+        .iter()
+        .filter(|board| board.rect.w >= MIN_SAME_SIZE * largest)
+        .map(|board| board.in_original(&work, image))
+        .collect();
+    sort_for_reading(&mut boards);
+    Ok(boards)
+}
+
+/// The most likely places of boards that do not touch those in `found`, the best one first.
+fn search(work: &WorkImage, found: &[ScoredBox]) -> Vec<ScoredBox> {
+    let mut scored: Vec<ScoredBox> = propose_candidates(work)
+        .into_iter()
+        .filter(|rect| !rect.touches_any(found))
+        .filter_map(|rect| evaluate_box(work, rect))
+        .collect();
 
     // Sort descending by raw score and deduplicate before expensive local refinement.
     scored.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -83,12 +141,10 @@ pub fn localize_board(image: &RgbaImage) -> Result<LocalizationResult, VisionErr
     }
 
     // Refine top seeds: 1-tile parity repair, sub-grid extent arbitration, and pixel polish.
-    let mut refined: Vec<ScoredBox> = Vec::new();
-    for seed in seeds {
-        let best = refine_candidate(&work, seed);
-        refined.push(best);
-    }
-
+    let mut refined: Vec<ScoredBox> = seeds
+        .into_iter()
+        .map(|seed| refine_candidate(work, seed))
+        .collect();
     refined.sort_by(|a, b| b.final_confidence.total_cmp(&a.final_confidence));
 
     // Deduplicate refined candidates.
@@ -98,36 +154,60 @@ pub fn localize_board(image: &RgbaImage) -> Result<LocalizationResult, VisionErr
             unique.push(ev);
         }
     }
+    unique
+}
 
-    let Some(best) = unique.first().copied() else {
-        return Err(VisionError::BoardNotFound { best_score: 0.0 });
-    };
-
-    if best.final_confidence < MIN_ACCEPT_CONFIDENCE || !best.passes_gates {
-        return Err(VisionError::BoardNotFound {
-            best_score: best.final_confidence,
-        });
+/// The first of the sorted `candidates`, if it is a board.
+fn accept_best(candidates: &[ScoredBox]) -> Result<ScoredBox, VisionError> {
+    match candidates.first() {
+        Some(best) if best.is_board() => Ok(*best),
+        best => Err(VisionError::BoardNotFound {
+            best_score: best.map_or(0.0, |best| best.final_confidence),
+        }),
     }
+}
 
-    let orig_best = map_to_original(&work, best.rect, image.width(), image.height());
-    let alternates = unique
+/// Sort boards as a reader goes through them.
+///
+/// Boards side by side at the same height are a grid and are read row by row. Otherwise they stand
+/// in columns of text, which are read one after the other.
+fn sort_for_reading(boards: &mut [BoardCandidate]) {
+    let same_column = |a: BoardRect, b: BoardRect| a.x.abs_diff(b.x) * 2 < a.width.min(b.width);
+    let same_row = |a: BoardRect, b: BoardRect| a.y.abs_diff(b.y) * 5 < a.height.min(b.height);
+    let rects: Vec<BoardRect> = boards.iter().map(|board| board.rect).collect();
+    let with_neighbour = rects
         .iter()
-        .skip(1)
-        .take(3)
-        .filter(|c| c.final_confidence >= 0.30)
-        .map(|c| BoardCandidate {
-            rect: map_to_original(&work, c.rect, image.width(), image.height()),
-            confidence: c.final_confidence,
-            polarity: c.polarity,
+        .filter(|a| {
+            rects
+                .iter()
+                .any(|b| same_row(**a, *b) && !same_column(**a, *b))
         })
-        .collect();
+        .count();
+    let grid = with_neighbour * 2 >= rects.len();
 
-    Ok(LocalizationResult {
-        rect: orig_best,
-        confidence: best.final_confidence,
-        polarity: best.polarity,
-        alternates,
-    })
+    // Sorting by the first board of a row or column keeps small shifts from mixing them up.
+    boards.sort_by_key(|board| if grid { board.rect.y } else { board.rect.x });
+    let mut start = 0;
+    while start < boards.len() {
+        let head = boards[start].rect;
+        let len = boards[start..]
+            .iter()
+            .take_while(|board| {
+                if grid {
+                    same_row(head, board.rect)
+                } else {
+                    same_column(head, board.rect)
+                }
+            })
+            .count()
+            .max(1);
+        boards[start..start + len].sort_by_key(
+            |board| {
+                if grid { board.rect.x } else { board.rect.y }
+            },
+        );
+        start += len;
+    }
 }
 
 /// Floating-point bounding box in working-resolution pixel coordinates.
@@ -162,6 +242,17 @@ impl FRect {
         let union = self.w * self.h + other.w * other.h - inter;
         if union <= 0.0 { 0.0 } else { inter / union }
     }
+
+    /// Whether more than a small edge lies on one of `boards`.
+    fn touches_any(self, boards: &[ScoredBox]) -> bool {
+        boards.iter().any(|board| {
+            let other = board.rect;
+            let width = self.x1().min(other.x1()) - self.x0.max(other.x0);
+            let height = self.y1().min(other.y1()) - self.y0.max(other.y0);
+            let smaller = (self.w * self.h).min(other.w * other.h);
+            width > 0.0 && height > 0.0 && width * height > MAX_SHARED_PART * smaller
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,6 +264,20 @@ struct ScoredBox {
     final_confidence: f32,
     polarity: CheckerboardPolarity,
     passes_gates: bool,
+}
+
+impl ScoredBox {
+    fn is_board(&self) -> bool {
+        self.passes_gates && self.final_confidence >= MIN_ACCEPT_CONFIDENCE
+    }
+
+    fn in_original(&self, work: &WorkImage, image: &RgbaImage) -> BoardCandidate {
+        BoardCandidate {
+            rect: map_to_original(work, self.rect, image.width(), image.height()),
+            confidence: self.final_confidence,
+            polarity: self.polarity,
+        }
+    }
 }
 
 /// Precomputed grayscale working image, integral image, Sobel maps, and X-junction saddle map.
@@ -189,6 +294,32 @@ struct WorkImage {
 }
 
 impl WorkImage {
+    fn for_search(image: &RgbaImage) -> Result<Self, VisionError> {
+        if image.width() < MIN_IMAGE_SIDE || image.height() < MIN_IMAGE_SIDE {
+            return Err(VisionError::ImageTooSmall {
+                width: image.width(),
+                height: image.height(),
+                min_side: MIN_IMAGE_SIDE,
+            });
+        }
+        Ok(Self::from_rgba(image))
+    }
+
+    /// Remove the lines of a board that was found, so that they propose no more places.
+    fn hide(&mut self, rect: FRect) {
+        // The border of the board is just outside.
+        let margin = rect.w / 32.0;
+        let x0 = (rect.x0 - margin).max(0.0) as usize;
+        let y0 = (rect.y0 - margin).max(0.0) as usize;
+        let x1 = ((rect.x1() + margin).ceil() as usize).min(self.width);
+        let y1 = ((rect.y1() + margin).ceil() as usize).min(self.height);
+        for map in [&mut self.abs_gx, &mut self.abs_gy, &mut self.saddle] {
+            for row in map.chunks_exact_mut(self.width).take(y1).skip(y0) {
+                row[x0..x1].fill(0.0);
+            }
+        }
+    }
+
     fn from_rgba(image: &RgbaImage) -> Self {
         let orig_w = image.width();
         let orig_h = image.height();
@@ -1440,7 +1571,37 @@ fn refine_candidate(work: &WorkImage, seed: ScoredBox) -> ScoredBox {
         }
     }
 
-    // 3. Coordinate-level boundary polish (±3 px then ±1 px) to snap internal lines onto Sobel peaks.
+    polish_borders(work, best)
+}
+
+/// Move a board by whole squares as long as it fits better there.
+///
+/// The frame and the coordinates of a printed board can pass for a row of squares.
+fn settle(work: &WorkImage, found: ScoredBox) -> ScoredBox {
+    let mut best = found;
+    for _ in 0..4 {
+        let FRect { x0, y0, w, h } = best.rect;
+        let better = (-1..=1)
+            .flat_map(|column| (-1..=1).map(move |row| (column as f32, row as f32)))
+            .filter(|shift| *shift != (0.0, 0.0))
+            .filter_map(|(column, row)| {
+                let x0 = x0 + column * w / 8.0;
+                let y0 = y0 + row * h / 8.0;
+                evaluate_box(work, FRect { x0, y0, w, h })
+            })
+            .map(|moved| polish_borders(work, moved))
+            .max_by(|a, b| a.final_confidence.total_cmp(&b.final_confidence))
+            .filter(|moved| moved.final_confidence > best.final_confidence);
+        match better {
+            Some(moved) => best = moved,
+            None => break,
+        }
+    }
+    best
+}
+
+/// Coordinate-level polish (±3 px then ±1 px) to snap internal lines onto Sobel peaks.
+fn polish_borders(work: &WorkImage, mut best: ScoredBox) -> ScoredBox {
     for step in [3.0_f32, 1.0_f32] {
         // Polish X bounds (x0, x1).
         let cur = best.rect;

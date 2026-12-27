@@ -5,14 +5,18 @@ use std::sync::Arc;
 
 use luft::{
     Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, LinkList, ParsedLink, ParsedPaste,
-    PathPickTarget, PictureLink, PreferenceUpdate, UciOptionValue, VisionImageSource,
+    PathPickTarget, PictureLink, PictureList, PreferenceUpdate, UciOptionValue, VisionImageSource,
     VisionRequest, parse_link, parse_smart_paste,
 };
-use slint::{Model, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 
+use super::board_editor::rgba_image_region_to_slint;
 use super::engine_options::set_engine_path;
 use crate::ui::{GamePickerItem, MainWindow};
 use crate::{ActiveLinkImport, UiController};
+
+/// Side of a board in the game picker, as in `main.slint`.
+const PICKER_PICTURE_SIDE: f32 = 70.0;
 
 impl UiController {
     pub(super) fn sync_game_picker(&mut self, window: &MainWindow) {
@@ -23,6 +27,7 @@ impl UiController {
 
         if !open {
             self.game_picker = None;
+            self.game_picker_pictures.clear();
             if self.game_picker_items_model.row_count() > 0 {
                 self.game_picker_items_model.set_vec(Vec::new());
             }
@@ -33,7 +38,21 @@ impl UiController {
         }
 
         if self.game_picker.is_none() {
-            self.game_picker = Some(GamePicker::new(self.state.store()));
+            let store = self.state.store();
+            // Drawn pixel by pixel, because thin lines look ragged when the window scales them.
+            let side = (PICKER_PICTURE_SIDE * window.window().scale_factor()).round() as u32;
+            self.game_picker = Some(GamePicker::new(store));
+            self.game_picker_pictures = store.pictures().map_or_else(Vec::new, |pictures| {
+                (0..store.len())
+                    .map(|index| {
+                        let rect = pictures.board_rect(index);
+                        rgba_image_region_to_slint(pictures.image(), rect, side)
+                    })
+                    .collect()
+            });
+            window.set_game_picker_pictures(
+                i32::try_from(self.game_picker_pictures.len()).unwrap_or(i32::MAX),
+            );
             window.set_game_picker_filter(SharedString::new());
             self.sync_game_picker_items(window);
         }
@@ -45,11 +64,20 @@ impl UiController {
             return;
         };
         let games = picker.visible_games();
-        let count = if games.len() == picker.total() {
-            format!("{} games", picker.total())
+        let pictures = self.state.store().pictures();
+        let noun = if pictures.is_some() {
+            "positions"
         } else {
-            format!("{} of {} games", games.len(), picker.total())
+            "games"
         };
+        let mut count = if games.len() == picker.total() {
+            format!("{} {noun}", picker.total())
+        } else {
+            format!("{} of {} {noun}", games.len(), picker.total())
+        };
+        if let Some(unchecked @ 1..) = pictures.map(PictureList::unchecked) {
+            count.push_str(&format!(" · {unchecked} to check"));
+        }
         let subtitle = match self.state.store().file_name() {
             Some(name) => format!("{name} · {count}"),
             None => count,
@@ -64,6 +92,12 @@ impl UiController {
                 subtitle: SharedString::from(summary.subtitle.as_str()),
                 result: SharedString::from(summary.result.as_str()),
                 is_active: summary.is_active,
+                needs_check: summary.needs_check,
+                picture: self
+                    .game_picker_pictures
+                    .get(summary.index)
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect();
         self.game_picker_items_model.set_vec(items);

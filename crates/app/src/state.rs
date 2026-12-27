@@ -29,6 +29,7 @@ use crate::paste::{
     ParsedPaste, is_openable_file, is_pgn_file, no_usable_file_message, parse_smart_paste,
 };
 use crate::pgn_store::{PgnStore, SaveToken};
+use crate::picture_list::{PictureEntry, PictureEntryId, PictureList, Reading};
 use crate::preferences::PreferenceUpdate;
 use crate::retry::{AnalysedLine, AnalysedLines, RetrySession, RetryUnavailable};
 use crate::text_search::PastedItem;
@@ -73,6 +74,7 @@ const NO_MISTAKES_NOTE: &str = "No moves marked ?!, ?, or ?? on the main line.";
 const NO_LATER_MISTAKES_NOTE: &str = "No later mistakes on the main line.";
 const NO_EARLIER_MISTAKES_NOTE: &str = "No earlier mistakes on the main line.";
 const SINGLE_GAME_NOTE: &str = "Only one game is open.";
+const ONLY_UNCHECKED_NOTE: &str = "The other positions are not checked yet. Open them in the list.";
 const LAST_GAME_NOTE: &str = "This is the last game.";
 const FIRST_GAME_NOTE: &str = "This is the first game.";
 
@@ -85,6 +87,7 @@ pub fn is_navigation_note(text: &str) -> bool {
         NO_LATER_MISTAKES_NOTE,
         NO_EARLIER_MISTAKES_NOTE,
         SINGLE_GAME_NOTE,
+        ONLY_UNCHECKED_NOTE,
         LAST_GAME_NOTE,
         FIRST_GAME_NOTE,
         RetryUnavailable::NoMistakes.note(Color::White),
@@ -180,6 +183,8 @@ pub enum Effect {
         source: VisionImageSource,
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
+        /// The position of a picture list that the editor has to replace.
+        entry: Option<PictureEntryId>,
     },
     /// Open the Board Editor directly in interactive **Adjust Crop** mode after `BoardNotFound`.
     OpenBoardEditorForCrop {
@@ -775,7 +780,11 @@ impl AppState {
                 position,
                 analyze,
                 flipped,
-            } => self.load_setup_position(position, analyze, flipped),
+                replaces,
+            } => match replaces.filter(|entry| self.has_picture_entry(*entry)) {
+                Some(entry) => self.load_checked_position(entry.index, position, analyze, flipped),
+                None => self.load_setup_position(position, analyze, flipped),
+            },
             Action::CopyFen => vec![Effect::CopyToClipboard(self.current_position().to_fen())],
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
             Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
@@ -823,11 +832,17 @@ impl AppState {
                             source,
                             image,
                             result,
+                            entry: None,
                         },
                         Effect::ShowStatus(status),
                     ]
                 }
             }
+            Action::PictureBoardsRecognized {
+                source,
+                image,
+                results,
+            } => self.load_picture_boards(source, image, results),
             Action::ImageBoardNotFound {
                 source,
                 image,
@@ -1310,6 +1325,7 @@ impl AppState {
             game_index: self.store.active_index(),
             tree: self.tree().clone(),
             node: self.current,
+            picture_entry: self.store.picture_entry(self.store.active_index()),
             revision: self.edit_revision,
         }
     }
@@ -1350,9 +1366,18 @@ impl AppState {
             }
         };
 
-        let game_changed = target.game_index != self.store.active_index();
+        // Another position in place of a game is as good as another game.
+        let game_changed =
+            target.game_index != self.store.active_index() || kind == EditKind::CheckPosition;
         if game_changed {
             self.store.select_game(target.game_index);
+        }
+        let picture_entry = self.store.picture_entry(target.game_index);
+        if let Some(entry) = target.picture_entry {
+            self.store.set_picture_entry(target.game_index, entry);
+            if game_changed {
+                self.board_flipped = entry.flipped;
+            }
         }
         let replaced = self.store.active_game_mut().restore(target.tree);
         let reverse = HistoryEntry::Edit {
@@ -1361,6 +1386,7 @@ impl AppState {
                 game_index: target.game_index,
                 tree: replaced,
                 node: origin_node,
+                picture_entry,
                 revision: self.edit_revision,
             },
             origin_node: target.node,
@@ -1718,9 +1744,13 @@ impl AppState {
         }
         self.store.set_file_path(Some(path.clone()));
         self.saved_revision = token.revision;
+        let status = match self.store.unchecked_note() {
+            Some(note) => format!("Saved {filename} — {note}"),
+            None => format!("Saved {filename}"),
+        };
         let mut effects = vec![
             Effect::SyncWindowTitle,
-            Effect::ShowStatus(format!("Saved {filename}")),
+            Effect::ShowStatus(status),
             Effect::RememberRecentFile(path),
         ];
         if self.close_prompt.is_some() {
@@ -1736,6 +1766,9 @@ impl AppState {
                 index + 1
             ))];
         }
+        if self.store.needs_check(index) {
+            return self.open_unchecked_position(index);
+        }
         if index == self.store.active_index() {
             return if self.game_picker_open {
                 self.game_picker_open = false;
@@ -1747,6 +1780,7 @@ impl AppState {
 
         self.store.select_game(index);
         self.current = self.store.active_game().root();
+        self.turn_board_as_in_picture();
         self.reset_transient_search();
         self.selected_square = None;
         self.pending_promotion = None;
@@ -1766,21 +1800,164 @@ impl AppState {
     /// Switch to the neighbouring game of the file, or explain why there is none.
     fn step_to_game(&mut self, step: StepDirection) -> Vec<Effect> {
         let active = self.store.active_index();
+        let checked = |index: &usize| !self.store.needs_check(*index);
         let target = match step {
-            StepDirection::Previous => active.checked_sub(1),
-            StepDirection::Next => Some(active + 1).filter(|index| *index < self.store.len()),
+            StepDirection::Previous => (0..active).rev().find(checked),
+            StepDirection::Next => (active + 1..self.store.len()).find(checked),
         };
         if let Some(index) = target {
-            return self.select_game(index);
+            let skipped = index.abs_diff(active) - 1;
+            let mut effects = self.select_game(index);
+            if skipped > 0 {
+                effects.push(Effect::ShowStatus(format!(
+                    "Skipped {} not checked yet",
+                    counted_positions(skipped)
+                )));
+            }
+            return effects;
         }
+        let neighbour = match step {
+            StepDirection::Previous => active.checked_sub(1),
+            StepDirection::Next => Some(active + 1),
+        };
         let note = if !self.store.is_multi_game() {
             SINGLE_GAME_NOTE
+        } else if neighbour.is_some_and(|index| self.store.needs_check(index)) {
+            ONLY_UNCHECKED_NOTE
         } else if step == StepDirection::Next {
             LAST_GAME_NOTE
         } else {
             FIRST_GAME_NOTE
         };
         vec![Effect::ShowStatus(note.to_owned())]
+    }
+
+    /// Load the boards of one picture as a list and open the game picker.
+    fn load_picture_boards(
+        &mut self,
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        results: Vec<RecognitionResult>,
+    ) -> Vec<Effect> {
+        let found = format!(
+            "Found {} in {}",
+            counted_positions(results.len()),
+            source.display_label()
+        );
+        let Some(store) = PgnStore::from_picture(source, image, results) else {
+            return Vec::new();
+        };
+        let unchecked = store.pictures().map_or(0, PictureList::unchecked);
+        let message = match unchecked {
+            0 => found,
+            all if all == store.len() => format!("{found} — all of them to check"),
+            some => format!("{found} — {some} to check"),
+        };
+        let effects = self.load_store(store, Effect::ShowStatus(message));
+        self.turn_board_as_in_picture();
+        effects
+    }
+
+    /// Turn the board as it is in the picture, if the active position comes from one.
+    fn turn_board_as_in_picture(&mut self) {
+        if let Some(entry) = self.store.picture_entry(self.store.active_index()) {
+            self.board_flipped = entry.flipped;
+        }
+    }
+
+    fn has_picture_entry(&self, entry: PictureEntryId) -> bool {
+        entry.store_id == self.store_id && self.store.picture_entry(entry.index).is_some()
+    }
+
+    /// The displayed position, if it was read from a picture and has no moves that could be lost
+    /// when the Board Editor replaces it.
+    #[must_use]
+    pub fn replaceable_picture_entry(&self) -> Option<PictureEntryId> {
+        let index = self.store.active_index();
+        self.store.picture_entry(index)?;
+        (self.tree().main_line_len() <= 1).then_some(PictureEntryId {
+            store_id: self.store_id,
+            index,
+        })
+    }
+
+    /// Open a position in the Board Editor, beside its picture, instead of on the board.
+    fn open_unchecked_position(&mut self, index: usize) -> Vec<Effect> {
+        let Some(pictures) = self.store.pictures() else {
+            return Vec::new();
+        };
+        let Some(result) = pictures.result(index) else {
+            return Vec::new();
+        };
+        let mut effects = vec![
+            Effect::OpenRecognizedPosition {
+                source: pictures.source().clone(),
+                image: Arc::clone(pictures.image()),
+                result: Box::new(result.clone()),
+                entry: Some(PictureEntryId {
+                    store_id: self.store_id,
+                    index,
+                }),
+            },
+            Effect::ShowStatus(format!(
+                "Position {} is not read for sure — compare it with the picture in Board Editor",
+                index + 1
+            )),
+        ];
+        if self.game_picker_open {
+            self.game_picker_open = false;
+            effects.insert(0, Effect::SyncGamePicker);
+        }
+        effects
+    }
+
+    /// Replace one position of a picture list by the one from the Board Editor. The others stay.
+    fn load_checked_position(
+        &mut self,
+        index: usize,
+        position: PositionState,
+        analyze: bool,
+        flipped: bool,
+    ) -> Vec<Effect> {
+        self.store.select_game(index);
+        self.current = self.tree().root();
+        let before = self.edit_snapshot();
+        self.store
+            .active_game_mut()
+            .restore(GameTree::from_position_state(position));
+        self.current = self.tree().root();
+        self.store.set_picture_entry(
+            index,
+            PictureEntry {
+                reading: Reading::Checked,
+                flipped,
+            },
+        );
+        self.record_edit(EditKind::CheckPosition, before);
+
+        self.analysis_enabled = analyze;
+        self.board_flipped = flipped;
+        self.batch_run = None;
+        self.reset_transient_search();
+        self.clear_interaction_state();
+        self.game_picker_open = false;
+        self.game_analysis_open = false;
+        self.link_import_open = false;
+        let loaded = format!("Loaded position {} of {}", index + 1, self.store.len());
+        let unchecked = self.store.pictures().map_or(0, PictureList::unchecked);
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncAnalysis,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
+            Effect::ShowStatus(match unchecked {
+                0 => loaded,
+                count => format!("{loaded} — {count} still to check"),
+            }),
+        ]
     }
 
     fn load_setup_position(
@@ -1860,6 +2037,10 @@ impl AppState {
         let Some(store) = PgnStore::from_games(games, None) else {
             return vec![Effect::ShowError("PGN contains no games".to_string())];
         };
+        self.load_store(store, message)
+    }
+
+    fn load_store(&mut self, store: PgnStore, message: Effect) -> Vec<Effect> {
         let multi = store.is_multi_game();
         self.install_store(store);
         self.reset_transient_search();
@@ -2463,6 +2644,13 @@ fn pasted_games_message(games: &[PastedGame], skipped: Option<&SkippedGames>) ->
 }
 
 /// Status for positions found in a text, which also says what the text does not tell.
+fn counted_positions(count: usize) -> String {
+    match count {
+        1 => "1 position".to_owned(),
+        count => format!("{count} positions"),
+    }
+}
+
 fn pasted_positions_message(positions: &[FoundPosition]) -> Effect {
     let status = match positions.len() {
         1 => "Pasted position".to_owned(),
@@ -4026,6 +4214,7 @@ mod tests {
                 .expect("valid FEN"),
                 analyze: false,
                 flipped: false,
+                replaces: None,
             },
             Action::LinkImported(FetchedLink {
                 link: ChessLink::LichessGame {
@@ -5155,6 +5344,7 @@ mod tests {
             position: puzzle.clone(),
             analyze: false,
             flipped: true,
+            replaces: None,
         });
         assert!(effects.contains(&Effect::GameReplaced));
         assert!(effects.contains(&Effect::SyncAnalysis));
@@ -5173,6 +5363,7 @@ mod tests {
             position: pos960.clone(),
             analyze: true,
             flipped: false,
+            replaces: None,
         });
         assert!(effects.contains(&Effect::GameReplaced));
         assert!(effects.contains(&Effect::SyncAnalysis));

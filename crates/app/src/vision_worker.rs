@@ -105,6 +105,13 @@ pub enum VisionEvent {
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
     },
+    /// The picture shows several boards, given in reading order.
+    RecognizedSeveral {
+        request_id: u64,
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        results: Vec<RecognitionResult>,
+    },
     /// Image decoding, model loading, or board localization failed.
     Failed {
         request_id: u64,
@@ -258,6 +265,7 @@ impl VisionWorker {
                     Ok(event) => {
                         match &event {
                             VisionEvent::Recognized { request_id, .. }
+                            | VisionEvent::RecognizedSeveral { request_id, .. }
                             | VisionEvent::Failed { request_id, .. }
                                 if self.active_request_id == Some(*request_id) =>
                             {
@@ -446,10 +454,10 @@ fn execute_command(
     });
 
     let result = match request {
-        VisionRequest::RecognizeCrop { rect, options, .. } => {
-            lazy.recognize_crop(&image, rect, options)
-        }
-        _ => lazy.recognize_image(&image),
+        VisionRequest::RecognizeCrop { rect, options, .. } => lazy
+            .recognize_crop(&image, rect, options)
+            .map(|result| vec![result]),
+        _ => lazy.recognize_boards(&image),
     };
 
     if is_stale(latest, request_id) {
@@ -457,12 +465,25 @@ fn execute_command(
     }
 
     match result {
-        Ok(recognition) => Some(VisionEvent::Recognized {
-            request_id,
-            source,
-            image,
-            result: Box::new(recognition),
-        }),
+        Ok(mut results) => Some(
+            if results.len() == 1
+                && let Some(only) = results.pop()
+            {
+                VisionEvent::Recognized {
+                    request_id,
+                    source,
+                    image,
+                    result: Box::new(only),
+                }
+            } else {
+                VisionEvent::RecognizedSeveral {
+                    request_id,
+                    source,
+                    image,
+                    results,
+                }
+            },
+        ),
         Err(err) => {
             let board_not_found = matches!(err, VisionError::BoardNotFound { .. });
             Some(VisionEvent::Failed {
@@ -566,7 +587,9 @@ mod tests {
             let done = drained.iter().any(|ev| {
                 matches!(
                     ev,
-                    VisionEvent::Recognized { .. } | VisionEvent::Failed { .. }
+                    VisionEvent::Recognized { .. }
+                        | VisionEvent::RecognizedSeveral { .. }
+                        | VisionEvent::Failed { .. }
                 )
             });
             all.extend(drained);
@@ -576,6 +599,52 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         all
+    }
+
+    /// Puts pictures below each other, on white.
+    fn stacked(pictures: &[RgbaImage]) -> RgbaImage {
+        let width = pictures.iter().map(RgbaImage::width).max().unwrap_or(0) + 40;
+        let mut rgba = Vec::new();
+        for picture in pictures {
+            rgba.extend(vec![255; width as usize * 4 * 40]);
+            for row in picture.as_rgba().chunks(picture.width() as usize * 4) {
+                rgba.extend([255; 20 * 4]);
+                rgba.extend(row);
+                rgba.extend(vec![255; (width - picture.width() - 20) as usize * 4]);
+            }
+        }
+        let height = rgba.len() as u32 / 4 / width;
+        RgbaImage::from_rgba(width, height, rgba).expect("stacked pictures")
+    }
+
+    #[test]
+    fn worker_reads_every_board_of_a_picture_in_order() {
+        let first = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("png");
+        let page = RgbaImage::from_file(fixture_path("book_diagram_hatched.png")).expect("png");
+        let mut worker = VisionWorker::with_bundled_assets();
+        let id = worker.submit(VisionRequest::RecognizeImage {
+            source: VisionImageSource::Clipboard,
+            image: Arc::new(stacked(&[first, page])),
+        });
+        let events = wait_for_terminal(&mut worker, Duration::from_secs(15));
+        let Some(VisionEvent::RecognizedSeveral {
+            request_id,
+            results,
+            ..
+        }) = events.last()
+        else {
+            panic!("expected two boards: {events:?}");
+        };
+        assert_eq!(*request_id, id);
+        assert!(worker.active_request_id.is_none());
+        let fens: Vec<String> = results.iter().map(|result| result.draft.to_fen()).collect();
+        assert_eq!(
+            fens,
+            [
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                "8/5pk1/6p1/3P3p/2Q4P/6P1/5PK1/4q3 w - - 0 1",
+            ]
+        );
     }
 
     #[test]

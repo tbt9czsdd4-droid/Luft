@@ -263,6 +263,15 @@ impl LazyPieceClassifier {
         crate::recognize_image(image, classifier)
     }
 
+    /// Lazily load weights if needed and recognize every board of the picture in reading order.
+    pub fn recognize_boards(
+        &mut self,
+        image: &RgbaImage,
+    ) -> Result<Vec<crate::RecognitionResult>, VisionError> {
+        let classifier = self.ensure_loaded()?;
+        crate::recognize_boards(image, classifier)
+    }
+
     /// Lazily load weights if needed and run Stages 2–3 recognition on an explicit crop rectangle.
     pub fn recognize_crop(
         &mut self,

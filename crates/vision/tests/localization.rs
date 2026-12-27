@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use luft_vision::{
     BoardRect, CheckerboardPolarity, RgbTile, RgbaImage, VisionError, extract_64_tiles,
-    localize_board,
+    localize_board, localize_boards,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -427,4 +427,110 @@ fn board_rect_geometry_helpers_are_exact() {
     assert!((overlap(a, a) - 1.0).abs() < 1e-6);
     // Overlap is 40x80 = 3200; union is 6400 + 6400 - 3200 = 9600 => 1/3.
     assert!((overlap(a, b) - (1.0 / 3.0)).abs() < 1e-5);
+}
+
+/// A white page with empty printed boards at these places, each `(x, y, size of a square)`.
+fn page_with_boards(width: u32, height: u32, boards: &[(u32, u32, u32)]) -> RgbaImage {
+    let mut rgba = vec![255_u8; width as usize * height as usize * 4];
+    let mut paint = |x0: u32, y0: u32, side: u32, shade: u8| {
+        for y in y0..y0 + side {
+            for x in x0..x0 + side {
+                let at = (y as usize * width as usize + x as usize) * 4;
+                rgba[at..at + 3].fill(shade);
+            }
+        }
+    };
+    for &(x, y, square) in boards {
+        paint(x - 2, y - 2, 8 * square + 4, 20);
+        for row in 0..8 {
+            for column in 0..8 {
+                let shade = if (row + column) % 2 == 0 { 255 } else { 190 };
+                paint(x + column * square, y + row * square, square, shade);
+                // Something like a pawn, so that the squares are not all alike.
+                if row == 1 || row == 6 {
+                    let side = square / 3;
+                    let shade = if row == 1 { 30 } else { 235 };
+                    paint(
+                        x + column * square + side,
+                        y + row * square + side,
+                        side,
+                        shade,
+                    );
+                }
+            }
+        }
+    }
+    RgbaImage::from_rgba(width, height, rgba).unwrap_or_else(|err| panic!("page: {err}"))
+}
+
+fn assert_found_in_order(page: &RgbaImage, expected: &[(u32, u32, u32)]) {
+    let found = localize_boards(page).unwrap_or_else(|err| panic!("no boards: {err}"));
+    let places: Vec<BoardRect> = found.iter().map(|board| board.rect).collect();
+    assert_eq!(places.len(), expected.len(), "{places:?}");
+    for (place, &(x, y, square)) in places.iter().zip(expected) {
+        let (width, height) = (8 * square, 8 * square);
+        let board = BoardRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert!(
+            overlap(*place, board) > 0.9,
+            "{board:?} is not next in {places:?}"
+        );
+    }
+}
+
+#[test]
+fn a_page_of_boards_is_read_row_by_row() {
+    let boards = [
+        (60, 60, 24),
+        (320, 62, 24),
+        (58, 330, 24),
+        (320, 330, 24),
+        (60, 600, 24),
+    ];
+    let mut mixed = boards;
+    mixed.reverse();
+    assert_found_in_order(&page_with_boards(580, 860, &mixed), &boards);
+}
+
+#[test]
+fn boards_in_columns_of_text_are_read_one_column_after_the_other() {
+    // The right column starts higher up, and no two boards are side by side.
+    let boards = [(60, 180, 24), (60, 560, 24), (330, 60, 24), (330, 370, 24)];
+    assert_found_in_order(&page_with_boards(590, 820, &boards), &boards);
+}
+
+#[test]
+fn small_previews_beside_a_board_do_not_count() {
+    let board = (40, 60, 56);
+    let page = page_with_boards(
+        860,
+        560,
+        &[(540, 60, 16), (700, 60, 16), board, (540, 230, 16)],
+    );
+    assert_found_in_order(&page, &[board]);
+}
+
+#[test]
+fn a_picture_with_one_board_gives_the_same_board_as_before() {
+    for name in [
+        "cropped_brown_startpos.png",
+        "cluttered_fullscreen_green.png",
+        "textured_wood_embedded.jpg",
+        "book_diagram_hatched.png",
+        "small_board_corner.png",
+    ] {
+        let image = RgbaImage::from_file(fixture_path(name)).expect(name);
+        let one = localize_board(&image).expect(name);
+        let all = localize_boards(&image).expect(name);
+        assert_eq!(all.len(), 1, "{name}");
+        assert_eq!(all[0].rect, one.rect, "{name}");
+    }
+    for name in ["negative_gradient_photo.png", "negative_non_board_ui.png"] {
+        let image = RgbaImage::from_file(fixture_path(name)).expect(name);
+        assert!(localize_boards(&image).is_err(), "{name}");
+    }
 }

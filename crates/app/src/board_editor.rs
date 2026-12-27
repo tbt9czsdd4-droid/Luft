@@ -19,6 +19,7 @@ use luft_vision::{
 
 use crate::board::{grid_to_square, normalized_to_square, piece_asset_code};
 use crate::config::BoardCoordinates;
+use crate::picture_list::PictureEntryId;
 use crate::vision_worker::{VisionImageSource, VisionRequest, format_recognition_summary};
 
 /// Normalized pointer movement distance (fraction of board size) before a press becomes a drag.
@@ -478,6 +479,8 @@ pub struct BoardEditorState {
     notice: Option<(String, bool)>,
     random_counter: u64,
     vision_review: Option<EditorVisionReview>,
+    /// The position of a picture list that this one replaces when it is loaded.
+    picture_entry: Option<PictureEntryId>,
     vision_busy: Option<String>,
     vision_image_generation: u64,
     crop_overlay_open: bool,
@@ -508,6 +511,7 @@ impl BoardEditorState {
             notice: None,
             random_counter: 0,
             vision_review: None,
+            picture_entry: None,
             vision_busy: None,
             vision_image_generation: 0,
             crop_overlay_open: false,
@@ -584,6 +588,7 @@ impl BoardEditorState {
         self.drag = None;
         self.crop_drag = None;
         self.vision_busy = None;
+        self.picture_entry = None;
         self.flipped = false;
         self.draft.clear_board();
         self.vision_review = Some(EditorVisionReview::from_board_not_found(
@@ -595,6 +600,16 @@ impl BoardEditorState {
         self.crop_overlay_open = true;
         self.sync_fields_from_draft();
         self.notice = Some((error.into(), true));
+    }
+
+    /// Set which position of a picture list the loaded position replaces, if any.
+    pub const fn set_picture_entry(&mut self, entry: Option<PictureEntryId>) {
+        self.picture_entry = entry;
+    }
+
+    /// The position of a picture list that the loaded position replaces.
+    pub const fn picture_entry(&self) -> Option<PictureEntryId> {
+        self.picture_entry
     }
 
     /// Update or clear the non-blocking recognition-in-progress indicator inside the editor.
@@ -1128,6 +1143,7 @@ impl BoardEditorState {
             Ok(draft) => {
                 self.drag = None;
                 self.clear_vision_review();
+                self.picture_entry = None;
                 self.draft = draft;
                 self.sync_fields_from_draft();
                 self.notice = Some(("Pasted FEN from clipboard".to_owned(), false));

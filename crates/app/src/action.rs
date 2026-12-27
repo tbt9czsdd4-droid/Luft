@@ -13,6 +13,7 @@ use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
 use crate::link_list::LinkList;
 use crate::pgn_store::SaveToken;
+use crate::picture_list::PictureEntryId;
 use crate::preferences::PreferenceUpdate;
 use crate::retry::AnalysedLines;
 use crate::vision_worker::VisionImageSource;
@@ -75,10 +76,13 @@ pub enum Action {
     /// Load a validated position from the Board Editor into a new game, explicitly setting
     /// continuous engine analysis on (`analyze: true`) or off (`analyze: false`) and syncing
     /// the main board's orientation to match the editor (`flipped`).
+    ///
+    /// With `replaces`, only this position of a picture list is replaced, if it is still loaded.
     LoadSetupPosition {
         position: PositionState,
         analyze: bool,
         flipped: bool,
+        replaces: Option<PictureEntryId>,
     },
     /// Copy the current position's FEN to the system clipboard (`Ctrl+C` when no text field is focused).
     CopyFen,
@@ -115,6 +119,12 @@ pub enum Action {
         image: Arc<RgbaImage>,
         result: Box<RecognitionResult>,
         allow_fast_paste: bool,
+    },
+    /// Load all boards of one picture as a list, in reading order, and open the game picker.
+    PictureBoardsRecognized {
+        source: VisionImageSource,
+        image: Arc<RgbaImage>,
+        results: Vec<RecognitionResult>,
     },
     /// Stage 1 auto-localization failed on a decoded image; open Board Editor in Adjust Crop mode.
     ImageBoardNotFound {
