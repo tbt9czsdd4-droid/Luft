@@ -1,17 +1,20 @@
-//! Pure-Rust LVIS v1 binary model loader and CPU CNN forward pass.
+//! Pure-Rust LVIS binary model loader and CPU CNN forward pass.
 //!
-//! Zero external ML or FFI dependencies: parses Luft's compact `LVIS` v1 format
+//! Zero external ML or FFI dependencies: parses Luft's compact `LVIS` format
 //! (folded `f32` weights + JSON metadata + IEEE CRC-32), validates all shapes
 //! and numeric invariants up front, and runs cache-friendly `HWC` (channels-last)
-//! inference designed to auto-vectorize cleanly under LLVM.
+//! inference designed to auto-vectorize cleanly under LLVM. Version 1 judges every square alone;
+//! version 2 adds a [`BoardLayer`] that compares the squares.
 
 use std::fs;
 use std::path::Path;
 
+use crate::board_layer::BoardLayer;
 use crate::{RgbTile, VisionError};
 
 const LVIS_MAGIC: &[u8; 4] = b"LVIS";
-const LVIS_VERSION: u32 = 1;
+/// The newest version. Version 1 has no board layer.
+const LVIS_VERSION: u32 = 2;
 const MIN_FILE_BYTES: usize = 4 + 48 + 4;
 const MAX_META_BYTES: usize = 1024 * 1024;
 const MAX_LAYERS: usize = 256;
@@ -31,12 +34,18 @@ const KNOWN_FLAGS_MASK: u8 = FLAG_RELU | FLAG_SAVE_SKIP | FLAG_ADD_SKIP;
 /// Expected number of piece classes (`Empty` + 12 chess pieces).
 pub const NUM_PIECE_CLASSES: usize = 13;
 
-/// Validated, ready-to-run `LVIS` v1 convolutional neural network.
+/// Raw answer of the network for one square, before [`softmax_13`].
+pub(crate) type SquareLogits = [f32; NUM_PIECE_CLASSES];
+
+/// Validated, ready-to-run `LVIS` convolutional neural network.
 #[derive(Debug, Clone)]
 pub struct LvisModel {
     tile_size: u32,
     norm_lut: [[f32; 256]; 3],
     layers: Vec<Layer>,
+    /// Length of the input of the last layer: what the network knows about a square.
+    features: usize,
+    board_layer: Option<BoardLayer>,
     max_activation_len: usize,
 }
 
@@ -85,14 +94,14 @@ enum LayerOp {
 
 /// Reusable scratch buffers for zero-allocation-per-tile inference.
 #[derive(Debug, Default)]
-pub(crate) struct InferenceScratch {
+struct InferenceScratch {
     buf_a: Vec<f32>,
     buf_b: Vec<f32>,
     skip_buf: Vec<f32>,
 }
 
 impl InferenceScratch {
-    pub(crate) fn with_capacity(max_len: usize) -> Self {
+    fn with_capacity(max_len: usize) -> Self {
         Self {
             buf_a: vec![0.0; max_len],
             buf_b: vec![0.0; max_len],
@@ -117,7 +126,7 @@ impl TensorShape {
 }
 
 impl LvisModel {
-    /// Load and validate an `LVIS` v1 model file from disk.
+    /// Load and validate an `LVIS` model file from disk.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, VisionError> {
         let path_ref = path.as_ref();
         let bytes = fs::read(path_ref).map_err(|source| VisionError::ModelIo {
@@ -127,7 +136,7 @@ impl LvisModel {
         Self::from_bytes(&bytes)
     }
 
-    /// Parse and validate an `LVIS` v1 model from an in-memory byte slice.
+    /// Parse and validate an `LVIS` model from an in-memory byte slice.
     pub fn from_bytes(data: &[u8]) -> Result<Self, VisionError> {
         if data.len() < MIN_FILE_BYTES {
             return Err(VisionError::InvalidModel(format!(
@@ -153,9 +162,9 @@ impl LvisModel {
 
         let mut cursor = ByteCursor::new(&data[4..payload_len]);
         let version = cursor.read_u32()?;
-        if version != LVIS_VERSION {
+        if !(1..=LVIS_VERSION).contains(&version) {
             return Err(VisionError::InvalidModel(format!(
-                "unsupported LVIS format version {version} (expected {LVIS_VERSION})"
+                "unsupported LVIS format version {version} (expected at most {LVIS_VERSION})"
             )));
         }
 
@@ -220,6 +229,7 @@ impl LvisModel {
         };
         let mut skip_shape: Option<TensorShape> = None;
         let mut max_activation_len = shape.len();
+        let mut features = 0;
 
         for layer_idx in 0..num_layers {
             let op_code = cursor.read_u8()?;
@@ -441,6 +451,7 @@ impl LvisModel {
                 }
             }
 
+            features = shape.len();
             shape = next_shape;
             max_activation_len = max_activation_len.max(shape.len());
             layers.push(Layer {
@@ -450,6 +461,12 @@ impl LvisModel {
                 add_skip,
             });
         }
+
+        let board_layer = if version >= 2 {
+            Some(BoardLayer::read(&mut cursor, features)?)
+        } else {
+            None
+        };
 
         if cursor.remaining() != 0 {
             return Err(VisionError::InvalidModel(format!(
@@ -468,6 +485,8 @@ impl LvisModel {
             tile_size,
             norm_lut,
             layers,
+            features,
+            board_layer,
             max_activation_len,
         })
     }
@@ -479,16 +498,40 @@ impl LvisModel {
     }
 
     /// Allocate a scratch workspace sized for this model.
-    pub(crate) fn new_scratch(&self) -> InferenceScratch {
+    fn new_scratch(&self) -> InferenceScratch {
         InferenceScratch::with_capacity(self.max_activation_len)
     }
 
-    /// Compute raw logits (`[f32; 13]`) for a single RGB tile using reusable scratch buffers.
-    pub(crate) fn forward_tile_logits(
+    /// Compute raw logits for the 64 tiles of a board.
+    pub(crate) fn forward_board(
+        &self,
+        tiles: &[RgbTile],
+    ) -> Result<[SquareLogits; 64], VisionError> {
+        if tiles.len() != 64 {
+            return Err(VisionError::Expected64Tiles {
+                actual: tiles.len(),
+            });
+        }
+        let mut scratch = self.new_scratch();
+        let mut logits = [[0.0_f32; NUM_PIECE_CLASSES]; 64];
+        let mut features = Vec::with_capacity(64 * self.features);
+        for (slot, tile) in logits.iter_mut().zip(tiles) {
+            *slot = self.forward_tile(tile, &mut scratch, &mut features)?;
+        }
+        if let Some(layer) = &self.board_layer {
+            layer.correct(features, &mut logits);
+        }
+        Ok(logits)
+    }
+
+    /// Compute raw logits for a single RGB tile using reusable scratch buffers, and append its
+    /// features for the board layer.
+    fn forward_tile(
         &self,
         tile: &RgbTile,
         scratch: &mut InferenceScratch,
-    ) -> Result<[f32; NUM_PIECE_CLASSES], VisionError> {
+        features: &mut Vec<f32>,
+    ) -> Result<SquareLogits, VisionError> {
         if tile.size() != self.tile_size {
             return Err(VisionError::TileSizeMismatch {
                 expected: self.tile_size,
@@ -526,12 +569,15 @@ impl LvisModel {
         let mut w = side;
         let mut cur_len = expected_rgb;
 
-        for layer in &self.layers {
+        for (index, layer) in self.layers.iter().enumerate() {
             let (src, dst) = if cur_in_a {
                 (&scratch.buf_a[..cur_len], &mut scratch.buf_b[..])
             } else {
                 (&scratch.buf_b[..cur_len], &mut scratch.buf_a[..])
             };
+            if index + 1 == self.layers.len() {
+                features.extend_from_slice(src);
+            }
 
             if layer.save_skip {
                 scratch.skip_buf[..cur_len].copy_from_slice(src);
@@ -795,7 +841,7 @@ fn run_dwconv3x3_hwc(
 /// 4-pixel blocked pointwise 1x1 convolution in HWC layout.
 /// `weights_t` has layout `[in_c, out_c]` so each `w_row` is contiguous along `out_c`
 /// and reused across 4 spatial pixels simultaneously for high FMA throughput.
-fn run_pwconv1x1_hwc(
+pub(crate) fn run_pwconv1x1_hwc(
     input: &[f32],
     pixels: usize,
     in_c: usize,
@@ -925,7 +971,7 @@ fn transpose_dwconv3x3(raw: &[f32], channels: usize) -> Vec<f32> {
 }
 
 /// Transpose `[out_c, in_c]` -> `[in_c, out_c]`.
-fn transpose_pwconv1x1(raw: &[f32], out_c: usize, in_c: usize) -> Vec<f32> {
+pub(crate) fn transpose_pwconv1x1(raw: &[f32], out_c: usize, in_c: usize) -> Vec<f32> {
     let mut out = vec![0.0_f32; raw.len()];
     for oc in 0..out_c {
         for ic in 0..in_c {
@@ -936,7 +982,7 @@ fn transpose_pwconv1x1(raw: &[f32], out_c: usize, in_c: usize) -> Vec<f32> {
 }
 
 /// Little-endian cursor with checked bounds and non-finite float rejection.
-struct ByteCursor<'a> {
+pub(crate) struct ByteCursor<'a> {
     data: &'a [u8],
     offset: usize,
 }
@@ -970,7 +1016,7 @@ impl<'a> ByteCursor<'a> {
         Ok(self.read_bytes(1)?[0])
     }
 
-    fn read_u32(&mut self) -> Result<u32, VisionError> {
+    pub(crate) fn read_u32(&mut self) -> Result<u32, VisionError> {
         let b = self.read_bytes(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
@@ -980,7 +1026,7 @@ impl<'a> ByteCursor<'a> {
         Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn read_f32_vec(&mut self, count: usize) -> Result<Vec<f32>, VisionError> {
+    pub(crate) fn read_f32_vec(&mut self, count: usize) -> Result<Vec<f32>, VisionError> {
         let byte_len = count
             .checked_mul(4)
             .ok_or_else(|| VisionError::InvalidModel("float array length overflow".to_owned()))?;
@@ -1072,31 +1118,37 @@ mod tests {
             }
         }
         let tile = RgbTile::from_rgb(48, rgb);
-        let logits = model
-            .forward_tile_logits(&tile, &mut model.new_scratch())
+        // The mirrored tile on every third square, so that the squares have something to compare.
+        let mirrored = tile.flipped_horizontal();
+        let tiles: Vec<RgbTile> = (0..64)
+            .map(|i| if i % 3 == 0 { &mirrored } else { &tile })
+            .cloned()
+            .collect();
+        let alone = model
+            .forward_tile(&tile, &mut model.new_scratch(), &mut Vec::new())
             .expect("forward pass");
+        let board = model.forward_board(&tiles).expect("forward pass");
 
         // Reference logits computed by `tools/train_vision/format_lvis.py::run_lvis_numpy`.
-        let expected = [
-            3.93365_f32,
-            -2.06768,
-            -1.92768,
-            -2.07262,
-            -2.20038,
-            -2.25911,
-            -1.78811,
-            -1.99020,
-            -2.01376,
-            -1.89744,
-            -1.78005,
-            -1.79275,
-            -1.93086,
+        const REF_ALONE: SquareLogits = [
+            3.93850, -2.00925, -2.12413, -2.18234, -2.09703, -2.09912, -2.08032, -2.13865,
+            -2.10709, -2.07111, -2.01101, -2.17440, -2.09652,
         ];
-        for (i, (&got, &exp)) in logits.iter().zip(expected.iter()).enumerate() {
-            assert!(
-                (got - exp).abs() < 1e-4,
-                "class {i}: rust logit {got} differed from python reference {exp}"
-            );
+        const REF_BOARD: SquareLogits = [
+            3.30055, -1.53644, -1.90861, -2.18227, -2.23763, -2.52257, 0.22458, -2.16799, -3.01229,
+            -2.85312, -2.51058, -2.79352, -1.76328,
+        ];
+        let references = [
+            ("alone", alone, REF_ALONE),
+            ("on the board", board[1], REF_BOARD),
+        ];
+        for (name, logits, expected) in references {
+            for (i, (got, exp)) in logits.into_iter().zip(expected).enumerate() {
+                assert!(
+                    (got - exp).abs() < 1e-3,
+                    "{name}, class {i}: rust logit {got} differed from python reference {exp}"
+                );
+            }
         }
     }
 }

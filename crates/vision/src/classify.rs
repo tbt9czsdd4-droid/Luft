@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use luft_core::{Color, Piece, Role};
 
-use crate::cnn::{LvisModel, NUM_PIECE_CLASSES, softmax_13};
+use crate::cnn::{LvisModel, NUM_PIECE_CLASSES, SquareLogits, softmax_13};
 use crate::{BoardRect, RgbTile, RgbaImage, VisionError, extract_64_tiles};
 
 /// The 13 output classes predicted for every board square (`Empty` + 12 chess pieces).
@@ -154,9 +154,9 @@ pub struct BoardClassification {
     pub tile_size: u32,
 }
 
-/// Top-1 probability below which [`PieceClassifier::classify_64_tiles`] runs a second
-/// horizontally-flipped forward pass and averages logits (selective flip-TTA).
-const FLIP_TTA_CONFIDENCE_THRESHOLD: f32 = 0.92;
+/// If the best class of any square is less likely than this, [`PieceClassifier::classify_64_tiles`]
+/// also looks at the mirrored squares and takes the average. That doubles the time.
+const SECOND_LOOK_BELOW: f32 = 0.92;
 
 /// Loaded 64-square chess piece classifier backed by [`LvisModel`].
 #[derive(Debug, Clone)]
@@ -178,50 +178,32 @@ impl PieceClassifier {
         self.model.tile_size()
     }
 
-    /// Run a 64-tile CPU forward pass (with selective horizontal-flip TTA on uncertain squares),
-    /// returning `64 × 13` softmax probabilities.
+    /// Run a 64-tile CPU forward pass (and a second one with mirrored tiles if a square is
+    /// uncertain), returning `64 × 13` softmax probabilities.
     pub fn classify_64_tiles(&self, tiles: &[RgbTile]) -> Result<BoardClassification, VisionError> {
-        if tiles.len() != 64 {
-            return Err(VisionError::Expected64Tiles {
-                actual: tiles.len(),
-            });
-        }
-        let expected_size = self.model.tile_size();
-        for tile in tiles {
-            if tile.size() != expected_size {
-                return Err(VisionError::TileSizeMismatch {
-                    expected: expected_size,
-                    actual: tile.size(),
-                });
+        let mut logits = self.model.forward_board(tiles)?;
+        let unsure = |logits: &SquareLogits| {
+            let best = softmax_13(*logits).into_iter().fold(0.0_f32, f32::max);
+            best < SECOND_LOOK_BELOW
+        };
+        if logits.iter().any(unsure) {
+            let mirrored: Vec<RgbTile> = tiles.iter().map(RgbTile::flipped_horizontal).collect();
+            let second = self.model.forward_board(&mirrored)?;
+            for (value, other) in logits
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(second.as_flattened())
+            {
+                *value = 0.5 * (*value + other);
             }
         }
-
-        let mut scratch = self.model.new_scratch();
-        let mut squares = Box::new(
-            [SquarePredictions {
-                probs: [0.0; NUM_PIECE_CLASSES],
-            }; 64],
-        );
-
-        for (slot, tile) in squares.iter_mut().zip(tiles.iter()) {
-            let logits = self.model.forward_tile_logits(tile, &mut scratch)?;
-            let mut probs = softmax_13(logits);
-            let top_prob = probs.iter().copied().fold(0.0_f32, f32::max);
-            if top_prob < FLIP_TTA_CONFIDENCE_THRESHOLD {
-                let flipped = tile.flipped_horizontal();
-                let flip_logits = self.model.forward_tile_logits(&flipped, &mut scratch)?;
-                let mut avg_logits = [0.0_f32; NUM_PIECE_CLASSES];
-                for i in 0..NUM_PIECE_CLASSES {
-                    avg_logits[i] = 0.5 * (logits[i] + flip_logits[i]);
-                }
-                probs = softmax_13(avg_logits);
-            }
-            slot.probs = probs;
-        }
+        let squares = Box::new(logits.map(|logits| SquarePredictions {
+            probs: softmax_13(logits),
+        }));
 
         Ok(BoardClassification {
             squares,
-            tile_size: expected_size,
+            tile_size: self.model.tile_size(),
         })
     }
 

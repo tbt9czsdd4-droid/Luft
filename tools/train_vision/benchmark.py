@@ -309,7 +309,7 @@ def evaluate_fixtures(model: LvisModelData) -> dict[str, object]:
         img = Image.open(FIXTURES_DIR / fx.filename)
         tiles = extract_64_tiles_pil(img, fx.rect, tile_size=model.tile_size)
         expected = parse_fen_board_64(fx.fen_board)
-        logits = run_lvis_numpy(model, tiles)
+        logits = run_lvis_numpy(model, tiles, whole_board=True)
         probs = softmax_np(logits)
         preds = logits.argmax(axis=1).tolist()
 

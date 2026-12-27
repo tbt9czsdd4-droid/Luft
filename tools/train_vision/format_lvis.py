@@ -1,8 +1,8 @@
-"""Binary weight format (`LVIS` v1) for Luft's pure-Rust CPU board-vision CNN.
+"""Binary weight format (`LVIS`) for Luft's pure-Rust CPU board-vision CNN.
 
 Format layout (all multi-byte integers and floats are little-endian):
   - magic:          4 bytes  b"LVIS"
-  - format_version: u32      1
+  - format_version: u32      1, or 2 with a board layer
   - tile_size:      u32      48 (square RGB input side in pixels)
   - in_channels:    u32      3
   - num_classes:    u32      13
@@ -22,6 +22,10 @@ Format layout (all multi-byte integers and floats are little-endian):
       - bias_len:   u32 (count of f32 values)
       - weights:    weight_len x f32
       - biases:     bias_len x f32
+  - board layer (only version 2): the whole board compares its squares, see `run_board_layer`
+      - looks, inner, heads: u32
+      - arrays of `BoardLayer.arrays`, f32, in this order. Their sizes follow from the numbers above
+        and from the input of the last layer (`features`).
   - footer_crc32:   u32      IEEE CRC-32 of all preceding bytes
 """
 
@@ -37,7 +41,6 @@ from typing import Any
 import numpy as np
 
 LVIS_MAGIC = b"LVIS"
-LVIS_VERSION = 1
 
 OP_CONV3X3 = 1
 OP_DWCONV3X3 = 2
@@ -80,6 +83,23 @@ class ExportedLayer:
 
 
 @dataclass
+class BoardLayer:
+    """Weights in the order of the file, with the shapes of `board_layer_shapes`."""
+
+    looks: int
+    inner: int
+    heads: int
+    arrays: list[np.ndarray]
+
+
+def board_layer_shapes(features: int, looks: int, inner: int) -> list[tuple[int, ...]]:
+    c = features
+    norm = [(c,), (c,)]
+    look = [*norm, (3 * inner, c), (3 * inner,), (c, inner), (c,), *norm, (c, c), (c,), (c, c), (c,)]
+    return look * looks + [*norm, (len(CLASS_CHARS), c), (len(CLASS_CHARS),)]
+
+
+@dataclass
 class LvisModelData:
     tile_size: int
     in_channels: int
@@ -88,6 +108,7 @@ class LvisModelData:
     norm_std: tuple[float, float, float]
     metadata: dict[str, Any]
     layers: list[ExportedLayer]
+    board: BoardLayer | None = None
 
 
 def fold_conv_bn(
@@ -120,13 +141,13 @@ def fold_conv_bn(
 
 
 def write_lvis(path: Path, model: LvisModelData) -> int:
-    """Serialize `model` to `path` in LVIS v1 format and return total bytes written."""
+    """Serialize `model` to `path` in LVIS format and return total bytes written."""
     meta_bytes = json.dumps(model.metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
     buf = bytearray()
     buf += LVIS_MAGIC
     buf += struct.pack(
         "<IIII3f3fII",
-        LVIS_VERSION,
+        2 if model.board else 1,
         model.tile_size,
         model.in_channels,
         model.num_classes,
@@ -156,6 +177,15 @@ def write_lvis(path: Path, model: LvisModelData) -> int:
         buf += w.tobytes()
         buf += b.tobytes()
 
+    if model.board:
+        board = model.board
+        shapes = board_layer_shapes(model.layers[-1].in_dim, board.looks, board.inner)
+        if [a.shape for a in board.arrays] != shapes or not all(np.all(np.isfinite(a)) for a in board.arrays):
+            raise ValueError("Wrong shapes or non-finite weights in the board layer")
+        buf += struct.pack("<III", board.looks, board.inner, board.heads)
+        for array in board.arrays:
+            buf += np.ascontiguousarray(array, dtype="<f4").tobytes()
+
     crc = zlib.crc32(buf) & 0xFFFFFFFF
     buf += struct.pack("<I", crc)
 
@@ -165,7 +195,7 @@ def write_lvis(path: Path, model: LvisModelData) -> int:
 
 
 def read_lvis(path: Path) -> LvisModelData:
-    """Read and validate an LVIS v1 binary model file (including CRC-32)."""
+    """Read and validate an LVIS binary model file (including CRC-32)."""
     data = path.read_bytes()
     if len(data) < 4 + 48 + 4:
         raise ValueError("LVIS file too small")
@@ -197,7 +227,7 @@ def read_lvis(path: Path) -> LvisModelData:
     ) = struct.unpack_from(header_fmt, data, offset)
     offset += header_size
 
-    if version != LVIS_VERSION:
+    if version not in (1, 2):
         raise ValueError(f"Unsupported LVIS format version: {version}")
 
     meta_bytes = data[offset : offset + meta_len]
@@ -230,6 +260,17 @@ def read_lvis(path: Path) -> LvisModelData:
             )
         )
 
+    board = None
+    if version == 2:
+        looks, inner, heads = struct.unpack_from("<III", data, offset)
+        offset += 12
+        arrays = []
+        for shape in board_layer_shapes(layers[-1].in_dim, looks, inner):
+            count = int(np.prod(shape))
+            arrays.append(np.frombuffer(data, dtype="<f4", count=count, offset=offset).reshape(shape).copy())
+            offset += 4 * count
+        board = BoardLayer(looks, inner, heads, arrays)
+
     if offset != len(data) - 4:
         raise ValueError(f"Trailing bytes in LVIS file: parsed {offset}, expected {len(data) - 4}")
 
@@ -241,6 +282,7 @@ def read_lvis(path: Path) -> LvisModelData:
         norm_std=(s0, s1, s2),
         metadata=metadata,
         layers=layers,
+        board=board,
     )
 
 
@@ -284,10 +326,11 @@ def _pwconv1x1_nchw(x: np.ndarray, w: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
-def run_lvis_numpy(model: LvisModelData, rgb_u8_batch: np.ndarray) -> np.ndarray:
-    """Reference CPU forward pass for an LVIS v1 model on `(N, H, W, 3)` uint8 RGB tiles.
+def run_lvis_numpy(model: LvisModelData, rgb_u8_batch: np.ndarray, whole_board: bool = False) -> np.ndarray:
+    """Reference CPU forward pass for an LVIS model on `(N, H, W, 3)` uint8 RGB tiles.
 
-    Returns float32 logits of shape `(N, num_classes)`.
+    Returns float32 logits of shape `(N, num_classes)`. Each tile is judged alone, unless they are the
+    64 tiles of a `whole_board` and the model has a board layer.
     """
     if rgb_u8_batch.ndim != 4 or rgb_u8_batch.shape[-1] != 3:
         raise ValueError(f"Expected (N, H, W, 3) uint8 batch, got {rgb_u8_batch.shape}")
@@ -298,6 +341,7 @@ def run_lvis_numpy(model: LvisModelData, rgb_u8_batch: np.ndarray) -> np.ndarray
 
     skip: np.ndarray | None = None
     for layer in model.layers:
+        features = x
         if layer.flags & FLAG_SAVE_SKIP:
             skip = x
         if layer.op_code == OP_CONV3X3:
@@ -327,7 +371,30 @@ def run_lvis_numpy(model: LvisModelData, rgb_u8_batch: np.ndarray) -> np.ndarray
         if layer.flags & FLAG_RELU:
             x = np.maximum(x, 0.0)
 
+    if model.board and whole_board:
+        x = x + run_board_layer(model.board, features)
     return x.astype(np.float32)
+
+
+def run_board_layer(board: BoardLayer, x: np.ndarray) -> np.ndarray:
+    """What the features (64, C) of a whole board change in the logits of its squares."""
+    arrays = iter(board.arrays)
+
+    def norm(v: np.ndarray) -> np.ndarray:
+        scale, shift = next(arrays), next(arrays)
+        return (v - v.mean(-1, keepdims=True)) / np.sqrt(v.var(-1, keepdims=True) + 1e-5) * scale + shift
+
+    def dense(v: np.ndarray) -> np.ndarray:
+        weights, biases = next(arrays), next(arrays)
+        return v @ weights.T + biases
+
+    for _ in range(board.looks):
+        asked = dense(norm(x)).reshape(64, 3, board.heads, -1)
+        question, key, value = (asked[:, i].swapaxes(0, 1) for i in range(3))  # (heads, 64, size)
+        fit = softmax_np(question @ key.swapaxes(1, 2) / np.sqrt(question.shape[-1]))
+        x = x + dense((fit @ value).swapaxes(0, 1).reshape(64, -1))
+        x = x + dense(np.maximum(dense(norm(x)), 0.0))
+    return dense(norm(x))
 
 
 def softmax_np(logits: np.ndarray) -> np.ndarray:

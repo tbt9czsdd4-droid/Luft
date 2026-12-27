@@ -226,6 +226,54 @@ fn rejects_corrupt_truncated_and_incompatible_model_files_gracefully() {
 }
 
 #[test]
+fn reads_files_of_version_1_and_rejects_a_wrong_board_layer() {
+    let bytes = std::fs::read(bundled_model_path()).expect("read bundled model bytes");
+    assert_eq!(bytes[4..8], 2_u32.to_le_bytes());
+    // Two looks with 64 values in 4 heads, for squares with 128 features, as in `format_lvis.py`.
+    let (c, d) = (128, 64);
+    let look = 4 * c + (3 * d * c + 3 * d) + (d * c + c) + 2 * (c * c + c);
+    let floats = 2 * look + 2 * c + (c * NUM_PIECE_CLASSES + NUM_PIECE_CLASSES);
+    let start = bytes.len() - 4 - (12 + 4 * floats);
+    assert_eq!(bytes[start..start + 4], 2_u32.to_le_bytes());
+
+    // Version 1 is the same file without the layer.
+    let mut old = bytes[..start].to_vec();
+    old[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    old.extend([0; 4]);
+    patch_crc(&mut old);
+    let path = std::env::temp_dir().join(format!("luft-vision-v1-{}.lvis", std::process::id()));
+    std::fs::write(&path, &old).expect("write old model");
+    let classifier = PieceClassifier::from_file(&path);
+    std::fs::remove_file(&path).expect("remove old model");
+    let img = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("fixture");
+    let loc = localize_board(&img).expect("localize");
+    let board = classifier
+        .and_then(|classifier| classifier.classify_board(&img, loc.rect))
+        .expect("classify with an old model");
+    assert_eq!(
+        piece_placement(&board),
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"
+    );
+
+    // (looks, values, heads) that do not fit, and a version 2 without the layer.
+    for (position, value) in [(0, 9_u32), (4, 0), (4, 4096), (8, 0), (8, 5)] {
+        let mut wrong = bytes.clone();
+        wrong[start + position..start + position + 4].copy_from_slice(&value.to_le_bytes());
+        patch_crc(&mut wrong);
+        assert!(matches!(
+            LvisModel::from_bytes(&wrong),
+            Err(VisionError::InvalidModel(_))
+        ));
+    }
+    old[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    patch_crc(&mut old);
+    assert!(matches!(
+        LvisModel::from_bytes(&old),
+        Err(VisionError::InvalidModel(_))
+    ));
+}
+
+#[test]
 fn rejects_wrong_tile_count_and_tile_resolution() {
     let classifier = PieceClassifier::from_file(bundled_model_path()).expect("load classifier");
     let img = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("fixture");

@@ -199,6 +199,7 @@ class AssetBank:
         only_sets: set[str] | None = None,
         include_procedural: bool = True,
         num_procedural_sets: int = 30,
+        varied_sets: dict[str, int] | None = None,
     ) -> None:
         self.sprite_size = sprite_size
         self.sprites: dict[str, dict[str, Image.Image]] = {}
@@ -251,7 +252,7 @@ class AssetBank:
                 self.set_names.append(pname)
                 self.weights.append(pweight * 0.45)
             folders = [pieces_dir / name for name in self.sprites if (pieces_dir / name).is_dir()]
-            for name, pieces, share in training_sets(folders, sprite_size):
+            for name, pieces, share in training_sets(folders, sprite_size, **(varied_sets or {})):
                 self.sprites[name] = pieces
                 self.set_names.append(name)
                 self.weights.append(share * SOURCE_WEIGHTS[name.removeprefix("proc_book_").removeprefix("var_").split("_")[0]])

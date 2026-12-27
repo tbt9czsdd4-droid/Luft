@@ -3,7 +3,8 @@
 Reproducible offline PyTorch pipeline that generates synthetic 48×48 RGB chess
 square tiles from open-licensed piece sets and Luft's board themes/textures
 (`assets/boards/`), trains `LuftPieceCnn`, benchmarks
-generalization, and exports compact `LVIS` v1 weights into `assets/models/`.
+generalization, and exports compact `LVIS` weights into `assets/models/`. A second step trains on
+whole boards, so that the network can compare the squares with each other.
 
 ## Setup
 
@@ -30,13 +31,21 @@ entry in `assets/models/LICENSE`. Never train with sets or screenshots that are 
 ## Train & export weights
 
 ```bash
-uv run --project tools/train_vision python tools/train_vision/train.py --out tools/train_vision/runs/new.lvis
-uv run tools/train_vision/board_test.py --model tools/train_vision/runs/new.lvis
+uv run --project tools/train_vision python tools/train_vision/train.py --out tools/train_vision/runs/squares.lvis
+uv run --project tools/train_vision python tools/train_vision/train_boards.py \
+    --start tools/train_vision/runs/squares.lvis --out tools/train_vision/runs/boards.lvis
+uv run tools/train_vision/board_test.py --model tools/train_vision/runs/boards.lvis
 ```
 
-This draws 6 million tiles on all cores into a temporary file next to `--out` (41 GB) and shows them
+**Whole boards** (`train_boards.py`, about 5 minutes): adds a small layer in which every square looks
+at the other 63, and trains it together with the rest. The boards come from `board_synth.py`: one
+piece set, one board, and one kind of damage for all 64 squares, with 3,900 varied sets that `train.py`
+did not use. They are drawn while the training runs, about 1,200 per second. Without `--start` it goes
+on from the bundled weights, which is enough after small changes to the boards.
+
+**Single squares** (`train.py`): this draws 6 million tiles on all cores into a temporary file next to `--out` (41 GB) and shows them
 to the network 12 times with small changes. It took 26 minutes on 16 threads with an RTX 5080 (10 for the tiles, 16 for the training). Without
-`--out` it overwrites the bundled weights. For a quick try: `--tiles 1200000 --epochs 8`.
+`--out` it overwrites the bundled weights, which then lack the board layer. For a quick try: `--tiles 1200000 --epochs 8`.
 
 To run a leave-piece-sets-out generalization ablation (e.g., holding out
 `cburnett` and `merida` from training):
@@ -70,15 +79,16 @@ pictures are always the same; they and `results.tsv`, with one line per picture,
 `target/vision-test`. The column "side told" counts boards
 where a check or the marked last move gives the side to move, and "told, wrong" how often that was
 wrong; it should stay 0. `--final` measures the piece sets that are kept back until the work on a
-model is finished: do not use it to choose between models.
+model is finished: do not use it to choose between models. It was measured after M22.8, so the next
+model needs other sets for this.
 
 Own screenshots are included if `~/Pictures/luft-screenshots` (or `--real FOLDER`) has a
 `positions.txt` with lines such as `file.png: FEN`, `file.png#2: FEN` for a second board, or
 `file.png: unsure` for a board that nobody can read completely.
 
-## Weight format (`LVIS` v1)
+## Weight format (`LVIS`)
 
 Defined in `format_lvis.py`: little-endian binary header (`b"LVIS"`, version,
 input dims, normalization constants, JSON metadata), folded `f32` layers
 (`Conv3x3`, `DwConv3x3`, `PwConv1x1`, `GlobalAvgMaxPool`, `Linear` with
-ReLU/residual skip flags), and a trailing IEEE CRC-32 checksum.
+ReLU/residual skip flags), in version 2 the board layer, and a trailing IEEE CRC-32 checksum.

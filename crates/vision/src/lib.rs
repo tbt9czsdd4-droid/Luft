@@ -7,6 +7,7 @@
 //!   a check or the marked last move, and auto-pruned castling candidates into a
 //!   [`luft_core::PositionDraft`].
 
+mod board_layer;
 mod classify;
 mod cnn;
 mod error;

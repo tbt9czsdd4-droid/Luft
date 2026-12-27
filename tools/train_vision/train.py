@@ -367,7 +367,7 @@ def main() -> None:
     del tiles
     folder.cleanup()
 
-    # Export to LVIS v1 binary format (preliminary write to evaluate fixtures & parity).
+    # Export to the LVIS binary format (preliminary write to evaluate fixtures & parity).
     metadata = {
         "trained_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seed": args.seed,

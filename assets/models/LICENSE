@@ -3,7 +3,7 @@ Luft Board-Vision Piece Classifier Weights (`chess_piece_cnn_v1.lvis`)
 
 Author: Luft contributors
 Generator: tools/train_vision/ (PyTorch synthetic 2D chessboard pipeline)
-Format: LVIS v1 (little-endian folded float32 CNN weights + JSON metadata + CRC-32)
+Format: LVIS v2 (little-endian folded float32 CNN weights + JSON metadata + CRC-32)
 License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 
 These model weights were trained exclusively on synthetic chessboard square
