@@ -9,6 +9,7 @@ pub mod draft;
 pub mod error;
 pub mod eval;
 pub mod fen;
+pub mod find;
 pub mod openings;
 pub mod pgn;
 pub mod report;
@@ -33,6 +34,7 @@ pub use eval::{
     cp_to_expected_score, detect_engine_kind, expected_score_to_cp,
 };
 pub use fen::{FenError, parse_fen, serialize_fen, serialize_fen_with_ep_mode};
+pub use find::{FoundPosition, FoundPositions, find_positions, is_san, plain_text};
 pub use openings::{OpeningError, OpeningIndex, OpeningInfo, OpeningLoadStats, position_zobrist};
 pub use pgn::{
     ParsedGames, PgnError, SkippedGames, apply_comment_to_annotations, parse_pgn, parse_pgn_bytes,

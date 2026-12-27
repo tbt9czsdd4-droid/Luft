@@ -600,6 +600,15 @@ impl PositionDraft {
         self.set_castling_right(color, rook_square, enabled)
     }
 
+    /// Enable every Standard castling right whose king and rook stand on their home squares.
+    pub fn enable_available_castling(&mut self) {
+        for color in [Color::White, Color::Black] {
+            for side in [CastlingSide::KingSide, CastlingSide::QueenSide] {
+                let _ = self.set_standard_castling(color, side, true);
+            }
+        }
+    }
+
     pub const fn ep_square(&self) -> Option<Square> {
         self.ep_square
     }

@@ -11,6 +11,7 @@ use crate::config::OpeningNamePosition;
 use crate::eval_bar::EvalBarSide;
 use crate::file_io::PathPickTarget;
 use crate::link_fetch::FetchedLink;
+use crate::link_list::LinkList;
 use crate::pgn_store::SaveToken;
 use crate::preferences::PreferenceUpdate;
 use crate::retry::AnalysedLines;
@@ -85,7 +86,8 @@ pub enum Action {
     CopyPgn,
     /// Read the system clipboard and auto-detect FEN, PGN, game URL, local image path, or RGBA bitmap (`Ctrl+V`).
     SmartPaste,
-    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, Lichess/Chess.com URL, or local image path).
+    /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, Lichess/Chess.com URL,
+    /// local image path, or any text with positions or links in it).
     ApplySmartPaste(String),
     /// Prompt to open a local PNG/JPEG/WebP image for offline board recognition (`File -> Import Position from Image...`).
     ImportImage,
@@ -130,6 +132,8 @@ pub enum Action {
     CancelLinkImport,
     /// Apply one or more games fetched from a Lichess or Chess.com link off the UI thread.
     LinkImported(FetchedLink),
+    /// Load the games of several links from one pasted text, with the positions between them.
+    LinkListImported(LinkList),
     /// Report a non-fatal network or parsing failure from the background link-import worker.
     LinkImportFailed(String),
 

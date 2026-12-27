@@ -816,6 +816,8 @@ pub enum LinkImportEvent {
         request_id: u64,
         link: ChessLink,
         error: String,
+        /// The site did not answer or refuses more requests, so other links would fail as well.
+        site_unavailable: bool,
     },
 }
 
@@ -881,6 +883,7 @@ impl LinkImportWorker {
                 error: format!(
                     "Failed to start link import worker ({err}) — paste the PGN instead"
                 ),
+                site_unavailable: true,
             });
             return request_id;
         }
@@ -902,6 +905,7 @@ impl LinkImportWorker {
                     link,
                     error: "Link import worker thread stopped unexpectedly — paste the PGN instead"
                         .to_string(),
+                    site_unavailable: true,
                 });
             }
         }
@@ -994,6 +998,11 @@ impl LinkFetchError {
             request_id,
             link,
             error: self.to_string(),
+            site_unavailable: match self {
+                Self::Timeout { .. } | Self::Network { .. } | Self::RateLimited { .. } => true,
+                Self::HttpStatus { status, .. } => status >= 500,
+                _ => false,
+            },
         }
     }
 }
@@ -1424,6 +1433,26 @@ mod tests {
             Some(LinkImportEvent::Failed { request_id, error, .. })
                 if *request_id == req2 && error.contains("paste the PGN instead")
         ));
+    }
+
+    #[test]
+    fn a_failure_tells_whether_other_links_are_worth_a_try() {
+        let site = "Lichess";
+        let message = String::new;
+        for (error, unavailable) in [
+            (LinkFetchError::Timeout { site }, true),
+            (LinkFetchError::RateLimited { site }, true),
+            (LinkFetchError::HttpStatus { site, status: 503 }, true),
+            (LinkFetchError::HttpStatus { site, status: 418 }, false),
+            (LinkFetchError::NotFound { message: message() }, false),
+        ] {
+            let id = "AbCdEfGh".to_string();
+            let event = error.into_failed_event(1, ChessLink::LichessGame { id });
+            assert!(matches!(
+                event,
+                LinkImportEvent::Failed { site_unavailable, .. } if site_unavailable == unavailable
+            ));
+        }
     }
 
     #[test]

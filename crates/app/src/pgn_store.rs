@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use luft_core::{GameTree, serialize_pgn_games};
+use luft_core::{Color, GameTree, serialize_pgn_games};
 
 /// Display metadata for one game inside [`PgnStore`], projected for the game picker dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +15,8 @@ pub struct GameSummary {
     pub index: usize,
     /// 1-based display number (e.g. `"1"`).
     pub number_label: String,
-    /// Primary label (e.g. `"Carlsen vs Nakamura"`, study chapter `Event`, or `"Game 1"`).
+    /// Primary label (e.g. `"Carlsen vs Nakamura"`, study chapter `Event`, `"Game 1"`, or
+    /// `"Position 2, Black to move"`).
     pub title: String,
     /// Secondary metadata (event/opening, date, and move count joined with `" · "`).
     pub subtitle: String,
@@ -280,12 +281,22 @@ fn summarize_game(index: usize, tree: &GameTree, is_active: bool) -> GameSummary
         )
     } else if let Some(ev) = event {
         (ev.to_string(), true)
+    } else if tree.root_fen().is_some() {
+        let turn = tree.node(tree.root()).map(|root| root.position().turn());
+        let side = if turn == Some(Color::Black) {
+            "Black"
+        } else {
+            "White"
+        };
+        (format!("Position {}, {side} to move", index + 1), false)
     } else {
         (format!("Game {}", index + 1), false)
     };
 
     let main_line_plies = tree.main_line_len().saturating_sub(1);
-    let moves_label = if main_line_plies == 0 {
+    let moves_label = if main_line_plies == 0 && tree.root_fen().is_some() {
+        "No moves".to_string()
+    } else if main_line_plies == 0 {
         "Empty".to_string()
     } else {
         let full_moves = main_line_plies.div_ceil(2);

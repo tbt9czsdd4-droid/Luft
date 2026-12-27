@@ -1,0 +1,589 @@
+//! Finds chess in pasted text that is not exactly one FEN or link.
+
+use std::collections::HashSet;
+
+use luft_core::{
+    FoundPosition, GameTree, NodeAnnotations, ParsedGames, PgnError, find_positions, is_san,
+    parse_pgn_bytes, plain_text,
+};
+
+use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::paste::{ParsedPaste, PasteError, is_supported_chess_host};
+
+/// More links than this are not fetched from one text, out of respect for the servers.
+pub const MAX_PASTED_LINKS: usize = 20;
+
+/// One find in a pasted text that holds several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PastedItem {
+    Position(FoundPosition),
+    Link(ChessLink),
+}
+
+/// Everything found in a pasted text, in the order of the text; at least two items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedList {
+    pub items: Vec<PastedItem>,
+    /// Number of links beyond [`MAX_PASTED_LINKS`], which `items` does not have.
+    pub links_left_out: usize,
+}
+
+/// Find games, positions, and links in `text`.
+///
+/// A PGN is read as one: a FEN or a link in its headers and comments belongs to the game. In other
+/// text, positions and links go before moves, which may only be mentioned there.
+pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
+    let whole = match read_pgn(text) {
+        Ok(pgn) if pgn.skipped.is_none() && (has_headers(&pgn) || starts_a_game(text)) => {
+            return Ok(ParsedPaste::Pgn(pgn));
+        }
+        whole => whole,
+    };
+    // What could not be read may only be the text around the games.
+    let unquoted = remove_quoting(text);
+    let games = match read_pgn(&remove_prose(&unquoted)) {
+        Ok(pgn) if has_headers(&pgn) => return Ok(ParsedPaste::Pgn(pgn)),
+        games => games,
+    };
+
+    let (links, link_error, rest) = take_links(&blank_game_notes(&plain_text(&unquoted)));
+    let found = find_positions(&rest);
+    let mut finds: Vec<(usize, PastedItem)> = found
+        .positions
+        .into_iter()
+        .map(|position| (position.offset, PastedItem::Position(position)))
+        .chain(
+            links
+                .into_iter()
+                .map(|(offset, link)| (offset, PastedItem::Link(link))),
+        )
+        .collect();
+    finds.sort_by_key(|(offset, _)| *offset);
+    let mut items: Vec<PastedItem> = finds.into_iter().map(|(_, item)| item).collect();
+    if items.len() > 1 {
+        let links_left_out = limit_links(&mut items);
+        return Ok(ParsedPaste::List(PastedList {
+            items,
+            links_left_out,
+        }));
+    }
+    match items.pop() {
+        Some(PastedItem::Position(position)) => return Ok(ParsedPaste::Position(position)),
+        Some(PastedItem::Link(link)) => return Ok(ParsedPaste::Link(link)),
+        None => {}
+    }
+
+    if let Some(error) = found.first_error {
+        return Err(PasteError::InvalidFen(error.to_string()));
+    }
+    let has_moves = |pgn: &ParsedGames| pgn.games.iter().any(|game| game.len() > 1);
+    let error = match (games, whole) {
+        (Ok(pgn), _) | (_, Ok(pgn)) if has_moves(&pgn) => return Ok(ParsedPaste::Pgn(pgn)),
+        (games, _) => games.err(),
+    };
+    Err(match (link_error, error) {
+        (Some(error), _) => PasteError::InvalidLink(error),
+        (None, Some(error))
+            if matches!(error, PgnError::IllegalMove { .. }) || has_games(&unquoted) =>
+        {
+            PasteError::Unrecognized(error.to_string())
+        }
+        _ => PasteError::NoChess,
+    })
+}
+
+/// Drop all but the first [`MAX_PASTED_LINKS`] links and return how many that were.
+fn limit_links(items: &mut Vec<PastedItem>) -> usize {
+    let mut links = 0;
+    items.retain(|item| {
+        let is_link = matches!(item, PastedItem::Link(_));
+        links += usize::from(is_link);
+        !is_link || links <= MAX_PASTED_LINKS
+    });
+    links.saturating_sub(MAX_PASTED_LINKS)
+}
+
+// --- Games ---
+
+/// Read the games of a text, without the empty ones that a stray `*` or `?` leaves.
+fn read_pgn(text: &str) -> Result<ParsedGames, PgnError> {
+    let mut pgn = parse_pgn_bytes(text.as_bytes())?;
+    // Luft itself writes a new game as `*`.
+    if text != "*" {
+        pgn.games.retain(|game| !is_empty_game(game));
+    }
+    if pgn.games.is_empty() {
+        return Err(pgn
+            .skipped
+            .map_or(PgnError::EmptyInput, |skipped| skipped.first_error));
+    }
+    Ok(pgn)
+}
+
+fn is_empty_game(game: &GameTree) -> bool {
+    let has_notes = |notes: &NodeAnnotations| {
+        let without_nags = NodeAnnotations {
+            nags: Vec::new(),
+            ..notes.clone()
+        };
+        !without_nags.is_empty()
+    };
+    game.headers().is_empty()
+        && game.len() == 1
+        && !game.annotations(game.root()).is_ok_and(has_notes)
+}
+
+fn has_headers(pgn: &ParsedGames) -> bool {
+    pgn.games.iter().any(|game| !game.headers().is_empty())
+}
+
+/// True if the text starts with a move, or is one of Luft's own games without any.
+fn starts_a_game(text: &str) -> bool {
+    let mut text = text.trim_start();
+    let mut has_comment = false;
+    while let Some((_, rest)) = text.strip_prefix('{').and_then(|rest| rest.split_once('}')) {
+        text = rest.trim_start();
+        has_comment = true;
+    }
+    let first = text
+        .split_whitespace()
+        .map(without_move_number)
+        .find(|token| !token.is_empty());
+    first.is_some_and(is_move) || text == "*" || has_comment && first == Some("*")
+}
+
+fn is_move(token: &str) -> bool {
+    is_san(token.trim_end_matches(['!', '?', ',', ')']))
+}
+
+fn without_move_number(token: &str) -> &str {
+    token
+        .trim_start_matches(|ch: char| ch.is_ascii_digit())
+        .trim_start_matches('.')
+}
+
+/// True if a move with its number, such as `1. e4`, stands anywhere in the text.
+fn has_numbered_move(text: &str) -> bool {
+    let mut after_number = false;
+    text.split_whitespace().any(|token| {
+        let rest = without_move_number(token);
+        let number = &token[..token.len() - rest.len()];
+        let is_numbered =
+            after_number || number.starts_with(|ch: char| ch != '.') && number.ends_with('.');
+        after_number = is_numbered && rest.is_empty();
+        is_numbered && is_move(rest)
+    })
+}
+
+fn is_header_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix('[')
+        .is_some_and(|tag| tag.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+        && line.contains('"')
+        && line.ends_with(']')
+}
+
+fn has_games(text: &str) -> bool {
+    text.lines().any(is_header_line) || has_numbered_move(text)
+}
+
+/// Remove the `>` in front of quoted lines, and the lines around a code block.
+fn remove_quoting(text: &str) -> String {
+    let mut unquoted = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut line = line;
+        while let Some(quoted) = line.trim_start().strip_prefix('>') {
+            line = quoted.strip_prefix(' ').unwrap_or(quoted);
+        }
+        let is_fence = line
+            .trim()
+            .strip_prefix("```")
+            .is_some_and(|language| language.chars().all(char::is_alphanumeric));
+        if !is_fence {
+            unquoted.push_str(line);
+        }
+        unquoted.push('\n');
+    }
+    unquoted
+}
+
+/// Keep only the paragraphs that can belong to a game.
+fn remove_prose(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_comment = false;
+    for paragraph in text.split("\n\n") {
+        // A greeting may stand directly above the headers.
+        let headers_at = paragraph
+            .split_inclusive('\n')
+            .scan(0, |end, line| {
+                let start = *end;
+                *end += line.len();
+                Some((start, line))
+            })
+            .find(|(_, line)| is_header_line(line))
+            .map(|(start, _)| start);
+        let is_prose = |text: &str| {
+            !in_comment && !text.contains('{') && !starts_a_game(text) && !has_numbered_move(text)
+        };
+        match headers_at {
+            Some(start) if is_prose(&paragraph[..start]) => kept.push(&paragraph[start..]),
+            None if is_prose(paragraph) => {}
+            _ => kept.push(paragraph),
+        }
+        if let Some(brace) = paragraph.rfind(['{', '}']) {
+            in_comment = paragraph[brace..].starts_with('{');
+        }
+    }
+    kept.join("\n\n")
+}
+
+/// Blank out the headers and, if there are games, their comments, so that every find keeps its
+/// place in the text.
+fn blank_game_notes(text: &str) -> String {
+    let mut has_headers = false;
+    let mut without_headers = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if is_header_line(line) {
+            has_headers = true;
+            push_blank(&mut without_headers, line);
+        } else {
+            without_headers.push_str(line);
+        }
+    }
+
+    let mut without_comments = String::with_capacity(text.len());
+    let mut comment_end = None;
+    for ch in without_headers.chars() {
+        comment_end = comment_end.or(match ch {
+            '{' => Some('}'),
+            ';' => Some('\n'),
+            _ => None,
+        });
+        if comment_end.is_some() {
+            push_blank(&mut without_comments, ch.encode_utf8(&mut [0; 4]));
+        } else {
+            without_comments.push(ch);
+        }
+        comment_end = comment_end.filter(|end| *end != ch);
+    }
+    // In JSON, everything is between braces.
+    if has_headers || has_numbered_move(&without_comments) {
+        without_comments
+    } else {
+        without_headers
+    }
+}
+
+/// Add as many spaces as `text` has bytes, but keep its line breaks.
+fn push_blank(target: &mut String, text: &str) {
+    target.extend(
+        text.bytes()
+            .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
+    );
+}
+
+// --- Links ---
+
+type FoundLinks = (Vec<(usize, ChessLink)>, Option<LinkParseError>, String);
+
+/// Find the different links to games, the reason why the first other link to Lichess or Chess.com
+/// is none, and the text with all web addresses blanked out.
+fn take_links(text: &str) -> FoundLinks {
+    let is_delimiter = |ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '|' | ','
+            )
+            || matches!(
+                ch,
+                '"' | '\'' | '`' | '\u{ab}' | '\u{bb}' | '\u{2018}'..='\u{201f}'
+            )
+    };
+    let mut links = Vec::new();
+    let mut seen = HashSet::new();
+    let mut first_error = None;
+    let mut rest = String::with_capacity(text.len());
+    for word in text.split_inclusive(is_delimiter) {
+        let Some(start) = address_start(word) else {
+            rest.push_str(word);
+            continue;
+        };
+        let address = word[start..].trim_end_matches(|ch: char| {
+            is_delimiter(ch) || matches!(ch, '.' | ';' | ':' | '!' | '?' | '*' | '_' | '~')
+        });
+        match parse_chess_url(address) {
+            Ok(link) if seen.insert(link.clone()) => links.push((rest.len() + start, link)),
+            Ok(_) | Err(LinkParseError::UnsupportedHost { .. }) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+        rest.push_str(&word[..start]);
+        push_blank(&mut rest, address);
+        rest.push_str(&word[start + address.len()..]);
+    }
+    (links, first_error, rest)
+}
+
+/// Where a web address starts in a word: at `https://`, or at a chess site without it.
+fn address_start(word: &str) -> Option<usize> {
+    if word.contains("://") {
+        let word = word.to_ascii_lowercase();
+        return word.find("https://").or_else(|| word.find("http://"));
+    }
+    let (host, _) = word.split_once('/')?;
+    is_supported_chess_host(&host.to_ascii_lowercase()).then_some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::paste::parse_smart_paste;
+
+    const FEN: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+    const ENDGAME: &str = "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1";
+    const GAME: &str = "[White \"A\"]\n[Black \"B\"]\n\n1. e4 e5 2. Nf3 Nc6 *";
+    const LINK: &str = "https://lichess.org/AbCdEfGh";
+
+    /// Cases of `cases.txt` that later tasks of M22 make work.
+    const NOT_YET: [(&str, &str); 15] = [
+        ("M22.2", "figurine moves"),
+        ("M22.2", "german moves"),
+        ("M22.2", "uci moves"),
+        ("M22.2", "long algebraic"),
+        ("M22.2", "one wrong move in the middle"),
+        ("M22.3", "lichess analysis url with fen"),
+        ("M22.3", "lichess analysis standard url"),
+        ("M22.3", "lichess editor url"),
+        ("M22.3", "chess.com analysis url with fen"),
+        ("M22.3", "lichess puzzle url"),
+        ("M22.3", "lichess broadcast game url"),
+        ("M22.3", "direct image url"),
+        ("M22.4", "path of a pgn file"),
+        ("M22.4", "uri of a pgn file"),
+        ("M22.4", "data image url"),
+    ];
+
+    fn root_fen(game: &GameTree) -> String {
+        let root = game.node(game.root()).expect("root");
+        root.position().to_fen()
+    }
+
+    fn plies(game: &GameTree) -> usize {
+        game.main_line_len() - 1
+    }
+
+    /// What a text opens, in the words of `cases.txt`, and the first position of it.
+    fn outcome(text: &str) -> (String, String) {
+        let one_game = |game: &GameTree| {
+            let result = match (game.root_fen().is_some(), plies(game)) {
+                (true, 0) => "position".to_owned(),
+                (true, 1) => "position, 1 ply".to_owned(),
+                (_, plies) => format!("{plies} plies"),
+            };
+            (result, root_fen(game))
+        };
+        match parse_smart_paste(text) {
+            Ok(ParsedPaste::Fen(game)) => one_game(&game),
+            Ok(ParsedPaste::Position(position)) => one_game(&position.tree),
+            Ok(ParsedPaste::Pgn(pgn)) => {
+                assert_eq!(pgn.skipped, None, "{text}");
+                match pgn.games.as_slice() {
+                    [game] => one_game(game),
+                    games => (format!("{} games", games.len()), root_fen(&games[0])),
+                }
+            }
+            Ok(ParsedPaste::Link(link)) => ("link".to_owned(), link.to_string()),
+            Ok(ParsedPaste::ImageFile(_)) => ("image".to_owned(), String::new()),
+            Ok(ParsedPaste::List(list)) => {
+                let describe = |item: &PastedItem| match item {
+                    PastedItem::Position(position) => ("positions", one_game(&position.tree).1),
+                    PastedItem::Link(link) => ("links", link.to_string()),
+                };
+                let (kind, first) = describe(&list.items[0]);
+                let is_mixed = list.items.iter().any(|item| describe(item).0 != kind);
+                let kind = if is_mixed { "finds" } else { kind };
+                (format!("{} {kind}", list.items.len()), first)
+            }
+            Err(error) => ("message".to_owned(), error.to_string()),
+        }
+    }
+
+    #[test]
+    fn opens_the_texts_that_people_copy() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/paste/cases.txt");
+        let cases = std::fs::read_to_string(path).expect("cases");
+        let cases = cases.replace("\r\n", "\n");
+        let mut names = HashSet::new();
+        for case in cases.split("\n=====\n") {
+            let (head, text) = case.split_once('\n').expect("text");
+            let (name, expected) = head.split_once(" -> ").expect("expected result");
+            assert!(names.insert(name.to_owned()), "{name} is there twice");
+            let (result, first) = outcome(text);
+            if let Some((task, _)) = NOT_YET.iter().find(|(_, later)| *later == name) {
+                assert_ne!(result, expected, "{name} works: remove it from {task}");
+                continue;
+            }
+            assert_eq!(result, expected, "{name}: {first}");
+            let placement = match name {
+                _ if !expected.contains("position") => continue,
+                "ascii board stockfish style" | "unicode board" => {
+                    "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq"
+                }
+                "piece list" => "3q2k1/5ppp/8/8/8/8/5PPP/3Q1RK1 w -",
+                _ => "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq",
+            };
+            assert!(first.starts_with(placement), "{name}: {first}");
+        }
+        assert_eq!(names.len(), 42);
+        for (_, name) in NOT_YET {
+            assert!(names.contains(name), "{name} is no case");
+        }
+    }
+
+    #[test]
+    fn games_go_before_what_they_mention_and_positions_before_mentioned_moves() {
+        let commented = format!("1. e4 {{ see {LINK} or {FEN} }} e5 2. Nf3 Nc6");
+        let with_site = GAME.replace("[White", &format!("[Site \"{LINK}\"]\n[White"));
+        let damaged = with_site.replace("Nc6", "Qh4 3. Qh8");
+        for (text, expected, first) in [
+            (commented.clone(), "4 plies", None),
+            (format!("{commented} ({LINK})"), "4 plies", None),
+            (with_site.clone(), "4 plies", None),
+            // A game that cannot be read does not make its notes a find.
+            (damaged, "message", Some("Qh8")),
+            (
+                format!("1. e4 {{ {LINK} }} Qh8 ; {FEN}"),
+                "message",
+                Some("Qh8"),
+            ),
+            // The text around a game, also when it is copied from a mail or a chat.
+            (
+                format!("Here is my game, Bob:\n\n{GAME}\n\nWhat do you think?"),
+                "4 plies",
+                None,
+            ),
+            (format!("Hi!\n{GAME}\n\nThanks, Bob"), "4 plies", None),
+            (
+                format!("> Look\n>\n> {}\n\nNice!", GAME.replace('\n', "\n> ")),
+                "4 plies",
+                None,
+            ),
+            (
+                format!("```pgn\n{GAME}\n```\nand\n```\n{GAME}\n```"),
+                "2 games",
+                None,
+            ),
+            (format!("My game was {LINK}\n\n{GAME}"), "4 plies", None),
+            // Moves that are only mentioned.
+            (
+                format!("See {LINK} after e4 it was crazy"),
+                "link",
+                Some("AbCdEfGh"),
+            ),
+            (
+                format!("What about {FEN} and then a3?"),
+                "position",
+                Some(FEN),
+            ),
+            (format!("{ENDGAME}\n\n1. e4"), "position", Some(ENDGAME)),
+            (
+                "we played e4 e5 Nf3 and he resigned".to_owned(),
+                "3 plies",
+                None,
+            ),
+            // JSON is no comment.
+            (
+                format!("{{\"id\": 5, \"fen\": \"{FEN}\"}}"),
+                "position",
+                Some(FEN),
+            ),
+        ] {
+            let (result, found) = outcome(&text);
+            assert_eq!(result, expected, "{text}: {found}");
+            if let Some(first) = first {
+                assert!(found.contains(first), "{text}: {found}");
+            }
+        }
+    }
+
+    #[test]
+    fn finds_links_in_other_text() {
+        for text in [
+            format!("[my game]({LINK})"),
+            format!("**{LINK}**, wow"),
+            format!("<{LINK}>."),
+            format!("Look:{LINK}!"),
+            format!("{LINK}/black#12 and again {LINK}"),
+            format!("{{\"url\":\"{}\"}}", LINK.replace('/', "\\/")),
+            "on lichess.org/AbCdEfGh.".to_owned(),
+            format!("https://example.org/{FEN} and {LINK}"),
+        ] {
+            let expected = ("link".to_owned(), "Lichess game AbCdEfGh".to_owned());
+            assert_eq!(outcome(&text), expected, "{text}");
+        }
+        assert_eq!(outcome(&format!("{LINK}\n{FEN}\n{ENDGAME}")).0, "3 finds");
+        assert_eq!(
+            outcome(&format!("{FEN} {LINK}")),
+            ("2 finds".to_owned(), FEN.to_owned())
+        );
+
+        // Another page of a known site is worth a specific message, other sites are not.
+        let (result, message) = outcome("Look at https://lichess.org/training please");
+        assert_eq!(result, "message");
+        assert!(message.contains("training"), "{message}");
+        let other = parse_smart_paste("Look at https://example.org/training please");
+        assert_eq!(other, Err(PasteError::NoChess));
+    }
+
+    #[test]
+    fn long_lists_of_links_are_cut() {
+        let links: String = (0..MAX_PASTED_LINKS + 5)
+            .map(|n| format!("https://lichess.org/AbCdEf{n:02}\n"))
+            .collect();
+        let Ok(ParsedPaste::List(list)) = parse_smart_paste(&format!("{links}{FEN}")) else {
+            panic!("a list");
+        };
+        assert_eq!(list.items.len(), MAX_PASTED_LINKS + 1);
+        assert!(matches!(list.items.last(), Some(PastedItem::Position(_))));
+        assert_eq!(list.links_left_out, 5);
+    }
+
+    #[test]
+    fn text_without_chess_fails_with_one_message() {
+        for text in [
+            "What do you think?",
+            "* milk\n* eggs",
+            "Meeting at 10:30, room 5/6. Agenda:\n1. Budget\n2. Plan",
+            "{\"name\": \"value\", \"list\": [1, 2, 3]}",
+            "fn main() { println!(\"hi\"); }",
+            "https://example.org and more",
+            "a | b | c\n--|---|--\n1 | 2 | 3",
+        ] {
+            assert_eq!(parse_smart_paste(text), Err(PasteError::NoChess), "{text}");
+        }
+        // But a new game, as Luft copies it, can be pasted.
+        for text in ["*", "{ Only a comment } *"] {
+            assert!(
+                matches!(parse_smart_paste(text), Ok(ParsedPaste::Pgn(_))),
+                "{text}"
+            );
+        }
+        // A damaged FEN and an illegal move are named.
+        for (text, part) in [
+            (
+                "My FEN is rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP w KQkq - 0 1",
+                "8 ranks",
+            ),
+            ("8/8/8/8/8/8/4P3/4K3 w - - 0 1", "Black is missing a king"),
+            ("e4 e5 Qh8", "Qh8"),
+        ] {
+            let message = parse_smart_paste(text).expect_err(text).to_string();
+            assert!(message.contains(part), "{text}: {message}");
+        }
+    }
+}

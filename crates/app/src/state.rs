@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use luft_core::{
-    CastlingMode, Color, CoreError, GameNode, GameTree, Move, NodeAnnotations, NodeId, ParsedGames,
-    PositionState, Role, SkippedGames, Square, has_auto_annotations, strip_auto_annotations,
+    CastlingMode, Color, CoreError, FoundPosition, GameNode, GameTree, Move, NodeAnnotations,
+    NodeId, ParsedGames, PositionState, Role, SkippedGames, Square, has_auto_annotations,
+    strip_auto_annotations,
 };
 use luft_engine::BatchPositionResult;
 use luft_vision::{BoardOrientation, BoardRect, RecognitionResult, RgbaImage};
@@ -23,10 +24,12 @@ use crate::file_io::PathPickTarget;
 use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGame};
 use crate::link_fetch::FetchedLink;
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::link_list::LinkList;
 use crate::paste::{ParsedPaste, parse_smart_paste};
 use crate::pgn_store::{PgnStore, SaveToken};
 use crate::preferences::PreferenceUpdate;
 use crate::retry::{AnalysedLine, AnalysedLines, RetrySession, RetryUnavailable};
+use crate::text_search::PastedItem;
 use crate::vision_worker::{
     VisionImageSource, format_fast_paste_summary, format_recognition_summary,
 };
@@ -125,6 +128,8 @@ pub enum Effect {
     ShowLinkImportError(String),
     /// Fetch a validated Lichess or Chess.com link off the UI thread.
     FetchLink(ChessLink),
+    /// Fetch several links from one pasted text, one after the other, off the UI thread.
+    FetchLinkList(LinkList),
     /// Cancel/ignore any in-flight background link import and hide progress feedback.
     CancelLinkImport,
     /// Request cancellation of any active whole-game batch analysis.
@@ -860,6 +865,7 @@ impl AppState {
             Action::ImportLink(raw) => self.import_link(&raw),
             Action::CancelLinkImport => vec![Effect::CancelLinkImport],
             Action::LinkImported(fetched) => self.load_imported_link(fetched),
+            Action::LinkListImported(list) => self.load_link_list(list),
             Action::LinkImportFailed(msg) => vec![Effect::ShowError(msg)],
 
             Action::ClickSquare(square) => self.click_square(square),
@@ -1802,38 +1808,73 @@ impl AppState {
                 effects
             }
             Ok(ParsedPaste::Pgn(ParsedGames { games, skipped })) => {
-                let Some(store) = PgnStore::from_games(games, None) else {
-                    return vec![Effect::ShowError("PGN contains no games".to_string())];
+                let status = match games.len() {
+                    1 => "Pasted PGN".to_string(),
+                    count => format!("Pasted PGN ({count} games)"),
                 };
-                let multi = store.is_multi_game();
-                let count = store.len();
-                self.install_store(store);
-                self.reset_transient_search();
-                self.selected_square = None;
-                self.pending_promotion = None;
-                self.game_picker_open = multi;
-                self.game_analysis_open = false;
-                self.link_import_open = false;
-
-                let status = if multi {
-                    format!("Pasted PGN ({count} games)")
-                } else {
-                    "Pasted PGN".to_string()
+                self.load_pasted_games(games, loaded_message(status, skipped.as_ref()))
+            }
+            Ok(ParsedPaste::Position(position)) => {
+                let message = pasted_positions_message(std::slice::from_ref(&position));
+                self.load_pasted_games(vec![position.tree], message)
+            }
+            Ok(ParsedPaste::List(list)) => {
+                let positions: Option<Vec<_>> = list
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        PastedItem::Position(position) => Some(position.clone()),
+                        PastedItem::Link(_) => None,
+                    })
+                    .collect();
+                let Some(positions) = positions else {
+                    return vec![Effect::FetchLinkList(LinkList::new(list))];
                 };
-                vec![
-                    Effect::GameReplaced,
-                    Effect::PositionChanged(self.current),
-                    Effect::SyncBoard,
-                    Effect::SyncMoveList,
-                    Effect::SyncGamePicker,
-                    Effect::SyncWindowTitle,
-                    loaded_message(status, skipped.as_ref()),
-                ]
+                let message = pasted_positions_message(&positions);
+                let trees = positions.into_iter().map(|position| position.tree);
+                self.load_pasted_games(trees.collect(), message)
             }
             Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
             Ok(ParsedPaste::ImageFile(path)) => vec![Effect::RecognizeImageFile(path)],
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
+    }
+
+    /// Load games that belong to no file, and open the game picker if there are several.
+    fn load_pasted_games(&mut self, games: Vec<GameTree>, message: Effect) -> Vec<Effect> {
+        let Some(store) = PgnStore::from_games(games, None) else {
+            return vec![Effect::ShowError("PGN contains no games".to_string())];
+        };
+        let multi = store.is_multi_game();
+        self.install_store(store);
+        self.reset_transient_search();
+        self.selected_square = None;
+        self.pending_promotion = None;
+        self.game_picker_open = multi;
+        self.game_analysis_open = false;
+        self.link_import_open = false;
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncGamePicker,
+            Effect::SyncWindowTitle,
+            message,
+        ]
+    }
+
+    fn load_link_list(&mut self, list: LinkList) -> Vec<Effect> {
+        let (games, contents, missing, skipped) = list.finish();
+        if games.is_empty() {
+            return vec![Effect::ShowError(missing.unwrap_or_default())];
+        }
+        let status = format!("Imported {contents}");
+        let message = match missing {
+            None => loaded_message(status, skipped.as_ref()),
+            Some(missing) => Effect::ShowError(format!("{status} — {missing}")),
+        };
+        self.load_pasted_games(games, message)
     }
 
     fn import_link(&mut self, raw: &str) -> Vec<Effect> {
@@ -2330,6 +2371,25 @@ fn loaded_message(status: String, skipped: Option<&SkippedGames>) -> Effect {
             "{status} — skipped {count} unreadable games (first: {first_error})"
         )),
     }
+}
+
+/// Status for positions found in a text, which also says what the text does not tell.
+fn pasted_positions_message(positions: &[FoundPosition]) -> Effect {
+    let status = match positions.len() {
+        1 => "Pasted position".to_owned(),
+        count => format!("Pasted {count} positions"),
+    };
+    if let Some(uci) = positions.iter().find_map(|p| p.illegal_move.as_ref()) {
+        return Effect::ShowError(format!("{status} — stopped at {uci}: not a legal move"));
+    }
+    let assumed = positions.iter().filter(|p| p.turn_assumed).count();
+    Effect::ShowStatus(if assumed == 0 {
+        status
+    } else if assumed == positions.len() {
+        format!("{status} — side to move not given, assuming White")
+    } else {
+        format!("{status} — side to move not given for {assumed} of them, assuming White")
+    })
 }
 
 fn format_link_parse_error(err: &LinkParseError) -> String {
@@ -4242,6 +4302,47 @@ mod tests {
         assert_eq!(state.game_count(), 2);
         assert_eq!(state.store().file_path(), None);
         assert!(state.game_picker_open());
+    }
+
+    #[test]
+    fn pasted_text_opens_its_positions_and_says_what_is_missing() {
+        let mut state = AppState::new();
+        let mut paste = |text: &str| {
+            let effects = state.apply(Action::ApplySmartPaste(text.to_owned()));
+            assert!(effects.contains(&Effect::GameReplaced), "{text}");
+            let titles: Vec<_> = state.store().summaries();
+            let titles: Vec<_> = titles.into_iter().map(|game| game.title).collect();
+            assert_eq!(state.game_picker_open(), titles.len() > 1);
+            (effects.last().cloned(), titles)
+        };
+        let status = |message: &str| Some(Effect::ShowStatus(message.to_owned()));
+        const KINGS: &str = "8/8/8/4k3/8/8/4P3/4K3";
+
+        let (message, titles) = paste(&format!("Look: {KINGS} b - - 0 1"));
+        assert_eq!(message, status("Pasted position"));
+        assert_eq!(titles, ["Position 1, Black to move"]);
+        let (message, _) = paste(KINGS);
+        assert_eq!(
+            message,
+            status("Pasted position — side to move not given, assuming White")
+        );
+        let (message, titles) = paste(&format!("{KINGS} b\n{}\n", KINGS.replace("4P3", "3P4")));
+        assert_eq!(
+            message,
+            status("Pasted 2 positions — side to move not given for 1 of them, assuming White")
+        );
+        assert_eq!(
+            titles,
+            ["Position 1, Black to move", "Position 2, White to move"]
+        );
+        let (message, titles) = paste("position startpos moves e2e4 e2e4");
+        assert_eq!(
+            message,
+            Some(Effect::ShowError(
+                "Pasted position — stopped at e2e4: not a legal move".to_owned()
+            ))
+        );
+        assert_eq!(titles, ["Game 1"]);
     }
 
     #[test]

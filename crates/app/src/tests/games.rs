@@ -237,6 +237,7 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
         request_id: req5,
         link: link5,
         error: "Lichess game Missing1 was not found (it may be private or deleted) — paste the PGN instead".to_string(),
+        site_unavailable: false,
     });
     controller.borrow_mut().poll_link_import(&window);
     assert!(!window.get_link_import_running());
@@ -247,6 +248,99 @@ fn headless_link_import_via_smart_paste_and_file_menu_dialog() {
             .as_str()
             .contains("paste the PGN instead")
     );
+
+    // 7. Links and positions in one text: the links are fetched one after the other, and a link
+    // that fails is named. Everything else opens as one list in the order of the text.
+    let before = controller.borrow().state.tree().to_pgn();
+    *clipboard_content.borrow_mut() = Some(
+        "1) https://lichess.org/AAAAAAAA\n2) 8/8/8/4k3/8/8/4P3/4K3 b - - 0 1\n\
+         3) https://lichess.org/BBBBBBBB\n4) https://lichess.org/study/CCCCCCCC/DDDDDDDD"
+            .to_string(),
+    );
+    window.invoke_menu_action("smart-paste".into());
+    let load = |pgn: &str, initial_game_index: usize| {
+        let (request_id, link) = link_requests.borrow().last().expect("request").clone();
+        link_events.borrow_mut().push(LinkImportEvent::Loaded {
+            request_id,
+            result: luft::FetchedLink {
+                link,
+                games: luft_core::parse_pgn_games(pgn).expect("games"),
+                skipped: None,
+                initial_game_index,
+            },
+        });
+        controller.borrow_mut().poll_link_import(&window);
+    };
+    let fail = |site_unavailable: bool| {
+        let (request_id, link) = link_requests.borrow().last().expect("request").clone();
+        link_events.borrow_mut().push(LinkImportEvent::Failed {
+            request_id,
+            link,
+            error: "Not found".to_string(),
+            site_unavailable,
+        });
+        controller.borrow_mut().poll_link_import(&window);
+    };
+    assert_eq!(link_requests.borrow().len(), 6);
+    assert_eq!(
+        window.get_link_import_status().as_str(),
+        "Link 1 of 3: Fetching Lichess game AAAAAAAA..."
+    );
+    load("[White \"A\"]\n[Black \"B\"]\n\n1. e4 *", 0);
+    assert_eq!(link_requests.borrow().len(), 7);
+    assert!(window.get_link_import_running());
+    assert_eq!(controller.borrow().state.tree().to_pgn(), before);
+    link_events.borrow_mut().push(LinkImportEvent::Progress {
+        request_id: link_requests.borrow()[6].0,
+        message: "Still waiting...".to_string(),
+    });
+    controller.borrow_mut().poll_link_import(&window);
+    assert_eq!(
+        window.get_link_import_status().as_str(),
+        "Link 2 of 3: Still waiting..."
+    );
+    fail(false);
+    // Of a study chapter, only this chapter is part of the list.
+    load(
+        "[Event \"One\"]\n\n1. c4 *\n\n[Event \"Two\"]\n\n1. d4 *",
+        1,
+    );
+    assert!(!window.get_link_import_running());
+    assert!(window.get_game_picker_open());
+    let titles = || -> Vec<String> {
+        let items = window.get_game_picker_items();
+        items.iter().map(|item| item.title.to_string()).collect()
+    };
+    assert_eq!(titles(), ["A vs B", "Position 2, Black to move", "Two"]);
+    assert!(window.get_status_banner_is_error());
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "Imported 2 games from 2 links and 1 position — 1 of 3 links failed: Not found"
+    );
+    window.invoke_game_picker_closed();
+
+    // All of it is one step to undo.
+    window.invoke_menu_action("undo".into());
+    assert_eq!(controller.borrow().state.tree().to_pgn(), before);
+
+    // 8. When the site does not answer, the other links are not tried, and nothing is replaced
+    // without a game. Cancelling stops the whole list.
+    let two_links = "https://lichess.org/AAAAAAAA https://lichess.org/BBBBBBBB";
+    *clipboard_content.borrow_mut() = Some(two_links.to_string());
+    window.invoke_menu_action("smart-paste".into());
+    fail(true);
+    assert_eq!(link_requests.borrow().len(), 9);
+    assert!(!window.get_link_import_running());
+    assert_eq!(
+        window.get_status_banner_text().as_str(),
+        "2 of 2 links failed: Not found"
+    );
+    window.invoke_menu_action("smart-paste".into());
+    window.invoke_link_import_cancelled();
+    load("1. g4 *", 0);
+    assert_eq!(link_requests.borrow().len(), 10);
+    assert!(!window.get_link_import_running());
+    assert_eq!(controller.borrow().state.tree().to_pgn(), before);
 }
 
 #[test]

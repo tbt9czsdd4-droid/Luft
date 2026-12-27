@@ -5,7 +5,7 @@
 //! row-major order) into a [`RecognitionResult`] containing a ready-to-edit
 //! [`PositionDraft`], orientation diagnostics, and per-square confidence/repair flags.
 
-use luft_core::{CastlingSide, Color, File, PositionDraft, Rank, Square};
+use luft_core::{Color, File, PositionDraft, Rank, Square};
 
 use crate::VisionError;
 use crate::classify::{BoardClassification, PieceClass, PieceClassifier, SquarePredictions};
@@ -244,7 +244,7 @@ pub fn postprocess_classification_with_options(
     }
 
     let side_to_move = deduce_side_to_move(&mut draft, white_king_sq, black_king_sq);
-    enable_available_standard_castling(&mut draft);
+    draft.enable_available_castling();
 
     // Assemble per-square recognition metadata.
     let threshold = options.low_confidence_threshold.clamp(0.0, 1.0);
@@ -673,15 +673,6 @@ fn deduce_side_to_move(
         (true, true) => {
             draft.set_turn(Color::White);
             SideToMoveInference::BothKingsInCheck
-        }
-    }
-}
-
-/// Enable every Standard castling right whose king and rook currently occupy their home squares.
-fn enable_available_standard_castling(draft: &mut PositionDraft) {
-    for color in [Color::White, Color::Black] {
-        for side in [CastlingSide::KingSide, CastlingSide::QueenSide] {
-            let _ = draft.set_standard_castling(color, side, true);
         }
     }
 }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use luft::{
-    Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, PathPickTarget, PreferenceUpdate,
-    UciOptionValue, parse_chess_url, parse_smart_paste,
+    Action, ChessLink, FileIoEvent, GamePicker, LinkImportEvent, LinkList, PathPickTarget,
+    PreferenceUpdate, UciOptionValue, parse_chess_url, parse_smart_paste,
 };
 use slint::{Model, SharedString};
 
@@ -147,16 +147,47 @@ impl UiController {
         }
     }
 
-    pub(super) fn start_link_import(&mut self, link: ChessLink, window: &MainWindow) {
-        let initial_status = format!("Fetching {link}...");
+    pub(super) fn start_link_import(
+        &mut self,
+        link: ChessLink,
+        list: Option<LinkList>,
+        window: &MainWindow,
+    ) {
+        let message = format!("Fetching {link}...");
+        let status = match &list {
+            Some(list) => list.progress(&message),
+            None => message,
+        };
         let request_id = self.link_import.submit(link);
         self.active_link_import = Some(ActiveLinkImport {
             request_id,
-            status: initial_status,
+            status,
+            list,
         });
         self.clear_banner(window);
         self.sync_link_import_progress(window);
         self.sync_background_poll_timer();
+    }
+
+    /// Fetch the next link of the list, or load the list when there is none left.
+    pub(super) fn continue_link_list(&mut self, mut list: LinkList, window: &MainWindow) {
+        match list.next_link() {
+            Some(link) => self.start_link_import(link, Some(list), window),
+            None => self.dispatch(window, Action::LinkListImported(list)),
+        }
+    }
+
+    /// Take the finished import, unless it was cancelled or replaced meanwhile.
+    fn take_link_import(
+        &mut self,
+        request_id: u64,
+        window: &MainWindow,
+    ) -> Option<ActiveLinkImport> {
+        let finished = self
+            .active_link_import
+            .take_if(|active| active.request_id == request_id)?;
+        self.sync_link_import_progress(window);
+        Some(finished)
     }
 
     pub(super) fn cancel_link_import(&mut self, window: &MainWindow) {
@@ -178,31 +209,37 @@ impl UiController {
                     if let Some(active) = &mut self.active_link_import
                         && active.request_id == request_id
                     {
-                        active.status = message;
+                        active.status = match &active.list {
+                            Some(list) => list.progress(&message),
+                            None => message,
+                        };
                         self.sync_link_import_progress(window);
                     }
                 }
                 LinkImportEvent::Loaded { request_id, result } => {
-                    if self
-                        .active_link_import
-                        .as_ref()
-                        .is_some_and(|active| active.request_id == request_id)
-                    {
-                        self.active_link_import = None;
-                        self.sync_link_import_progress(window);
+                    let Some(finished) = self.take_link_import(request_id, window) else {
+                        continue;
+                    };
+                    if let Some(mut list) = finished.list {
+                        list.add(result);
+                        self.continue_link_list(list, window);
+                    } else {
                         self.dispatch(window, Action::LinkImported(result));
                     }
                 }
                 LinkImportEvent::Failed {
-                    request_id, error, ..
+                    request_id,
+                    error,
+                    site_unavailable,
+                    ..
                 } => {
-                    if self
-                        .active_link_import
-                        .as_ref()
-                        .is_some_and(|active| active.request_id == request_id)
-                    {
-                        self.active_link_import = None;
-                        self.sync_link_import_progress(window);
+                    let Some(finished) = self.take_link_import(request_id, window) else {
+                        continue;
+                    };
+                    if let Some(mut list) = finished.list {
+                        list.fail(error, site_unavailable);
+                        self.continue_link_list(list, window);
+                    } else {
                         self.dispatch(window, Action::LinkImportFailed(error));
                     }
                 }

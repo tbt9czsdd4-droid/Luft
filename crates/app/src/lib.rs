@@ -28,6 +28,7 @@ pub mod history;
 pub mod keymap;
 pub mod link_fetch;
 pub mod link_import;
+pub mod link_list;
 pub mod menu;
 pub mod movelist;
 pub mod paste;
@@ -38,6 +39,7 @@ pub mod preview;
 pub mod repaint;
 pub mod retry;
 pub mod state;
+pub mod text_search;
 pub mod themes;
 pub mod vision_worker;
 
@@ -131,6 +133,7 @@ pub use link_fetch::{
     lichess_game_export_url, lichess_study_export_url, parse_chesscom_callback_json,
 };
 pub use link_import::{ChessComGameKind, ChessLink, LinkParseError, parse_chess_url};
+pub use link_list::LinkList;
 pub use menu::{
     AnalysisContextCommand, Menu, MenuEntry, MenuGroup, MoveContextCommand, MoveContextMenuState,
     Submenu, menu_bar, project_move_context_menu,
@@ -163,6 +166,7 @@ pub use retry::{
     RetryUnavailable, analysed_lines, project_retry_card,
 };
 pub use state::{AppState, ClosePrompt, Effect, PendingPromotion, is_navigation_note};
+pub use text_search::{MAX_PASTED_LINKS, PastedItem, PastedList};
 pub use themes::{
     AssetRoots, AssetSource, BOARD_THEME_SCHEMA_VERSION, BoardTheme, DEFAULT_BOARD_THEME,
     DEFAULT_PIECE_SET, DEFAULT_VISION_MODEL_FILENAME, FEATURED_BOARD_THEMES, PIECE_CODES, PieceSet,

@@ -18,7 +18,7 @@ use luft::{
     ChessLink, ConfigStore, EngineFinder, EngineIoLog, EngineLogFilter, EngineProbeEvent,
     EngineProbeKey, EngineProbeWorker, EngineProfile, EngineSearchResult, EngineSession,
     EvalGraphView, FileIoEvent, FileIoRequest, FileIoWorker, FoundEngine, GameAnalysisForm,
-    GamePicker, Keymap, KnownEngine, LineHover, LinkImportEvent, LinkImportWorker,
+    GamePicker, Keymap, KnownEngine, LineHover, LinkImportEvent, LinkImportWorker, LinkList,
     MAX_ANIMATED_PIECES, MoveListView, PieceSet, RepaintThrottle, SuggestedSettings, VisionEvent,
     VisionRequest, VisionWorker, WindowConfig, WindowLayout, parse_startup_args,
     resolve_board_theme,
@@ -209,6 +209,8 @@ impl LinkImportSink for LinkImportWorker {
 struct ActiveLinkImport {
     request_id: u64,
     status: String,
+    /// The list that the link belongs to, if a pasted text has several.
+    list: Option<LinkList>,
 }
 
 /// Non-blocking offline board-vision driver abstracted for deterministic headless testing.

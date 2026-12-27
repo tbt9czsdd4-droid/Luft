@@ -4,13 +4,15 @@
 //! a Standard or Chess960 FEN position, a single-/multi-game PGN, or a local image
 //! file path / `file://` URI (PNG/JPEG/WebP), returning specific diagnostics (and
 //! suggesting PGN paste for unsupported URLs) when input cannot be imported.
+//! Anything else is searched for chess in `text_search.rs`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use luft_core::{CastlingMode, GameTree, ParsedGames, parse_pgn_bytes};
+use luft_core::{CastlingMode, FoundPosition, GameTree, ParsedGames};
 
 use crate::link_import::{ChessLink, LinkParseError, parse_chess_url};
+use crate::text_search::{PastedList, search_text};
 
 /// Supported raster image extensions for local file / `file://` Smart Paste and image import.
 pub const SUPPORTED_IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -26,6 +28,10 @@ pub enum ParsedPaste {
     Link(ChessLink),
     /// A local PNG/JPEG/WebP image file path (or decoded `file://` URI) for offline board vision.
     ImageFile(PathBuf),
+    /// The only position in a longer text, or one that is not written as a complete FEN.
+    Position(FoundPosition),
+    /// Several positions and links in one text.
+    List(PastedList),
 }
 
 /// User-facing error when clipboard text cannot be imported by Smart Paste.
@@ -34,7 +40,9 @@ pub enum PasteError {
     Empty,
     InvalidFen(String),
     InvalidLink(LinkParseError),
+    /// There is a game, but it cannot be read.
     Unrecognized(String),
+    NoChess,
 }
 
 impl fmt::Display for PasteError {
@@ -56,6 +64,9 @@ impl fmt::Display for PasteError {
                     "Clipboard does not contain a valid FEN, PGN, game URL, or image ({detail})"
                 )
             }
+            Self::NoChess => {
+                f.write_str("Clipboard does not contain a FEN, PGN, game URL, or image")
+            }
         }
     }
 }
@@ -71,6 +82,7 @@ impl std::error::Error for PasteError {}
 ///    with 5+ slashes are never misclassified as malformed FENs)
 /// 3. Standard or Chess960 FEN
 /// 4. Single- or multi-game PGN
+/// 5. Positions, links, and moves anywhere in the text
 pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
     let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
@@ -87,20 +99,18 @@ pub fn parse_smart_paste(input: &str) -> Result<ParsedPaste, PasteError> {
         return Ok(ParsedPaste::ImageFile(image_path));
     }
 
+    let mut fen_error = None;
     if looks_like_fen(trimmed) {
-        return match GameTree::from_fen(trimmed, CastlingMode::Standard) {
-            Ok(tree) => Ok(ParsedPaste::Fen(tree)),
-            Err(std_err) => match GameTree::from_fen(trimmed, CastlingMode::Chess960) {
-                Ok(tree) => Ok(ParsedPaste::Fen(tree)),
-                Err(_) => Err(PasteError::InvalidFen(std_err.to_string())),
-            },
-        };
+        match GameTree::from_fen(trimmed, CastlingMode::Standard) {
+            Ok(tree) => return Ok(ParsedPaste::Fen(tree)),
+            Err(error) => fen_error = Some(PasteError::InvalidFen(error.to_string())),
+        }
+        if let Ok(tree) = GameTree::from_fen(trimmed, CastlingMode::Chess960) {
+            return Ok(ParsedPaste::Fen(tree));
+        }
     }
 
-    match parse_pgn_bytes(trimmed.as_bytes()) {
-        Ok(parsed) => Ok(ParsedPaste::Pgn(parsed)),
-        Err(err) => Err(PasteError::Unrecognized(err.to_string())),
-    }
+    search_text(trimmed).map_err(|error| fen_error.unwrap_or(error))
 }
 
 /// True if `path` ends with one of [`SUPPORTED_IMAGE_EXTENSIONS`] (case-insensitive).
@@ -316,7 +326,7 @@ fn extract_host(after_scheme: &str) -> &str {
         .trim_end_matches('.')
 }
 
-fn is_supported_chess_host(host: &str) -> bool {
+pub(crate) fn is_supported_chess_host(host: &str) -> bool {
     host == "lichess.org"
         || host.ends_with(".lichess.org")
         || host == "chess.com"
@@ -547,7 +557,7 @@ mod tests {
         assert_eq!(parse_smart_paste("\u{feff}  "), Err(PasteError::Empty));
 
         let err = parse_smart_paste("just some random notes").expect_err("garbage must fail");
-        assert!(matches!(err, PasteError::Unrecognized(_)));
+        assert_eq!(err, PasteError::NoChess);
         assert!(err.to_string().contains("FEN, PGN, game URL, or image"));
     }
 }
