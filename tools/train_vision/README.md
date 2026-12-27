@@ -80,7 +80,7 @@ pictures are always the same; they and `results.tsv`, with one line per picture,
 where a check or the marked last move gives the side to move, and "told, wrong" how often that was
 wrong; it should stay 0. `--final` measures the piece sets that are kept back until the work on a
 model is finished: do not use it to choose between models. It was measured after M22.8, so the next
-model needs other sets for this.
+model needs other sets for this: `TEST_DATA.md` describes them.
 
 Own screenshots are included if `~/Pictures/luft-screenshots` (or `--real FOLDER`) has a
 `positions.txt` with lines such as `file.png: FEN`, `file.png#2: FEN` for a second board, or

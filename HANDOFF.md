@@ -1,9 +1,9 @@
 # Handoff: 2026-12-27, M22.8 done
 
 ## Next task
-**First ask the user:** with piece sets that nobody had looked at (final group), only 71.9% of the boards are fully right, and 11 wrong ones are rated sure. Add a task "more piece shapes and new test sets"? Proposed: before M22.10, which needs a trustworthy "sure". The final group is used up.
+**M22.9** (several boards in one picture) in `ROADMAP.md`: show the user a picture of the list before building it.
 
-Otherwise **M22.9** (several boards in one picture) in `ROADMAP.md`: show the user a picture of the list before building it.
+After that M22.11 (new test sets), M22.12 (more varied training pieces), and then M22.10. The data for M22.11 may be collected in parallel by another agent: `tools/train_vision/TEST_DATA.md`, stored in `~/Pictures/luft-test-sets`. Do not look at it or measure it before M22.11.
 
 **For M22.10:** covered or cut boards are rated sure more often than before (59 of 232, was 41). Details: M22.8 in `DECISIONS.md`.
 
