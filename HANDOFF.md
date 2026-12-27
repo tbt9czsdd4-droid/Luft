@@ -1,25 +1,24 @@
-# Handoff: 2026-12-27, M22.9 done
+# Handoff: 2026-12-27, M22.11 done
 
 ## Next task
-**M22.11** (new test sets) in `ROADMAP.md`. The data is in `~/Pictures/luft-test-sets` (`SUMMARY.md`; rules in `tools/train_vision/TEST_DATA.md`): private, never for training or the repository, and not scored in M22.11. Do not describe which sets look difficult.
+**M22.12** (more varied training pieces) in `ROADMAP.md`. Then M22.10.
 
-After that M22.12 (more varied training pieces) and then M22.10.
+- **Start values** (weights of M22.8): `target/vision-test/m22.11.txt`. `choosing` 84.8%, so more than 88.8% is needed; trained sets 98.0%; real screenshots 51 of 52; wrong but rated sure: 14 for `choosing`, 1 drawn page.
+- The new final group (`~/Pictures/luft-test-sets`) is private and not scored. Whoever trains must not look at it or at `target/vision-test/final`. Never train with it or `choosing`. Run `--final` only once, at the end, with the old and the new weights.
+- Start `board_test.py` only with `uv run tools/train_vision/board_test.py` (one minute), not with the Python of the training, which draws other pictures (M22.11 in `DECISIONS.md`).
+- Training: `train.py` (26 minutes, 41 GB of disk space), then `train_boards.py` (5 minutes); see `tools/train_vision/README.md`.
+- In the board test, "told, wrong" (side to move) must stay 0.
 
-The user checked M22.9 by eye on 2026-12-27: everything passed.
+**For M22.10:** covered or cut boards are rated sure too often (79 of 336). See M22.8 in `DECISIONS.md`.
 
-**For M22.10:** covered or cut boards are rated sure more often than before (59 of 232, was 41). Details: M22.8 in `DECISIONS.md`.
-
-**Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up at the release offer in M22.10. Then, each after a yes:
+**Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up in M22.10. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
 2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip`.
 3. After CI and the Windows check, push the tag.
 
 ## State
-- M22.1 to M22.9 are committed but not pushed.
-- `uv run tools/train_vision/board_test.py` measures whole boards in 40 s; last output: `target/vision-test/m22.9.txt`. Never use `--final` to choose between models, and never train with `choosing` or `final`.
-- Training: `train.py` (26 minutes, 41 GB of disk space), then `train_boards.py` (5 minutes); see `tools/train_vision/README.md`.
-- In the board test, "told, wrong" (side to move, M22.6) must stay 0.
-- Tests: 586 passed, 10 ignored.
+- M22.1 to M22.9 and M22.11 are committed but not pushed.
+- Tests: 586 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. Push `main`, wait for CI, then push the tag. No free macOS runner: `gh run rerun <id> --failed`.
 

@@ -1,23 +1,28 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["pillow>=11.0", "resvg-py>=0.2.0"]
+# dependencies = ["pillow==13.0.0", "resvg-py==0.6.0"]
 # ///
 """Measures the board recognition on complete boards, through the real Rust code.
 
 Draws positions from real games (`test_positions.txt`) with the Lichess piece sets, adds real
 screenshots if there are any, and starts `crates/vision/examples/score_boards.rs`. Needs no PyTorch:
 
-    uv run tools/train_vision/board_test.py [--model FILE] [--final]
+    uv run tools/train_vision/board_test.py [--model FILE] [--final] [--draw-only]
 
-The pictures depend only on this file and the options, so two models see the same ones. The piece
-sets come from Lichess at a fixed commit and stay outside the repository, because some of them may
-only be used for tests. Never train with the groups `choosing` and `final`.
+The pictures depend only on this file, the piece sets, and the options, so two models see the same
+ones. The versions above are fixed, because `resvg-py` 0.5 draws four of the sets a little
+differently; the Python of the training has that version, so do not start this file with it.
+
+The piece sets come from Lichess at a fixed commit, and those of the final group from a private
+folder (`TEST_DATA.md`). They stay outside the repository, because some of them may only be used for
+tests. Never train with the groups `choosing` and `final`.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import io
 import os
 import random
@@ -35,6 +40,8 @@ REPO = Path(__file__).resolve().parents[2]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "luft-vision-test"
 LILA = "https://github.com/lichess-org/lila.git"
 LILA_COMMIT = "e24fdcc6624d369a38f9f40b3f36baaa9464a6e4"  # 2026-12-26
+PICTURES = Path.home() / "Pictures"
+FINAL_DATA = PICTURES / "luft-test-sets"  # Piece sets and screenshots, see `TEST_DATA.md`.
 
 # Related designs are in the same group, so that choosing with one does not give away the other.
 # Left out: `disguised` draws all pieces alike, and `mono` has only icons in one colour.
@@ -43,12 +50,14 @@ GROUPS = {
     "pixel rhosgfx shapes spatial",
     # Lichess sets that Luft does not have, but that are trained since M22.7 (CC BY 4.0).
     "planned": "papercut totoy",
-    # For choosing between models.
+    # For choosing between models. The second half was the final group until M22.8.
     "choosing": "alpha caliente california cardinal chess7 fresca gioco governor leipzig maestro "
-    "minimal-warmth tatiana xkcd",
-    # Only with --final: measured once, when the work on the model is finished.
-    "final": "anarcandy chessboart companion cooke dubrovny horsey icpieces kosal monarchy "
+    "minimal-warmth tatiana xkcd "
+    "anarcandy chessboart companion cooke dubrovny horsey icpieces kosal monarchy "
     "reillycraig riohacha shahi-ivory-brown staunty",
+    # Only with --final: measured once, when the work on the model is finished. From FINAL_DATA.
+    "final": "alfonso berlin cases chessicons chessmonk east-west eyes freestaunton gnome-fancy "
+    "gnome-simple kilfiger livius maya meridian pirat regular skak skulls smart xboard",
 }
 # Kinds of pictures, and how many of them for one with --boards 8.
 SQUARES = range(64)
@@ -89,7 +98,8 @@ def sprite(folder: str, code: str, size: int) -> Image.Image:
         data = resvg_py.svg_to_bytes(svg_path=str(svg), width=size, height=size, dpi=96.0)
         picture = Image.open(io.BytesIO(bytes(data))).convert("RGBA")
     else:
-        picture = Image.open(svg.with_suffix(".webp")).convert("RGBA")
+        png = svg.with_suffix(".png")
+        picture = Image.open(png if png.is_file() else svg.with_suffix(".webp")).convert("RGBA")
     return picture if picture.size == (size, size) else picture.resize((size, size), Image.Resampling.LANCZOS)
 
 
@@ -383,23 +393,31 @@ def main() -> None:
     parser.add_argument("--model", type=Path, default=REPO / "assets/models/chess_piece_cnn_v1.lvis")
     parser.add_argument("--final", action="store_true", help="measure the final group instead (only once, at the end)")
     parser.add_argument("--boards", type=int, default=8, help="pictures of each kind for one piece set")
-    parser.add_argument("--real", type=Path, default=Path.home() / "Pictures/luft-screenshots",
-                        help="folder with real screenshots and positions.txt")
+    parser.add_argument("--real", type=Path,
+                        help="folder with real screenshots and positions.txt (with --final: the kept back ones)")
+    parser.add_argument("--draw-only", action="store_true", help="draw the pictures, but do not score them")
     parser.add_argument("--out", type=Path, default=REPO / "target/vision-test", help="folder for the pictures")
     args = parser.parse_args()
 
-    # First, so that a program that does not compile costs no time.
-    subprocess.run(["cargo", "build", "-q", "--release", "-p", "luft-vision", "--example", "score_boards"],
-                   cwd=REPO, check=True)
-    fetch_pieces(CACHE / "lila")
-
-    pieces = CACHE / "lila/public/piece"
+    if not args.draw_only:  # First, so that a program that does not compile costs no time.
+        subprocess.run(["cargo", "build", "-q", "--release", "-p", "luft-vision", "--example", "score_boards"],
+                       cwd=REPO, check=True)
+    if args.final:
+        pieces, real = FINAL_DATA / "pieces", FINAL_DATA / "screenshots"
+        if not pieces.is_dir():
+            parser.error(f"--final needs the private test data in {FINAL_DATA} (see TEST_DATA.md)")
+    else:
+        fetch_pieces(CACHE / "lila")
+        pieces, real = CACHE / "lila/public/piece", PICTURES / "luft-screenshots"
+    real = args.real or real
     groups = ["final"] if args.final else ["trained", "planned", "choosing"]
     pictures = args.out / ("final" if args.final else "pictures")
     pictures.mkdir(parents=True, exist_ok=True)
     listing, stamp = pictures / "list.tsv", pictures / "stamp"
-    version = hashlib.sha256(
-        Path(__file__).read_bytes() + Path(__file__).with_name("test_positions.txt").read_bytes() + str(args.boards).encode()).hexdigest()
+    used = [Path(__file__), Path(__file__).with_name("test_positions.txt")]
+    used += [file for group in groups for name in GROUPS[group].split() for file in sorted((pieces / name).iterdir())]
+    options = [str(args.boards), *(importlib.metadata.version(name) for name in ("pillow", "resvg-py"))]
+    version = hashlib.sha256(b"".join(file.read_bytes() for file in used) + " ".join(options).encode()).hexdigest()
     if stamp.is_file() and stamp.read_text() == version:
         lines = listing.read_text().splitlines()
         print(f"Using the {len(lines)} pictures in {pictures}")
@@ -416,12 +434,15 @@ def main() -> None:
         stamp.write_text(version)
         print(f"Drew {len(lines)} pictures in {time.monotonic() - started:.1f} s")
 
-    if (args.real / "positions.txt").is_file():
-        lines = lines + real_pictures(args.real)
+    if (real / "positions.txt").is_file():
+        lines = lines + real_pictures(real)
     else:
-        print(f"No real screenshots in {args.real}")
+        print(f"No real screenshots in {real}")
     everything = pictures / "all.tsv"
     everything.write_text("\n".join(lines) + "\n")
+    if args.draw_only:
+        print(f"Not scored: the {len(lines)} pictures listed in {everything}")
+        return
     subprocess.run([REPO / "target/release/examples/score_boards", everything, args.model, pictures / "results.tsv"], check=True)
 
 

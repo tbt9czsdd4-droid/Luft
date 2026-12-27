@@ -1,4 +1,8 @@
-# Wanted: new test data for the board recognition
+# New test data for the board recognition
+
+**Collected on 2026-12-27** (20 sets, 29 pictures) and checked in M22.11. It is now the final group of
+`board_test.py`. The rest of this file is the order it was collected by; for another round, add the
+names of these sets to the list of used ones.
 
 Luft reads chess positions from pictures. It was measured with all piece sets of Lichess, so none of
 them can show any more how well it reads a set that it has never met. This data replaces them (task
