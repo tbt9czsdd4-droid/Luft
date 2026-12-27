@@ -1,19 +1,17 @@
-# Handoff: 2026-12-27, M22.15 repaired, Windows run open
+# Handoff: 2026-12-27, M22.15 done
 
 ## Next task
-**M22.15** in `ROADMAP.md` is repaired, but one check is open: the tests must pass once on Windows on GitHub. That needs a push of `main` (ask the user). When it has passed, tick M22.15 and go on with **M22.14** (new `README.md`, Smart Paste in front) and the release.
-
-- Cause: the test expected the strip with the opening name before the names were read in the background. Now it has its own names. Details are in `DECISIONS.md` (M22.15).
+**M22.14** in `ROADMAP.md`: new `README.md` with Smart Paste in front, then the release. Show the user the new order and the Smart Paste picture before writing the rest. It is the last task of M22, so the milestone gate in `AGENTS.md` follows.
 
 **For M22.14:** pictures that are read for sure now go straight to the board; `README.md` (l. 57) still says that the board editor always opens. Known weaknesses for the honest sentence: something lying over the board, old book pages, unusual piece sets.
 
 **Postponed by the user (2026-12-27):** the Windows check of M22.4 and the release. Bring them up in M22.14. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
-2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip` (built before M22.10).
+2. The user tries it on Windows: `target/check-m22.4/luft-check-m22.4.zip` (built before M22.10, so better a new build).
 3. After CI and the Windows check, push the tag.
 
 ## State
-- Not pushed yet: `5fc9fec`, M22.10, and M22.15. Ask before every push. CI: Linux and Windows passed before; macOS never got a runner, so M22 is untested there.
+- Pushed up to `af73689` (M22.15); only the commit that ticks M22.15 is local. Ask before every push. CI run 52156724685: Linux and Windows passed; macOS was still waiting for a runner, so M22 is untested there.
 - Tests: 594 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. No free macOS runner: `gh run rerun <id> --failed`.
