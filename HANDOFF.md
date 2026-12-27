@@ -1,7 +1,7 @@
 # Handoff: 2026-12-27, M22.5 done
 
 ## Next task
-**M22.6** (side to move from the picture) in "M22: Paste Anything" of `ROADMAP.md`. Today it is right on 53% of the boards. The test pictures have the last move highlighted in all kinds except `print`; the kind `highlights` has extra marked squares, where no answer is better than a wrong one. `positions.txt` of the real screenshots has the side to move, except for three boards.
+**M22.6** (side to move from the picture) in "M22: Paste Anything" of `ROADMAP.md`. Today it is right on 53% of the boards. The test pictures have the last move highlighted in all kinds except `print`; the kind `highlights` has extra marked squares, where no answer is better than a wrong one. `positions.txt` of the real screenshots has the side to move, except for one board.
 
 **Postponed by the user (2026-12-27), so do not push:** the Windows check of M22.4 and the release. Bring them up at the release offer in M22.10. Then, each after a yes:
 1. Set the version to 0.3.0 (proposed), push `main`, and run `gh workflow run release.yml`, which builds all packages without a release.
