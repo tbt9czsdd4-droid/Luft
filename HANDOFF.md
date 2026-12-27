@@ -1,12 +1,9 @@
 # Handoff: 2026-12-27, M22.14 done, M22 complete
 
 ## Next task
-**The user reviews M22 and decides on the release.** No new milestone before that; after it, "Future growth" in `ROADMAP.md` has the ideas.
+**Release 0.3.0 is under way (user, 2026-12-27):** version set and `main` pushed; after CI, push the tag `v0.3.0`, wait for the packages, and install the Linux one into `~/.local`. Then the user tries the Windows package (copied files of M22.4 above all).
 
-Release, each step after a yes:
-1. Set the version to 0.3.0 (proposed) in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`; push `main`; run `gh workflow run release.yml`, which builds all packages without a release.
-2. The user tries the Windows package (copied files of M22.4 above all). `target/check-m22.4/luft-check-m22.4.zip` is too old for this.
-3. After CI and the Windows check, push the tag. `README.md` says "about 16 MB": compare with the new packages.
+After that, no new milestone is planned: "Future growth" in `ROADMAP.md` has the ideas, and the user decides.
 
 ## Milestone check of M22 (2026-12-27)
 - Paste: all 42 cases give the expected result.
@@ -17,7 +14,7 @@ Release, each step after a yes:
 - Not tried: Windows by hand, and macOS at all.
 
 ## State
-- Pushed up to `af73689` (M22.15); the commits after it are local. Ask before every push. CI run 52156724685: Linux and Windows passed; macOS was still waiting for a runner.
+- Ask before every push. CI run 52156724685 (M22.15): Linux and Windows passed; macOS got no machine.
 - Tests: 594 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - No free macOS runner: `gh run rerun <id> --failed`.

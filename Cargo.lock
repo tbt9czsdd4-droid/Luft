@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "luft"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "luft-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pgn-reader",
  "shakmaty",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "luft-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "luft-core",
  "thiserror 2.0.21",
@@ -2721,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "luft-vision"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "luft-core",
