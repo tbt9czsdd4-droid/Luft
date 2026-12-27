@@ -2225,6 +2225,7 @@ mod tests {
                 ambiguous,
             },
             side_to_move,
+            light_on_right: true,
             squares,
             overall_confidence: 0.91,
             localization: None,

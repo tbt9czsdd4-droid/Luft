@@ -24,6 +24,10 @@ expect_used = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
+# Reading a picture takes seconds without optimisation, and many tests do it.
+[profile.dev.package.luft-vision]
+opt-level = 3
+
 # Smaller release binaries at the cost of a slower build. For quick local
 # release builds: CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 [profile.release]

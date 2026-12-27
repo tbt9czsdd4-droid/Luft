@@ -213,7 +213,7 @@ impl UiController {
             engine_log_synced_filter: EngineLogFilter::All,
             engine_log_synced_hide_info: false,
             engine_log_model_initialized: false,
-            banner_action: None,
+            banner_actions: [None; 2],
             banner_timer: None,
             analysis: AnalysisCache::new(),
             retry_analysis: None,
@@ -479,6 +479,7 @@ impl UiController {
         let mut needs_link_import_dialog = false;
         let mut needs_window_title = false;
         let mut status_update: Option<(&str, bool)> = None;
+        let mut picture_message = None;
         let mut game_replaced = false;
         let mut needs_engine = false;
         let mut needs_analysis_view = false;
@@ -748,8 +749,9 @@ impl UiController {
                     image,
                     result,
                     entry,
+                    chosen_side,
                 } => {
-                    self.open_recognized_position(source, image, result, *entry);
+                    self.open_recognized_position(source, image, result, *entry, *chosen_side);
                 }
                 Effect::OpenBoardEditorForCrop {
                     source,
@@ -791,12 +793,16 @@ impl UiController {
                     eprintln!("luft: {msg}");
                     status_update = Some((msg.as_str(), true));
                 }
+                Effect::OfferPictureReview(msg) => picture_message = Some(msg.as_str()),
             }
         }
 
         if let Some((msg, is_error)) = status_update {
             self.set_banner(window, msg, is_error);
+        } else if let Some(msg) = picture_message {
+            self.show_picture_banner(window, msg);
         } else if game_replaced
+            || (self.is_picture_banner() && self.state.read_picture().is_none())
             || (position_changed && is_navigation_note(&window.get_status_banner_text()))
         {
             self.clear_banner(window);

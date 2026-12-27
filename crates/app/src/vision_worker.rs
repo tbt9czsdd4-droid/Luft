@@ -549,21 +549,16 @@ pub fn format_recognition_summary(
         )
     } else if result.orientation.ambiguous {
         format!("Recognized position from {label} (orientation uncertain) — review in Board Editor")
+    } else if !result.light_on_right {
+        format!(
+            "Recognized position from {label} (cut out one square off?) — review in Board Editor"
+        )
     } else if !result.is_high_confidence() {
         let pct = (result.overall_confidence * 100.0).round() as u32;
         format!("Recognized position from {label} ({pct}% confidence) — review in Board Editor")
     } else {
         format!("Recognized position from {label} — review in Board Editor")
     }
-}
-
-/// Format a concise status summary when Fast Image Paste loads a high-confidence position
-/// directly onto the main board.
-#[must_use]
-pub fn format_fast_paste_summary(source: &VisionImageSource, result: &RecognitionResult) -> String {
-    let label = source.display_label();
-    let pct = (result.overall_confidence * 100.0).round() as u32;
-    format!("Loaded position from {label} ({pct}% confidence)")
 }
 
 #[cfg(test)]

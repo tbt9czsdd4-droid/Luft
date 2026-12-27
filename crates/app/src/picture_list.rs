@@ -244,6 +244,7 @@ mod tests {
                 ambiguous: false,
             },
             side_to_move: SideToMoveInference::AssumedFromBottom(Color::White),
+            light_on_right: true,
             squares,
             overall_confidence: confidence,
             localization: None,

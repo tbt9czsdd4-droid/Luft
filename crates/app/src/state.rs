@@ -31,11 +31,10 @@ use crate::paste::{
 use crate::pgn_store::{PgnStore, SaveToken};
 use crate::picture_list::{PictureEntry, PictureEntryId, PictureList, Reading};
 use crate::preferences::PreferenceUpdate;
+use crate::read_picture::ReadPicture;
 use crate::retry::{AnalysedLine, AnalysedLines, RetrySession, RetryUnavailable};
 use crate::text_search::PastedItem;
-use crate::vision_worker::{
-    VisionImageSource, format_fast_paste_summary, format_recognition_summary,
-};
+use crate::vision_worker::{VisionImageSource, format_recognition_summary};
 
 /// Active pawn promotion prompt awaiting the user's piece choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +184,8 @@ pub enum Effect {
         result: Box<RecognitionResult>,
         /// The position of a picture list that the editor has to replace.
         entry: Option<PictureEntryId>,
+        /// The side to move that the user chose already.
+        chosen_side: Option<Color>,
     },
     /// Open the Board Editor directly in interactive **Adjust Crop** mode after `BoardNotFound`.
     OpenBoardEditorForCrop {
@@ -260,6 +261,8 @@ pub enum Effect {
     PressEngineButton { profile_id: String, name: String },
     /// Non-fatal informational status message (e.g. `"Saved game.pgn"`).
     ShowStatus(String),
+    /// Message about [`AppState::read_picture`], with buttons to check it.
+    OfferPictureReview(String),
     /// Non-fatal user-facing error or warning message (e.g. invalid FEN, corrupt PGN, or illegal move).
     ShowError(String),
 }
@@ -303,6 +306,8 @@ pub struct AppState {
     /// Identity of `store` for matching background save completions (see [`Self::install_store`]).
     store_id: u64,
     retry: Option<ActiveRetry>,
+    /// The position on the board as it was read from a picture, until anything changes.
+    read_picture: Option<ReadPicture>,
 }
 
 impl Default for AppState {
@@ -349,6 +354,7 @@ impl AppState {
             batch_run: None,
             store_id: 0,
             retry: None,
+            read_picture: None,
         }
     }
 
@@ -821,9 +827,12 @@ impl AppState {
                     let mut effects = self.replace_game(GameTree::from_position_state(position));
                     effects.push(Effect::SyncGamePicker);
                     effects.push(Effect::SyncWindowTitle);
-                    effects.push(Effect::ShowStatus(format_fast_paste_summary(
-                        &source, &result,
-                    )));
+                    effects.push(self.offer_picture_review(ReadPicture {
+                        source,
+                        image,
+                        result,
+                        chosen_side: None,
+                    }));
                     effects
                 } else {
                     let status = format_recognition_summary(&source, &result);
@@ -833,11 +842,23 @@ impl AppState {
                             image,
                             result,
                             entry: None,
+                            chosen_side: None,
                         },
                         Effect::ShowStatus(status),
                     ]
                 }
             }
+            Action::ReviewReadPicture => match &self.read_picture {
+                Some(read) => vec![Effect::OpenRecognizedPosition {
+                    source: read.source.clone(),
+                    image: Arc::clone(&read.image),
+                    result: read.result.clone(),
+                    entry: None,
+                    chosen_side: read.chosen_side,
+                }],
+                None => Vec::new(),
+            },
+            Action::SwitchAssumedSide => self.switch_assumed_side(),
             Action::PictureBoardsRecognized {
                 source,
                 image,
@@ -1336,6 +1357,7 @@ impl AppState {
     fn record_edit(&mut self, kind: EditKind, before: EditSnapshot) {
         self.edit_revision = self.next_revision();
         self.history.record(kind, before, self.current);
+        self.read_picture = None;
     }
 
     fn step_history(&mut self, step: HistoryStep) -> Vec<Effect> {
@@ -1366,9 +1388,11 @@ impl AppState {
             }
         };
 
+        self.read_picture = None;
+
         // Another position in place of a game is as good as another game.
-        let game_changed =
-            target.game_index != self.store.active_index() || kind == EditKind::CheckPosition;
+        let game_changed = target.game_index != self.store.active_index()
+            || matches!(kind, EditKind::CheckPosition | EditKind::SideToMove);
         if game_changed {
             self.store.select_game(target.game_index);
         }
@@ -1465,6 +1489,7 @@ impl AppState {
 
     /// Exchange the loaded store and its bookkeeping with `game`, returning the previous one.
     fn swap_loaded(&mut self, game: LoadedGame) -> LoadedGame {
+        self.read_picture = None;
         LoadedGame {
             store: std::mem::replace(&mut self.store, game.store),
             node: std::mem::replace(&mut self.current, game.node),
@@ -1832,6 +1857,52 @@ impl AppState {
         vec![Effect::ShowStatus(note.to_owned())]
     }
 
+    /// The position on the board, if it was just read from a picture and nothing was changed since.
+    #[must_use]
+    pub const fn read_picture(&self) -> Option<&ReadPicture> {
+        self.read_picture.as_ref()
+    }
+
+    fn offer_picture_review(&mut self, read: ReadPicture) -> Effect {
+        let message = read.message();
+        self.read_picture = Some(read);
+        Effect::OfferPictureReview(message)
+    }
+
+    /// Give the move to the other side in the position from a picture that does not tell it.
+    fn switch_assumed_side(&mut self) -> Vec<Effect> {
+        let Some((mut read, side)) = self
+            .read_picture
+            .clone()
+            .and_then(|read| read.other_side().map(|side| (read, side)))
+        else {
+            return Vec::new();
+        };
+        let mut draft = read.result.draft.clone();
+        draft.set_turn(side);
+        let position = match draft.validate() {
+            Ok(position) => position,
+            Err(err) => return vec![Effect::ShowError(err.to_string())],
+        };
+        let before = self.edit_snapshot();
+        self.store
+            .active_game_mut()
+            .restore(GameTree::from_position_state(position));
+        self.current = self.tree().root();
+        self.record_edit(EditKind::SideToMove, before);
+        self.reset_transient_search();
+        self.clear_interaction_state();
+        read.chosen_side = Some(side);
+        vec![
+            Effect::GameReplaced,
+            Effect::PositionChanged(self.current),
+            Effect::SyncBoard,
+            Effect::SyncMoveList,
+            Effect::SyncWindowTitle,
+            self.offer_picture_review(read),
+        ]
+    }
+
     /// Load the boards of one picture as a list and open the game picker.
     fn load_picture_boards(
         &mut self,
@@ -1898,6 +1969,7 @@ impl AppState {
                     store_id: self.store_id,
                     index,
                 }),
+                chosen_side: None,
             },
             Effect::ShowStatus(format!(
                 "Position {} is not read for sure — compare it with the picture in Board Editor",
@@ -2683,7 +2755,8 @@ fn format_link_parse_error(err: &LinkParseError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use luft_core::{BoardDrawing, DrawingColor, Nag};
+    use luft_core::{BoardDrawing, DrawingColor, Nag, PositionDraft};
+    use luft_vision::{OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition};
 
     use super::*;
     use crate::arrows::ArrowLabel;
@@ -5468,11 +5541,6 @@ mod tests {
 
     #[test]
     fn fast_image_paste_loads_high_confidence_directly_and_falls_back_to_editor_otherwise() {
-        use luft_core::PositionDraft;
-        use luft_vision::{
-            OrientationEstimate, PieceClass, SideToMoveInference, SquareRecognition,
-        };
-
         let make_result = |fen: &str,
                            orientation: BoardOrientation,
                            ambiguous: bool,
@@ -5516,6 +5584,7 @@ mod tests {
                     ambiguous,
                 },
                 side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
+                light_on_right: true,
                 squares,
                 overall_confidence: overall,
                 localization: None,
@@ -5526,8 +5595,12 @@ mod tests {
         let img = Arc::new(RgbaImage::from_rgba(2, 2, vec![128u8; 16]).expect("rgba"));
         let target_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1";
 
-        // 1. Default (`fast_image_paste == false`): even a 99% result opens Board Editor.
+        // 1. With `fast_image_paste` off, even a 99% result opens Board Editor.
         let mut state = AppState::new();
+        assert!(state.general.fast_image_paste);
+        state.apply(Action::UpdatePreference(PreferenceUpdate::FastImagePaste(
+            false,
+        )));
         let start_fen = state.current_position().to_fen();
         let high_res = make_result(target_fen, BoardOrientation::BlackBottom, false, 0.99, None);
         let effects = state.apply(Action::ImageRecognitionCompleted {
@@ -5540,7 +5613,7 @@ mod tests {
             effects
                 .iter()
                 .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
-            "default fast_image_paste=false must open Board Editor"
+            "fast_image_paste=false must open Board Editor"
         );
         assert_eq!(state.current_position().to_fen(), start_fen);
 
@@ -5621,6 +5694,124 @@ mod tests {
                 .any(|e| matches!(e, Effect::OpenRecognizedPosition { .. })),
             "editor-originated paste must stay in Board Editor"
         );
+    }
+
+    /// Loads a position that was read for sure, and returns the message about it.
+    fn load_read_picture(state: &mut AppState, fen: &str, turn: SideToMoveInference) -> String {
+        let draft = PositionDraft::from_fen_smart(fen, CastlingMode::Standard).expect("valid fen");
+        let squares = Box::new(std::array::from_fn(|index| {
+            let class = PieceClass::from_piece(draft.piece_at(Square::ALL[index]));
+            SquareRecognition {
+                square: Square::ALL[index],
+                raw_class: class,
+                raw_confidence: 0.97,
+                final_class: class,
+                confidence: 0.97,
+                margin: 0.95,
+                repaired: false,
+                repair_reason: None,
+                low_confidence: false,
+            }
+        }));
+        let result = Box::new(RecognitionResult {
+            draft,
+            orientation: OrientationEstimate {
+                orientation: BoardOrientation::BlackBottom,
+                white_bottom_score: 0.5,
+                black_bottom_score: 9.0,
+                confidence: 0.99,
+                ambiguous: false,
+            },
+            side_to_move: turn,
+            light_on_right: true,
+            squares,
+            overall_confidence: 0.97,
+            localization: None,
+            board_rect: None,
+        });
+        let image = Arc::new(RgbaImage::from_rgba(2, 2, vec![128; 16]).expect("rgba"));
+        let effects = state.apply(Action::ImageRecognitionCompleted {
+            source: VisionImageSource::Clipboard,
+            image,
+            result,
+            allow_fast_paste: true,
+        });
+        picture_message(&effects).expect("message about the picture")
+    }
+
+    fn picture_message(effects: &[Effect]) -> Option<String> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::OfferPictureReview(text) => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn an_assumed_side_to_move_can_be_switched_and_undone() {
+        const BLACK: &str = "4k3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
+        const WHITE: &str = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
+        let mut state = AppState::new();
+        let assumed = SideToMoveInference::AssumedFromBottom(Color::Black);
+        assert_eq!(
+            load_read_picture(&mut state, BLACK, assumed),
+            "Loaded position from clipboard image — side to move not shown, assuming Black"
+        );
+        assert!(!state.is_dirty());
+
+        let effects = state.apply(Action::SwitchAssumedSide);
+        assert_eq!(
+            picture_message(&effects).as_deref(),
+            Some("Loaded position from clipboard image — White to move")
+        );
+        // The engine has to look at the other position.
+        assert!(effects.contains(&Effect::PositionChanged(state.current_node_id())));
+        assert_eq!(state.current_position().to_fen(), WHITE);
+        assert!(state.board_flipped());
+
+        // The Board Editor gets the side that was chosen, and the button leads back.
+        let effects = state.apply(Action::ReviewReadPicture);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::OpenRecognizedPosition {
+                entry: None,
+                chosen_side: Some(Color::White),
+                ..
+            }]
+        ));
+        state.apply(Action::SwitchAssumedSide);
+        assert_eq!(state.current_position().to_fen(), BLACK);
+
+        for fen in [WHITE, BLACK] {
+            let effects = state.apply(Action::Undo);
+            assert_eq!(state.current_position().to_fen(), fen);
+            assert!(effects.contains(&Effect::PositionChanged(state.current_node_id())));
+            assert_eq!(state.read_picture(), None);
+        }
+        state.apply(Action::Redo);
+        assert_eq!(state.current_position().to_fen(), WHITE);
+    }
+
+    #[test]
+    fn a_position_from_a_picture_can_be_checked_until_the_game_changes() {
+        const FEN: &str = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
+        let told = SideToMoveInference::DeducedFromLastMove(Color::White);
+        let mut state = AppState::new();
+        assert_eq!(
+            load_read_picture(&mut state, FEN, told),
+            "Loaded position from clipboard image"
+        );
+        // The picture tells the side to move, so there is nothing to switch.
+        assert!(state.apply(Action::SwitchAssumedSide).is_empty());
+        assert_eq!(state.apply(Action::ReviewReadPicture).len(), 1);
+        state.apply(Action::PlayUciMove("d4d5".to_owned()));
+        assert_eq!(state.read_picture(), None);
+        assert!(state.apply(Action::ReviewReadPicture).is_empty());
+
+        for change in [Action::NewGame, Action::Undo] {
+            load_read_picture(&mut state, FEN, told);
+            state.apply(change);
+            assert_eq!(state.read_picture(), None);
+        }
     }
 
     #[test]

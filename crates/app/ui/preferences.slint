@@ -1187,7 +1187,7 @@ export component PreferencesWindow inherits Window {
 
                                     ToggleRow {
                                         title: "Fast image paste";
-                                        subtitle: "Load high-confidence pasted board images directly onto the main board; open Board Editor when uncertain";
+                                        subtitle: "Load pictures of a board straight onto the main board if every square was read for sure; otherwise open Board Editor";
                                         checked: root.fast-image-paste;
                                         toggled(v) => { root.fast-image-paste-toggled(v); }
                                     }

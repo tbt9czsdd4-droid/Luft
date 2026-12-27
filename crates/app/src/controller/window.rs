@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use luft::{
     Action, ClosePrompt, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    WindowConfig, WindowLayout,
+    ReadPicture, WindowConfig, WindowLayout,
 };
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 
@@ -273,7 +273,7 @@ impl UiController {
     /// Shows a message. An error stays until it is dismissed or replaced, anything else goes away
     /// by itself.
     pub(crate) fn set_banner(&mut self, window: &MainWindow, message: &str, is_error: bool) {
-        self.show_banner(window, message, is_error, None);
+        self.show_banner(window, message, is_error, [None; 2]);
     }
 
     /// Shows a message with a button, which stays until it is dismissed or replaced.
@@ -284,11 +284,36 @@ impl UiController {
         is_error: bool,
         action: BannerAction,
     ) {
-        self.show_banner(window, message, is_error, Some(action));
+        self.show_banner(window, message, is_error, [Some(action), None]);
+    }
+
+    /// Shows a message about the position just loaded from a picture, with buttons to check it.
+    pub(super) fn show_picture_banner(&mut self, window: &MainWindow, message: &str) {
+        let read = self.state.read_picture();
+        let actions = match read.and_then(ReadPicture::other_side) {
+            Some(side) => [
+                Some(BannerAction::SwitchAssumedSide(side)),
+                Some(BannerAction::ReviewReadPicture),
+            ],
+            None => [Some(BannerAction::ReviewReadPicture), None],
+        };
+        self.show_banner(window, message, false, actions);
+    }
+
+    pub(super) fn is_picture_banner(&self) -> bool {
+        self.banner_actions
+            .contains(&Some(BannerAction::ReviewReadPicture))
+    }
+
+    /// Adds a note to the message on display and keeps its buttons.
+    pub(super) fn extend_banner(&mut self, window: &MainWindow, note: &str) {
+        let text = format!("{} — {note}", window.get_status_banner_text());
+        let is_error = window.get_status_banner_is_error();
+        self.show_banner(window, &text, is_error, self.banner_actions);
     }
 
     pub(crate) fn clear_banner(&mut self, window: &MainWindow) {
-        self.show_banner(window, "", false, None);
+        self.show_banner(window, "", false, [None; 2]);
     }
 
     fn show_banner(
@@ -296,16 +321,17 @@ impl UiController {
         window: &MainWindow,
         message: &str,
         is_error: bool,
-        action: Option<BannerAction>,
+        actions: [Option<BannerAction>; 2],
     ) {
-        self.banner_action = action;
-        let label = action.map_or("", BannerAction::label);
+        self.banner_actions = actions;
+        let [label, second_label] = actions.map(|action| action.map_or("", BannerAction::label));
         window.set_status_banner_text(SharedString::from(message));
         window.set_status_banner_is_error(is_error);
         window.set_status_banner_action_label(SharedString::from(label));
+        window.set_status_banner_second_label(SharedString::from(second_label));
         // The timer always belongs to the message on display.
         self.stop_banner_timer();
-        if !message.is_empty() && !is_error && action.is_none() {
+        if !message.is_empty() && !is_error && actions == [None; 2] {
             self.start_banner_timer();
         }
     }
@@ -331,8 +357,9 @@ impl UiController {
         }
     }
 
-    pub(crate) fn handle_banner_action(&mut self, window: &MainWindow) {
-        let Some(action) = self.banner_action else {
+    /// Runs the first (0) or second (1) button of the message.
+    pub(crate) fn handle_banner_action(&mut self, window: &MainWindow, button: usize) {
+        let Some(action) = self.banner_actions.get(button).copied().flatten() else {
             return;
         };
         match action {
@@ -345,6 +372,12 @@ impl UiController {
             BannerAction::AddFoundEngine(_) => self.accept_engine_offer(window),
             BannerAction::CancelImageRecognition => {
                 self.dispatch(window, Action::CancelImageRecognition);
+            }
+            BannerAction::ReviewReadPicture => {
+                self.dispatch(window, Action::ReviewReadPicture);
+            }
+            BannerAction::SwitchAssumedSide(_) => {
+                self.dispatch(window, Action::SwitchAssumedSide);
             }
         }
     }

@@ -1,10 +1,11 @@
 //! 64-square chess piece classification and lazy model loading.
 
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 
 use luft_core::{Color, Piece, Role};
 
-use crate::cnn::{LvisModel, NUM_PIECE_CLASSES, SquareLogits, softmax_13};
+use crate::cnn::{LvisModel, NUM_PIECE_CLASSES, softmax_13};
 use crate::{BoardRect, RgbTile, RgbaImage, VisionError, extract_64_tiles};
 
 /// The 13 output classes predicted for every board square (`Empty` + 12 chess pieces).
@@ -154,10 +155,6 @@ pub struct BoardClassification {
     pub tile_size: u32,
 }
 
-/// If the best class of any square is less likely than this, [`PieceClassifier::classify_64_tiles`]
-/// also looks at the mirrored squares and takes the average. That doubles the time.
-const SECOND_LOOK_BELOW: f32 = 0.92;
-
 /// Loaded 64-square chess piece classifier backed by [`LvisModel`].
 #[derive(Debug, Clone)]
 pub struct PieceClassifier {
@@ -178,24 +175,23 @@ impl PieceClassifier {
         self.model.tile_size()
     }
 
-    /// Run a 64-tile CPU forward pass (and a second one with mirrored tiles if a square is
-    /// uncertain), returning `64 × 13` softmax probabilities.
+    /// Read the tiles and their mirror images, and return the average as `64 × 13` softmax
+    /// probabilities. With one reading alone, a piece under an arrow can look certain and be wrong.
     pub fn classify_64_tiles(&self, tiles: &[RgbTile]) -> Result<BoardClassification, VisionError> {
-        let mut logits = self.model.forward_board(tiles)?;
-        let unsure = |logits: &SquareLogits| {
-            let best = softmax_13(*logits).into_iter().fold(0.0_f32, f32::max);
-            best < SECOND_LOOK_BELOW
-        };
-        if logits.iter().any(unsure) {
-            let mirrored: Vec<RgbTile> = tiles.iter().map(RgbTile::flipped_horizontal).collect();
-            let second = self.model.forward_board(&mirrored)?;
-            for (value, other) in logits
-                .as_flattened_mut()
-                .iter_mut()
-                .zip(second.as_flattened())
-            {
-                *value = 0.5 * (*value + other);
-            }
+        let mirrored: Vec<RgbTile> = tiles.iter().map(RgbTile::flipped_horizontal).collect();
+        let (first, second) = std::thread::scope(|scope| {
+            let second = scope.spawn(|| self.model.forward_board(&mirrored));
+            let first = self.model.forward_board(tiles);
+            let second = second.join();
+            (first, second.unwrap_or_else(|e| resume_unwind(e)))
+        });
+        let (mut logits, second) = (first?, second?);
+        for (value, other) in logits
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(second.as_flattened())
+        {
+            *value = 0.5 * (*value + other);
         }
         let squares = Box::new(logits.map(|logits| SquarePredictions {
             probs: softmax_13(logits),

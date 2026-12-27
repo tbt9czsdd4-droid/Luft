@@ -325,7 +325,7 @@ pub struct GeneralConfig {
     /// Scroll down/up over the board to step to next/previous played move (default: `true`).
     pub scroll_wheel_navigation: bool,
     /// Load high-confidence recognized chessboard images straight onto the main board,
-    /// falling back to the Board Editor when uncertain (default: `false`).
+    /// falling back to the Board Editor when uncertain (default: `true`).
     pub fast_image_paste: bool,
     /// Ask about unsaved changes before closing the main window (default: `false`).
     pub confirm_unsaved: bool,
@@ -340,7 +340,7 @@ impl Default for GeneralConfig {
             show_opening_name: true,
             opening_name_position: OpeningNamePosition::default(),
             scroll_wheel_navigation: true,
-            fast_image_paste: false,
+            fast_image_paste: true,
             confirm_unsaved: false,
         }
     }
@@ -1956,8 +1956,8 @@ some_setting = true
         );
         assert!(store.config().general.show_players);
         set(&mut store, PreferenceUpdate::ShowPlayers(false));
-        assert!(!store.config().general.fast_image_paste);
-        set(&mut store, PreferenceUpdate::FastImagePaste(true));
+        assert!(store.config().general.fast_image_paste);
+        set(&mut store, PreferenceUpdate::FastImagePaste(false));
         assert!(!store.config().general.confirm_unsaved);
         set(&mut store, PreferenceUpdate::ConfirmUnsaved(true));
         set(&mut store, PreferenceUpdate::ShowArrows(false));
@@ -2007,7 +2007,7 @@ some_setting = true
             on_disk.contains("opening_name_position = \"below_moves\""),
             "{on_disk}"
         );
-        assert!(on_disk.contains("fast_image_paste = true"), "{on_disk}");
+        assert!(on_disk.contains("fast_image_paste = false"), "{on_disk}");
         assert!(on_disk.contains("confirm_unsaved = true"), "{on_disk}");
         assert!(
             on_disk.contains("default_node_limit = 5000000"),
@@ -2022,7 +2022,7 @@ some_setting = true
             reloaded.config.general.opening_name_position,
             OpeningNamePosition::BelowMoves
         );
-        assert!(reloaded.config.general.fast_image_paste);
+        assert!(!reloaded.config.general.fast_image_paste);
         assert!(reloaded.config.general.confirm_unsaved);
         assert_eq!(reloaded.config.analysis.arrow_style, ArrowStyle::Nibbler);
         assert_eq!(

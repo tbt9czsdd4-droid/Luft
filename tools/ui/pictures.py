@@ -26,7 +26,7 @@ def editor(port):
         a.key("e", CTRL); a.w = other(a); time.sleep(.8); press_at(a, 818, 295); time.sleep(.5); a.shot().save(f"{OUT}/editor-2.png"); press_at(a, 670, 329); time.sleep(.5); a.shot().save(f"{OUT}/editor-1.png")
     finally: stop(a)
 def image(port):
-    a = app(port, SF4 + win(1020, 700) + '[shortcuts]\nimport_image = "F9"\n', dialog_file=f"{GAMES}/screenshot.png")
+    a = app(port, SF4 + win(1020, 700) + '[general]\nfast_image_paste = false\n[shortcuts]\nimport_image = "F9"\n', dialog_file=f"{GAMES}/screenshot.png")
     try:
         a.key("\uf70c"); a.w = other(a); time.sleep(1.2); a.shot().save(f"{OUT}/image-editor.png")
     finally: stop(a)

@@ -35,6 +35,8 @@ pub enum EditKind {
     RemoveAutoAnnotations,
     /// A position from a picture was replaced by the one from the Board Editor.
     CheckPosition,
+    /// The other side to move in a position whose picture does not tell it.
+    SideToMove,
 }
 
 impl EditKind {
@@ -50,6 +52,7 @@ impl EditKind {
             Self::GameAnalysis(_) => "whole-game analysis",
             Self::RemoveAutoAnnotations => "removal of auto-annotations",
             Self::CheckPosition => "position check",
+            Self::SideToMove => "side to move",
         }
     }
 }

@@ -72,6 +72,11 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
     controller.borrow_mut().sync_all(&window);
+    // Always through the Board Editor, also if the position is read for sure.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::UpdatePreference(luft::PreferenceUpdate::FastImagePaste(false)),
+    );
 
     let sample_bitmap =
         RgbaImage::from_rgba(4, 4, vec![180u8; 4 * 4 * 4]).expect("valid 4x4 RGBA bitmap");
@@ -193,6 +198,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
         },
         side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
         squares,
+        light_on_right: true,
         overall_confidence: 0.99,
         localization: None,
         board_rect: None,
@@ -457,6 +463,7 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
         },
         side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
         squares,
+        light_on_right: true,
         overall_confidence: 0.88,
         localization: None,
         board_rect: Some(BoardRect {
@@ -685,6 +692,11 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
     wire_ui_callbacks(&window, Rc::clone(&controller));
     wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
     controller.borrow_mut().sync_all(&window);
+    // Always through the Board Editor, also if the position is read for sure.
+    controller.borrow_mut().dispatch(
+        &window,
+        Action::UpdatePreference(luft::PreferenceUpdate::FastImagePaste(false)),
+    );
 
     let poll_until_vision_idle = |ctrl: &Rc<RefCell<UiController>>, win: &MainWindow| {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -892,10 +904,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
     std::fs::create_dir_all(&dir).expect("create temp config dir");
     let cfg_path = dir.join("config.toml");
     let store = ConfigStore::load_from_path(cfg_path.clone());
-    assert!(
-        !store.config().general.fast_image_paste,
-        "fast_image_paste must default to false"
-    );
+    assert!(store.config().general.fast_image_paste);
 
     let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
     let clip_image = Rc::new(RefCell::new(None::<RgbaImage>));
@@ -940,13 +949,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
         .borrow_mut()
         .sync_preferences(&pref, false, false);
 
-    assert!(!pref.get_fast_image_paste());
-
-    // Toggle Fast image paste ON in Preferences -> persists to config.toml live.
-    pref.invoke_fast_image_paste_toggled(true);
     assert!(pref.get_fast_image_paste());
-    let reloaded = luft::load_config_from_path(&cfg_path);
-    assert!(reloaded.config.general.fast_image_paste);
 
     let sample_img =
         Arc::new(RgbaImage::from_rgba(64, 64, vec![140u8; 64 * 64 * 4]).expect("rgba"));
@@ -984,6 +987,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
                 },
                 side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
                 squares,
+                light_on_right: true,
                 overall_confidence: if low_sq.is_some() { 0.84 } else { 0.99 },
                 localization: None,
                 board_rect: None,
@@ -1021,6 +1025,48 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
             .contains("Loaded position from clipboard image")
     );
 
+    // The picture does not tell the side to move, so the first button gives it to the other side.
+    let labels = || {
+        (
+            window.get_status_banner_action_label().to_string(),
+            window.get_status_banner_second_label().to_string(),
+        )
+    };
+    let buttons = |first: &str, second: &str| (first.to_owned(), second.to_owned());
+    assert_eq!(labels(), buttons("Black to move", "Review"));
+    assert!(!controller.borrow().is_banner_timer_running());
+    window.invoke_status_banner_action_clicked();
+    assert_eq!(labels(), buttons("White to move", "Review"));
+    assert_eq!(
+        controller.borrow().state.current_position().turn(),
+        luft_core::Color::Black
+    );
+
+    // "Review" opens the Board Editor with this side, and the message stays.
+    window.invoke_status_banner_second_clicked();
+    assert!(controller.borrow().board_editor_visible);
+    assert_eq!(
+        editor_win.get_fen_text().as_str(),
+        fast_fen.replace(" w ", " b ")
+    );
+    assert_eq!(editor_win.get_vision_turn_source().as_str(), "");
+    assert_eq!(labels(), buttons("White to move", "Review"));
+    editor_win.invoke_close_requested();
+    assert!(!controller.borrow().board_editor_visible);
+    window.invoke_status_banner_action_clicked();
+    assert_eq!(
+        controller.borrow().state.current_position().to_fen(),
+        fast_fen
+    );
+
+    // It describes the position on the board, so a move takes it away.
+    controller
+        .borrow_mut()
+        .dispatch(&window, Action::PlayUciMove("d2d3".to_owned()));
+    assert_eq!(window.get_status_banner_text().as_str(), "");
+    assert_eq!(labels(), buttons("", ""));
+    controller.borrow_mut().dispatch(&window, Action::Undo);
+
     // 2. Uncertain (low-confidence square) paste falls back to opening Board Editor without
     //    overwriting the main board.
     let uncertain_fen = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1";
@@ -1052,6 +1098,13 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
     assert!(!pref.get_fast_image_paste());
     let reloaded = luft::load_config_from_path(&cfg_path);
     assert!(!reloaded.config.general.fast_image_paste);
+    // A saved value counts more than the default, also after the next change of a setting.
+    assert!(
+        !ConfigStore::load_from_path(cfg_path)
+            .config()
+            .general
+            .fast_image_paste
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1379,6 +1432,7 @@ fn a_page_of_boards_opens_as_a_list_whose_unsure_boards_go_to_the_editor() {
                 ambiguous: false,
             },
             side_to_move: SideToMoveInference::AssumedFromBottom(luft_core::Color::White),
+            light_on_right: true,
             overall_confidence: confidence,
             localization: None,
             board_rect: Some(BoardRect {

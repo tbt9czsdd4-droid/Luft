@@ -1,6 +1,6 @@
 //! Offline 2D chessboard vision crate for Luft.
 //!
-//! Pure, UI-free, thread-free library providing:
+//! Pure, UI-free library providing:
 //! - Stage 1: Classical 2D board localization and 64-square tile extraction.
 //! - Stage 2: Minimal pure-Rust CPU CNN piece classification (`64 × 13` softmax probabilities).
 //! - Stage 3: Chess priors, orientation inference, constrained legality repair, side to move from
@@ -16,6 +16,7 @@ mod last_move;
 mod localize;
 mod postprocess;
 mod tiles;
+mod visible;
 
 pub use classify::{
     BoardClassification, LazyPieceClassifier, PieceClass, PieceClassifier, SquarePredictions,
@@ -27,9 +28,9 @@ pub use localize::{
     BoardCandidate, CheckerboardPolarity, LocalizationResult, localize_board, localize_boards,
 };
 pub use postprocess::{
-    BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, FAST_PASTE_MIN_OVERALL_CONFIDENCE,
-    OrientationEstimate, PostprocessOptions, RecognitionResult, RepairReason, SideToMoveInference,
-    SquareRecognition, postprocess_classification_with_options, recognize_boards, recognize_crop,
-    recognize_image, recognize_image_with_options,
+    BoardOrientation, DEFAULT_LOW_CONFIDENCE_THRESHOLD, OrientationEstimate, PostprocessOptions,
+    RecognitionResult, RepairReason, SideToMoveInference, SquareRecognition,
+    postprocess_classification_with_options, recognize_boards, recognize_crop, recognize_image,
+    recognize_image_with_options,
 };
 pub use tiles::{RgbTile, extract_64_tiles};

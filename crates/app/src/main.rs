@@ -25,7 +25,7 @@ use luft::{
     resolve_board_theme,
 };
 use luft_core::{
-    AutoAnnotateOptions, AutoAnnotateSummary, GameReport, NodeId, OpeningIndex, Square,
+    AutoAnnotateOptions, AutoAnnotateSummary, Color, GameReport, NodeId, OpeningIndex, Square,
 };
 use luft_engine::{BatchEvent, BatchProgress, BatchRunner, EngineIdentity, EngineWaker};
 use luft_vision::RgbaImage;
@@ -369,6 +369,10 @@ enum BannerAction {
     /// Add the engine in `EngineSetup::offer`.
     AddFoundEngine(KnownEngine),
     CancelImageRecognition,
+    /// Compare the position just loaded with its picture in the Board Editor.
+    ReviewReadPicture,
+    /// Give the move to this side, as the picture does not tell whose move it is.
+    SwitchAssumedSide(Color),
 }
 
 impl BannerAction {
@@ -379,6 +383,9 @@ impl BannerAction {
             Self::AddFoundEngine(KnownEngine::Stockfish) => "Add Stockfish",
             Self::AddFoundEngine(KnownEngine::Lc0) => "Add Lc0",
             Self::CancelImageRecognition => "Cancel",
+            Self::ReviewReadPicture => "Review",
+            Self::SwitchAssumedSide(Color::White) => "White to move",
+            Self::SwitchAssumedSide(Color::Black) => "Black to move",
         }
     }
 }
@@ -554,7 +561,8 @@ struct UiController {
     engine_log_synced_hide_info: bool,
     engine_log_model_initialized: bool,
     /// Optional quick action attached to the current status/error banner.
-    banner_action: Option<BannerAction>,
+    /// Buttons of the message on display, from left to right.
+    banner_actions: [Option<BannerAction>; 2],
     /// On-demand one-shot timer that hides a message which needs no answer.
     banner_timer: Option<Timer>,
     analysis: AnalysisCache,

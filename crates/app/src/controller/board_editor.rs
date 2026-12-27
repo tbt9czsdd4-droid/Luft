@@ -176,7 +176,7 @@ impl UiController {
                 && let Some(result) = pictures.result(entry.index).cloned()
             {
                 let (source, image) = (pictures.source().clone(), Arc::clone(pictures.image()));
-                self.open_recognized_position(&source, &image, &result, Some(entry));
+                self.open_recognized_position(&source, &image, &result, Some(entry), None);
                 return;
             }
             self.board_editor_state = BoardEditorState::from_position(
@@ -205,6 +205,7 @@ impl UiController {
         image: &Arc<RgbaImage>,
         result: &RecognitionResult,
         entry: Option<PictureEntryId>,
+        chosen_side: Option<Color>,
     ) {
         // After "Adjust Crop", the board still belongs to the same position of the list.
         let shown = self.board_editor_state.vision_source_image();
@@ -221,6 +222,9 @@ impl UiController {
         } else {
             self.board_editor_state
                 .apply_recognition(source.clone(), Arc::clone(image), result);
+        }
+        if let Some(side) = chosen_side {
+            self.board_editor_state.set_turn(side);
         }
         self.board_editor_state.set_picture_entry(entry);
         if let Some(entry) = entry {

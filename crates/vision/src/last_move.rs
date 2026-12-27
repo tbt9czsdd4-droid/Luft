@@ -9,7 +9,7 @@ use luft_core::{Board, Color, File, Rank, Role, Square};
 use crate::image_buf::{BoardRect, RgbaImage};
 use crate::tiles::composite_rgb;
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
 /// A square is divided into this many cells per side, and the second cell from the edge is looked
 /// at all around: inside the line between two squares, and mostly beside the piece.
@@ -157,18 +157,18 @@ fn mean_colour(image: &RgbaImage, x: (f32, f32), y: (f32, f32)) -> Rgb {
 }
 
 /// The middle value of each channel, so that single other colours do not count.
-fn middle_colour(colours: &[Rgb]) -> Rgb {
+pub(crate) fn middle_colour(colours: &[Rgb]) -> Rgb {
     std::array::from_fn(|channel| median(colours.iter().map(|rgb| rgb[channel]).collect()))
 }
 
-fn distance(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn distance(a: Rgb, b: Rgb) -> f32 {
     std::iter::zip(a, b)
         .map(|(a, b)| (a - b).powi(2))
         .sum::<f32>()
         .sqrt()
 }
 
-fn median(mut values: Vec<f32>) -> f32 {
+pub(crate) fn median(mut values: Vec<f32>) -> f32 {
     values.sort_unstable_by(f32::total_cmp);
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
@@ -248,7 +248,7 @@ pub(crate) mod tests {
     }
 
     /// Paints every pixel of the board for which `covers` is true, with places in squares.
-    fn paint(
+    pub(crate) fn paint(
         (image, rect): (RgbaImage, BoardRect),
         colour: [u8; 3],
         covers: impl Fn(f32, f32) -> bool,

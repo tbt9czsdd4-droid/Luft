@@ -734,7 +734,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
         ),
     ];
 
-    for (name, expected_fen, expected_stm) in cases {
+    let check = |name: &str, expected_fen: &str, expected_stm: SideToMoveInference| {
         let img = RgbaImage::from_file(fixture_path(name))
             .unwrap_or_else(|err| panic!("failed to load {name}: {err}"));
 
@@ -797,7 +797,14 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
             expected_fen,
             "Black-POV fixture {name}"
         );
-    }
+    };
+    // All at once, because each picture takes seconds without optimisation.
+    std::thread::scope(|scope| {
+        for (name, expected_fen, expected_stm) in cases {
+            let check = &check;
+            scope.spawn(move || check(name, expected_fen, expected_stm));
+        }
+    });
 
     // 3. Verify manual crop entry point (`recognize_crop`) and `LazyPieceClassifier::recognize_image`.
     let img = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("fixture");
@@ -847,7 +854,7 @@ fn full_three_stage_pipeline_recognizes_all_five_fixtures_in_both_orientations()
 }
 
 #[test]
-fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall_score() {
+fn is_high_confidence_needs_a_legal_position_sure_squares_and_a_clear_place() {
     // 1. Clean high-confidence opening position passes fast-paste gate.
     let clean = classification_from_fen(
         "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
@@ -857,7 +864,7 @@ fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall
     let clean_res = postprocess_classification(&clean);
     assert!(clean_res.is_high_confidence());
 
-    // 2. Single low-confidence square (< 0.80) fails fast-paste gate.
+    // 2. Single low-confidence square fails fast-paste gate.
     let mut one_low = clean.clone();
     set_white_bottom_sq(
         &mut one_low,
@@ -890,17 +897,45 @@ fn is_high_confidence_gates_fast_paste_on_legality_flags_orientation_and_overall
     assert!(ambiguous_res.flagged_squares().is_empty());
     assert!(!ambiguous_res.is_high_confidence());
 
-    // 5. No flagged squares individually (>= 0.80), but overall confidence below 0.90 fails gate.
+    // 5. Swapped kings and queens of unknown piece sets reach 0.94, so that is not enough.
     let borderline = classification_from_fen(
         "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
         BoardOrientation::WhiteBottom,
-        0.85,
+        0.94,
     );
     let borderline_res = postprocess_classification(&borderline);
-    assert!(borderline_res.flagged_squares().is_empty());
-    assert!(!borderline_res.orientation.ambiguous);
-    assert!(borderline_res.overall_confidence < 0.90);
+    assert_eq!(borderline_res.flagged_squares().len(), 64);
     assert!(!borderline_res.is_high_confidence());
+
+    // 6. A board that was cut out one square off has a dark square on the right.
+    let mut shifted_res = clean_res;
+    shifted_res.light_on_right = false;
+    assert!(!shifted_res.is_high_confidence());
+}
+
+#[test]
+fn a_window_over_the_board_is_not_sure_and_its_squares_are_flagged() {
+    let classifier = PieceClassifier::from_file(bundled_model_path()).expect("load classifier");
+    let img = RgbaImage::from_file(fixture_path("cropped_brown_startpos.png")).expect("fixture");
+    let rect = localize_board(&img).expect("localize").rect;
+    // Hides the pieces on c1 to e2, and the empty squares c3 to e3.
+    let (square_w, square_h) = (rect.width / 8, rect.height / 8);
+    let (left, right) = (rect.x + 2 * square_w, rect.x + 5 * square_w);
+    let mut rgba = img.as_rgba().to_vec();
+    for y in rect.y + 5 * square_h..rect.bottom() {
+        for x in left..right {
+            let at = ((y * img.width() + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[45, 45, 48, 255]);
+        }
+    }
+    let covered = RgbaImage::from_rgba(img.width(), img.height(), rgba).expect("picture");
+    let res = recognize_crop(&covered, rect, &classifier, PostprocessOptions::default())
+        .expect("recognize_crop");
+    assert!(!res.is_high_confidence());
+    let flagged = res.flagged_squares();
+    for square in [Square::C2, Square::D2, Square::E2, Square::C3, Square::D3] {
+        assert!(flagged.contains(&square), "{square} in {flagged:?}");
+    }
 }
 
 #[test]

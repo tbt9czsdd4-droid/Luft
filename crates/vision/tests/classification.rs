@@ -104,7 +104,7 @@ fn end_to_end_stage1_localization_and_stage2_cnn_recognize_all_five_vision_fixtu
         ),
     ];
 
-    for (name, expected_fen) in cases {
+    let check = |name: &str, expected_fen: &str| {
         let img = RgbaImage::from_file(fixture_path(name))
             .unwrap_or_else(|err| panic!("failed to load {name}: {err}"));
         let loc = localize_board(&img)
@@ -138,7 +138,14 @@ fn end_to_end_stage1_localization_and_stage2_cnn_recognize_all_five_vision_fixtu
             "fixture {name}: expected {expected_fen}, got {got_fen} (rect={:?})",
             loc.rect
         );
-    }
+    };
+    // All at once, because each picture takes seconds without optimisation.
+    std::thread::scope(|scope| {
+        for (name, expected_fen) in cases {
+            let check = &check;
+            scope.spawn(move || check(name, expected_fen));
+        }
+    });
 }
 
 #[test]

@@ -62,7 +62,7 @@ GROUPS = {
 # Kinds of pictures, and how many of them for one with --boards 8.
 SQUARES = range(64)
 KINDS = {"normal": 3, "highlights": 1, "arrows": 1, "blur": 1, "tilt": 1, "tiny": 1, "cut off": 1,
-         "print": 1, "incomplete": 1}
+         "print": 1, "incomplete": 1, "covered": 1}
 COLOURS = [((240, 217, 181), (181, 136, 99)), ((238, 238, 210), (118, 150, 86)),
            ((222, 227, 230), (140, 162, 173)), ((234, 233, 210), (75, 115, 153)),
            ((230, 230, 232), (150, 152, 158)), ((243, 226, 232), (190, 120, 145)),
@@ -257,8 +257,10 @@ def draw_picture(folder: str, kind: str, seed: str, target: str) -> tuple[str, s
         else rng.choice([40, 56, 72, 96])
     picture = draw_board(rng, folder, position, kind, size, white_below)
     side, place = picture.width, None
-    if kind == "incomplete" and rng.random() < 0.5:  # A window hides at least one piece.
-        cells = [(s % 8, 7 - s // 8) if white_below else (7 - s % 8, s // 8) for s in position.pieces]
+    cells = [(s % 8, 7 - s // 8) if white_below else (7 - s % 8, s // 8) for s in position.pieces]
+    if kind == "covered":
+        cover_board(rng, picture, cells, size)
+    elif kind == "incomplete" and rng.random() < 0.5:  # A window hides at least one piece.
         hidden = False
         while not hidden:
             width, height = (rng.randint(2 * side // 8, 5 * side // 8) for _ in range(2))
@@ -297,9 +299,49 @@ def draw_set(job: tuple[str, str, str, str, int]) -> list[str]:
         for i in range(boards * share):
             file = f"{name}-{kind.replace(' ', '-')}-{i:02}.png"
             place, board = draw_picture(f"{pieces}/{name}", kind, f"{name}/{kind}/{i}", f"{out}/{file}")
-            reading = "unsure" if kind == "incomplete" else "read"
-            lines.append("\t".join([file, group, name, kind, reading, place, "" if reading == "unsure" else board]))
+            reading = "unsure" if kind in ("incomplete", "covered") else "read"
+            # Pieces can shine through a panel, so a covered board that is read right is no mistake.
+            lines.append("\t".join([file, group, name, kind, reading, place, "" if kind == "incomplete" else board]))
     return lines
+
+
+# --- Covered boards --------------------------------------------------------------------------
+
+COVERS = {  # Smallest and largest width and height, in squares.
+    "dialog": ((2.5, 6), (2, 4.5)), "menu": ((1.6, 3.5), (2, 6)), "glass": ((2, 6), (1.5, 5)),
+    "notice": ((2.5, 7), (1.1, 1.8)), "photo": ((1.5, 4), (1.5, 4))}
+
+
+def cover_board(rng: random.Random, picture: Image.Image, cells: list[tuple[int, int]], size: int) -> None:
+    """Draws a window, menu, see-through panel, notice, or picture that hides at least one piece."""
+    side, style = picture.width, rng.choice(list(COVERS))
+    while True:
+        w, h = (round(size * rng.uniform(*limits)) for limits in COVERS[style])
+        x, y = rng.randint(-w // 4, side - w * 3 // 4), rng.randint(-h // 4, side - h * 3 // 4)
+        if any(x <= col * size and (col + 1) * size <= x + w and y <= row * size and (row + 1) * size <= y + h
+               for col, row in cells):
+            break
+    if style == "photo":
+        photo = Image.new("RGB", (w, h), tuple(rng.randint(0, 255) for _ in range(3)))
+        draw = ImageDraw.Draw(photo)
+        for _ in range(12):
+            cx, cy, r = rng.randint(0, w), rng.randint(0, h), rng.randint(size // 4, size)
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=tuple(rng.randint(0, 255) for _ in range(3)))
+        picture.paste(photo.filter(ImageFilter.GaussianBlur(size / 12)), (x, y))
+        return
+    dark = rng.random() < 0.5
+    ground = rng.choice([(32, 33, 36), (48, 46, 43), (20, 20, 24)] if dark else [(255, 255, 255), (245, 245, 245), (232, 236, 240)])
+    if style == "glass":
+        blend(picture, (x, y, x + w, y + h), ground, rng.uniform(0.85, 0.97))
+    draw = ImageDraw.Draw(picture)
+    if style != "glass":
+        draw.rounded_rectangle((x, y, x + w, y + h), radius=size // 6, fill=ground, outline=(120, 120, 120))
+    text, line = font(size * rng.uniform(0.2, 0.35)), y + size // 4
+    while line < y + h - size // 3:
+        words = rng.choice(["Game over", "Rematch", "White won", "New game", "Share", "by resignation", "Settings"])
+        if rng.random() < 0.75 and draw.textlength(words, font=text) < w - size * 0.4:
+            draw.text((x + size * 0.2, line), words, font=text, fill=(225, 225, 225) if dark else (40, 40, 40))
+        line += round(size * rng.uniform(0.4, 0.9))
 
 
 # --- Sheets with several boards --------------------------------------------------------------

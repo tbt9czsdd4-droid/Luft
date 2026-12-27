@@ -120,6 +120,10 @@ pub enum Action {
         result: Box<RecognitionResult>,
         allow_fast_paste: bool,
     },
+    /// Open the position just loaded from a picture in the Board Editor, beside the picture.
+    ReviewReadPicture,
+    /// Give the move to the other side in that position, if its side to move is only assumed.
+    SwitchAssumedSide,
     /// Load all boards of one picture as a list, in reading order, and open the game picker.
     PictureBoardsRecognized {
         source: VisionImageSource,

@@ -38,6 +38,7 @@ pub mod picture_list;
 pub mod players;
 pub mod preferences;
 pub mod preview;
+mod read_picture;
 pub mod repaint;
 pub mod retry;
 pub mod state;
@@ -167,6 +168,7 @@ pub use preferences::{
     project_shortcuts_overview, project_uci_option_rows, step_hash_mb_bounded, step_spin_option,
 };
 pub use preview::{BoardPreview, LineHover, hover_is_valid, hovered_preview, preview_after};
+pub use read_picture::ReadPicture;
 pub use repaint::{ENGINE_REPAINT_INTERVAL, RepaintThrottle};
 pub use retry::{
     AnalysedLine, AnalysedLines, MIN_ANALYSED_VISITS, MIN_COMPARED_VISITS, Rejection,
@@ -182,6 +184,6 @@ pub use themes::{
     resolve_board_theme, resolve_piece_set,
 };
 pub use vision_worker::{
-    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_fast_paste_summary,
-    format_recognition_summary, format_vision_error,
+    VisionEvent, VisionImageSource, VisionRequest, VisionWorker, format_recognition_summary,
+    format_vision_error,
 };

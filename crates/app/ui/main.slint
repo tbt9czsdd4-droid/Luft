@@ -1358,6 +1358,36 @@ component RetryPanel inherits Rectangle {
     }
 }
 
+/// Button in the message above the moves.
+component BannerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> is-error;
+    callback clicked <=> touch.clicked;
+
+    height: 20px;
+    border-radius: 3px;
+    background: touch.pressed ? #ffffff30 : (touch.has-hover ? #ffffff22 : #ffffff14);
+    border-width: 1px;
+    border-color: root.is-error ? #b91c1c : #475569;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+
+        Text {
+            text: root.text;
+            color: root.is-error ? #fee2e2 : UiColors.text;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+    }
+}
+
 export component MainWindow inherits Window {
     in property <string> window-title: "Luft";
     title: root.window-title;
@@ -1594,6 +1624,7 @@ export component MainWindow inherits Window {
     in property <string> status-banner-text: "";
     in property <bool> status-banner-is-error: false;
     in property <string> status-banner-action-label: "";
+    in property <string> status-banner-second-label: "";
 
     // Pointer, move-list, navigation & keyboard callbacks into Rust.
     callback board-left-down(float, float, bool);
@@ -1655,6 +1686,7 @@ export component MainWindow inherits Window {
     callback batch-follow-toggled();
     callback status-banner-dismissed();
     callback status-banner-action-clicked();
+    callback status-banner-second-clicked();
     callback comment-edited(string);
     callback move-nag-toggled(int);
     callback move-context-menu-prepare(int);
@@ -3383,79 +3415,86 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Dismissible status / error banner.
+                // Dismissible status / error banner. One button is beside the text, two are below it,
+                // because the panel can be narrow.
                 if root.status-banner-text != "" : Rectangle {
                     min-height: 28px;
                     background: root.status-banner-is-error ? UiColors.error-panel : #1e293b;
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         padding-left: 10px;
                         padding-right: 6px;
                         padding-top: 5px;
                         padding-bottom: 5px;
-                        spacing: 6px;
+                        spacing: 5px;
 
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.status-banner-text;
-                            color: root.status-banner-is-error ? UiColors.error-text : UiColors.notice-text-soft;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                            vertical-alignment: center;
-                        }
+                        HorizontalLayout {
+                            spacing: 6px;
 
-                        if root.status-banner-action-label != "" : Rectangle {
-                            height: 20px;
-                            border-radius: 3px;
-                            background: action-touch.pressed ? #ffffff30
-                                : (action-touch.has-hover ? #ffffff22 : #ffffff14);
-                            border-width: 1px;
-                            border-color: root.status-banner-is-error ? #b91c1c : #475569;
-
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
-
-                                Text {
-                                    text: root.status-banner-action-label;
-                                    color: root.status-banner-is-error ? #fee2e2 : UiColors.text;
-                                    font-size: 10px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.status-banner-text;
+                                color: root.status-banner-is-error ? UiColors.error-text : UiColors.notice-text-soft;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
                             }
 
-                            action-touch := TouchArea {
-                                mouse-cursor: pointer;
+                            if root.status-banner-action-label != "" && root.status-banner-second-label == "" : BannerButton {
+                                text: root.status-banner-action-label;
+                                is-error: root.status-banner-is-error;
                                 clicked => {
                                     key-handler.focus();
                                     root.status-banner-action-clicked();
                                 }
                             }
+
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 3px;
+                                background: dismiss-touch.has-hover ? #ffffff18 : transparent;
+
+                                Text {
+                                    text: "×";
+                                    color: root.status-banner-is-error ? UiColors.error-symbol : UiColors.text-accent;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                dismiss-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        key-handler.focus();
+                                        root.status-banner-dismissed();
+                                    }
+                                }
+                            }
                         }
 
-                        Rectangle {
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 3px;
-                            background: dismiss-touch.has-hover ? #ffffff18 : transparent;
+                        if root.status-banner-second-label != "" : HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
 
-                            Text {
-                                text: "×";
-                                color: root.status-banner-is-error ? UiColors.error-symbol : UiColors.text-accent;
-                                font-size: 13px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                width: 100%;
-                                height: 100%;
-                            }
-
-                            dismiss-touch := TouchArea {
-                                mouse-cursor: pointer;
+                            BannerButton {
+                                text: root.status-banner-action-label;
+                                is-error: root.status-banner-is-error;
                                 clicked => {
                                     key-handler.focus();
-                                    root.status-banner-dismissed();
+                                    root.status-banner-action-clicked();
+                                }
+                            }
+
+                            BannerButton {
+                                text: root.status-banner-second-label;
+                                is-error: root.status-banner-is-error;
+                                clicked => {
+                                    key-handler.focus();
+                                    root.status-banner-second-clicked();
                                 }
                             }
                         }

@@ -13,12 +13,14 @@ use crate::cnn::NUM_PIECE_CLASSES;
 use crate::image_buf::{BoardRect, RgbaImage};
 use crate::last_move::{last_mover, marked_squares};
 use crate::localize::{LocalizationResult, localize_board, localize_boards};
+use crate::tiles::{RgbTile, extract_64_tiles};
+use crate::visible::look_at_ground;
 
 /// Default per-square confidence threshold below which a square is flagged `low_confidence`.
-pub const DEFAULT_LOW_CONFIDENCE_THRESHOLD: f32 = 0.80;
-
-/// Minimum aggregate confidence required for high-confidence fast paste (bypassing review).
-pub const FAST_PASTE_MIN_OVERALL_CONFIDENCE: f32 = 0.90;
+///
+/// The network never gives more than about 0.977. Swapped kings and queens of unknown piece sets
+/// reach 0.94, so this is as low as possible without such boards being rated as sure.
+pub const DEFAULT_LOW_CONFIDENCE_THRESHOLD: f32 = 0.95;
 
 /// Minimum probability clamp before taking logarithms during constrained repair.
 const LOG_PROB_EPS: f32 = 1e-7;
@@ -129,7 +131,7 @@ pub struct SquareRecognition {
     pub repaired: bool,
     /// Specific reason why the square was repaired, if `repaired` is true.
     pub repair_reason: Option<RepairReason>,
-    /// True if `confidence < low_confidence_threshold`.
+    /// True if `confidence < low_confidence_threshold`, or if something covers the square.
     pub low_confidence: bool,
 }
 
@@ -169,6 +171,9 @@ pub struct RecognitionResult {
     pub orientation: OrientationEstimate,
     /// Where the side to move comes from.
     pub side_to_move: SideToMoveInference,
+    /// The square at the bottom right is a light one. If not, the board was cut out in the wrong
+    /// place, mostly one square off.
+    pub light_on_right: bool,
     /// Per-square predictions, confidences, and repair flags indexed by `sq as usize`.
     pub squares: Box<[SquareRecognition; 64]>,
     /// Aggregate recognition confidence in `[0.0, 1.0]`.
@@ -196,8 +201,9 @@ impl RecognitionResult {
         self.draft.validate().is_ok()
     }
 
-    /// True when the recognized position is legal, has zero low-confidence or legality-repaired
-    /// squares, has unambiguous board orientation, and meets [`FAST_PASTE_MIN_OVERALL_CONFIDENCE`].
+    /// True when the recognized position is legal, has zero low-confidence, covered, or
+    /// legality-repaired squares, and has unambiguous board orientation and a light square on the
+    /// right.
     ///
     /// Used by **Fast image paste** to decide whether a pasted screenshot can be loaded straight
     /// onto the main board or should fall back to the Board Editor for manual review.
@@ -206,8 +212,8 @@ impl RecognitionResult {
         self.is_legal()
             && self.flagged_squares().is_empty()
             && !self.orientation.ambiguous
+            && self.light_on_right
             && self.side_to_move != SideToMoveInference::BothKingsInCheck
-            && self.overall_confidence >= FAST_PASTE_MIN_OVERALL_CONFIDENCE
     }
 }
 
@@ -312,6 +318,7 @@ pub fn postprocess_classification_with_options(
         draft,
         orientation,
         side_to_move,
+        light_on_right: true,
         squares,
         overall_confidence,
         localization: None,
@@ -335,10 +342,7 @@ pub fn recognize_image_with_options(
     options: PostprocessOptions,
 ) -> Result<RecognitionResult, VisionError> {
     let loc = localize_board(image)?;
-    let classification = classifier.classify_board(image, loc.rect)?;
-    let mut result = postprocess_classification_with_options(&classification, options);
-    use_last_move(&mut result, image, loc.rect);
-    result.board_rect = Some(loc.rect);
+    let mut result = recognize_crop(image, loc.rect, classifier, options)?;
     result.localization = Some(loc);
     Ok(result)
 }
@@ -362,11 +366,29 @@ pub fn recognize_crop(
     classifier: &PieceClassifier,
     options: PostprocessOptions,
 ) -> Result<RecognitionResult, VisionError> {
-    let classification = classifier.classify_board(image, rect)?;
+    let tiles = extract_64_tiles(image, rect, classifier.tile_size())?;
+    let classification = classifier.classify_64_tiles(&tiles)?;
     let mut result = postprocess_classification_with_options(&classification, options);
+    check_ground(&mut result, &tiles);
     use_last_move(&mut result, image, rect);
     result.board_rect = Some(rect);
     Ok(result)
+}
+
+/// Flag squares that were read as empty, but are covered, and boards that are one square off.
+fn check_ground(result: &mut RecognitionResult, tiles: &[RgbTile]) {
+    let orientation = result.orientation.orientation;
+    let squares: [Option<Square>; 64] =
+        std::array::from_fn(|index| orientation.square_for_grid(index / 8, index % 8));
+    let empty = squares
+        .map(|square| square.is_some_and(|sq| result.squares[sq as usize].raw_class.is_empty()));
+    let ground = look_at_ground(tiles, &empty);
+    result.light_on_right = ground.light_on_right;
+    for (square, covered) in std::iter::zip(squares, ground.covered) {
+        if let (Some(square), true) = (square, covered) {
+            result.squares[square as usize].low_confidence = true;
+        }
+    }
 }
 
 /// Replace an assumed side to move by the answer of the marked last move, if there is one.

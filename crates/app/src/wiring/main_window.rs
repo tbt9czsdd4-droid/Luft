@@ -96,8 +96,11 @@ pub(crate) fn wire_ui_callbacks(win: &MainWindow, controller: Rc<RefCell<UiContr
     on!(wire, win.on_status_banner_dismissed, |cx| {
         cx.ctrl.clear_banner(cx.main);
     });
+    on!(wire, win.on_status_banner_second_clicked, |cx| {
+        cx.ctrl.handle_banner_action(cx.main, 1);
+    });
     on!(wire, win.on_status_banner_action_clicked, |cx| {
-        cx.ctrl.handle_banner_action(cx.main);
+        cx.ctrl.handle_banner_action(cx.main, 0);
     });
 }
 

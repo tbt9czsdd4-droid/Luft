@@ -342,8 +342,7 @@ impl UiController {
     pub(super) fn show_files_left_out(&mut self, opened: &Path, window: &MainWindow) {
         if let Some(note) = self.files_left_out_note(opened) {
             self.files_left_out = None;
-            let text = format!("{} — {note}", window.get_status_banner_text());
-            self.set_banner(window, &text, window.get_status_banner_is_error());
+            self.extend_banner(window, &note);
         }
     }
 
