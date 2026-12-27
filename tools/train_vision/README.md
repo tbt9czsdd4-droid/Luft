@@ -38,6 +38,26 @@ uv run --project tools/train_vision python tools/train_vision/benchmark.py \
     --model assets/models/chess_piece_cnn_v1.lvis
 ```
 
+## Measure whole boards
+
+`benchmark.py` looks at single squares. This measures complete boards through the real Rust code
+(`crates/vision/examples/score_boards.rs`), and it needs neither PyTorch nor `uv sync`:
+
+```bash
+uv run tools/train_vision/board_test.py                 # the bundled weights
+uv run tools/train_vision/board_test.py --model new.lvis
+```
+
+It takes about 35 seconds on 8 cores. The first run fetches the Lichess piece sets (6 MB, fixed
+commit) into `~/.cache/luft-vision-test`, because some of them may only be used for tests. The
+pictures are always the same; they and `results.tsv`, with one line per picture, are in
+`target/vision-test`. `--final` measures the piece sets that are kept back until the work on a
+model is finished: do not use it to choose between models.
+
+Own screenshots are included if `~/Pictures/luft-screenshots` (or `--real FOLDER`) has a
+`positions.txt` with lines such as `file.png: FEN`, `file.png#2: FEN` for a second board, or
+`file.png: unsure` for a board that nobody can read completely.
+
 ## Weight format (`LVIS` v1)
 
 Defined in `format_lvis.py`: little-endian binary header (`b"LVIS"`, version,
