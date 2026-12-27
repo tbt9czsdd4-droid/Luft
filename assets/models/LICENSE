@@ -14,8 +14,9 @@ Bundled in this repository:
     GPL-3.0-or-later, AGPL-3.0-or-later, MIT, Apache-2.0, CC0-1.0, CC-BY-4.0,
     and CC-BY-SA-4.0)
   - Board themes & textures: assets/boards/ (see assets/boards/textures/LICENSE)
-  - Invented piece shapes: tools/train_vision/piece_shapes.py and
-    procedural_pieces.py (part of Luft, GPL-3.0-or-later)
+  - Invented piece shapes: tools/train_vision/piece_shapes.py,
+    piece_families.py, and procedural_pieces.py (part of Luft,
+    GPL-3.0-or-later)
 
 Not bundled, only drawn for the training, also in changed proportions, line
 widths, and colours (exact versions in tools/train_vision/piece_sources.py):

@@ -203,6 +203,54 @@ def _drawings(picture: Image.Image, bank: AssetBank, rng: random.Random, sq: int
     picture.paste(layer, (0, 0), layer)
 
 
+def _player(picture: Image.Image, rng: random.Random, sq: int) -> None:
+    """What a video player or another window puts over a board: round buttons and see-through pictures.
+
+    The squares keep their classes, so that a button on an empty square is no piece.
+    """
+    buttons, ghost = rng.random() < 0.14, rng.random() < 0.08
+    if not (buttons or ghost):
+        return
+    side = picture.width
+    layer = Image.new("RGBA", picture.size)
+    draw = ImageDraw.Draw(layer)
+    if ghost:  # Patches of other colours, as from a face or a flash of light.
+        colour = tuple(rng.randint(0, 255) for _ in range(3))
+        x, y, wide, high = rng.uniform(0, side), rng.uniform(0, side), rng.uniform(0.7, 2) * sq, rng.uniform(0.7, 2.5) * sq
+        for _ in range(rng.randint(2, 6)):
+            shade = tuple(max(0, min(255, c + rng.randint(-60, 60))) for c in colour)
+            cx, cy, rx, ry = x + rng.uniform(-0.7, 0.7) * wide, y + rng.uniform(-0.7, 0.7) * high, rng.uniform(0.3, 1) * wide, rng.uniform(0.3, 1) * high
+            draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(*shade, rng.randint(45, 120)))
+        layer = layer.filter(ImageFilter.GaussianBlur(sq * rng.uniform(0.03, 0.4)))
+        draw = ImageDraw.Draw(layer)
+    if buttons:  # In a row at an edge or anywhere, with a sign in the middle.
+        r, dark = sq * rng.uniform(0.2, 0.42), rng.random() < 0.8
+        fill = (*((rng.randint(0, 60),) * 3 if dark else (rng.randint(200, 255),) * 3), rng.randint(90, 235))
+        sign = (255, 255, 255, 240) if dark else (20, 20, 20, 240)
+        y = rng.choice([rng.uniform(0.3, 0.8) * sq, side - rng.uniform(0.3, 0.8) * sq, rng.uniform(0, side)])
+        for x in rng.sample([0.5 * sq, 1.4 * sq, side / 2, side - 1.4 * sq, side - 0.5 * sq, rng.uniform(0, side)], rng.randint(1, 4)):
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+            kind, a, w = rng.choice(["pause", "play", "dots", "cross", "plus", "menu"]), r * 0.42, max(1, round(r * 0.18))
+            if kind == "pause":
+                for dx in (-0.6, 0.6):
+                    draw.line((x + dx * a, y - a, x + dx * a, y + a), fill=sign, width=max(1, 2 * w))
+            elif kind == "play":
+                draw.polygon([(x - a * 0.7, y - a), (x + a, y), (x - a * 0.7, y + a)], fill=sign)
+            elif kind == "dots":
+                turned = rng.random() < 0.3
+                for k in (-1, 0, 1):
+                    cx, cy = (x + k * a, y) if turned else (x, y + k * a)
+                    draw.ellipse((cx - w, cy - w, cx + w, cy + w), fill=sign)
+            elif kind == "menu":
+                for k in (-1, 0, 1):
+                    draw.line((x - a, y + k * a * 0.8, x + a, y + k * a * 0.8), fill=sign, width=w)
+            else:
+                lines = [(-a, -a, a, a), (-a, a, a, -a)] if kind == "cross" else [(-a, 0, a, 0), (0, -a, 0, a)]
+                for x0, y0, x1, y1 in lines:
+                    draw.line((x + x0, y + y0, x + x1, y + y1), fill=sign, width=w)
+    picture.paste(layer, (0, 0), layer)
+
+
 def _damage(picture: Image.Image, rng: random.Random, sq: int) -> Image.Image:
     """Blur, colours, noise, and compression of the whole picture."""
     kind = rng.random()
@@ -255,6 +303,8 @@ def draw_board(bank: AssetBank, rng: random.Random) -> tuple[np.ndarray, np.ndar
         y = round((square // 8 + 0.5) * sq - piece.height / 2 + dy)
         board.paste(piece, (x, y), piece)
     _drawings(board, bank, rng, sq, labels)
+    if not printed:
+        _player(board, rng, sq)
 
     around = rng.choice([light, dark, (255, 255, 255), (30, 30, 30), tuple(rng.randint(0, 255) for _ in range(3))])
     picture = Image.new("RGB", (side + 2 * margin,) * 2, around)

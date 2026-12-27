@@ -46,7 +46,7 @@ from synth import REPO_ROOT, AssetBank
 BUNDLED = REPO_ROOT / "assets/models/chess_piece_cnn_v1.lvis"
 # Other sets than in `train.py`, and more of them. The network knows the old ones too well: it reads
 # them without mistakes, so there would be nothing to learn from the other squares.
-VARIED_SETS = {"per_folder": 40, "per_font": 40, "invented": 3000, "seed": 20261228}
+VARIED_SETS = {"per_folder": 40, "per_font": 40, "invented": 3000, "families": 4000, "figures": 1500, "seed": 20261228}
 LOOKS, INNER, HEADS = 2, 64, 4
 
 

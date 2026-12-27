@@ -1,4 +1,5 @@
-"""Many piece sets for training: free sets, chess symbols of free fonts, and invented shapes.
+"""Many piece sets for training: free sets, chess symbols of free fonts, and invented shapes
+(`piece_shapes.py`, `piece_families.py`).
 
 Every picture of a piece becomes a drawing: where the piece is, and where its lines are. A drawing is
 then distorted (proportions, line width, a shaky hand) and coloured at random, so that the network
@@ -10,6 +11,7 @@ Fonts and the Lichess sets come from fixed versions into a cache folder outside 
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import io
 import os
@@ -25,6 +27,7 @@ import numpy as np
 import resvg_py
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import piece_families
 import piece_shapes
 from board_test import CACHE as LICHESS_CACHE
 from board_test import fetch_pieces
@@ -105,8 +108,11 @@ def folder_set(folder: Path) -> dict[str, tuple[Drawing, Drawing]]:
     return {role: _from_pictures(picture(f"w{role}"), picture(f"b{role}")) for role in ROLES}
 
 
-def invented_set(rng: random.Random) -> dict[str, tuple[Drawing, Drawing]]:
-    return {role: _from_pictures(_render(white), _render(black)) for role, (white, black) in piece_shapes.draw_set(rng).items()}
+INVENTED = {"shape": piece_shapes.draw_set, "family": piece_families.draw_family, "figure": piece_families.draw_figures}
+
+
+def invented_set(kind: str, rng: random.Random) -> dict[str, tuple[Drawing, Drawing]]:
+    return {role: _from_pictures(_render(white), _render(black)) for role, (white, black) in INVENTED[kind](rng).items()}
 
 
 def _filled(alpha: Image.Image) -> Image.Image:
@@ -247,6 +253,10 @@ class Colours:
     shade: float
     shade_side: int
     gap: int  # Paper around a printed piece.
+    shade_kind: str = "side"  # Or "split", with a hard edge in the middle, "down", or "round".
+    band: tuple[float, float] = (0.0, 0.0)  # A part of the height with another colour, such as a red knob.
+    white_band: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    black_band: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 def _tint(rng: random.Random, brightness: float, warmth: float) -> tuple[float, float, float]:
@@ -256,12 +266,50 @@ def _tint(rng: random.Random, brightness: float, warmth: float) -> tuple[float, 
     return (min(1.0, r), min(1.0, g), min(1.0, b))
 
 
+def _paint(rng: random.Random, hue: float, strength: float, brightness: float) -> tuple[float, float, float]:
+    """A real colour of this brightness, such as dark red or ivory."""
+    full = np.array(colorsys.hsv_to_rgb(hue % 1, strength, 1.0))
+    colour = full * brightness / _luma(full)
+    over = max(1.0, float(colour.max()))  # Too bright for this colour: paler instead.
+    grey = brightness if over == 1.0 else (over - 1) / max(1e-6, over - brightness)
+    if over > 1.0:
+        colour = colour * (1 - grey) + brightness * grey
+    r, g, b = (float(min(1.0, max(0.0, c))) for c in colour)
+    return (r, g, b)
+
+
+def _painted(rng: random.Random) -> Colours:
+    """Sets in real colours: red and ivory, navy and pink, gold and green, with strong shades."""
+    def hue() -> float:
+        return rng.uniform(-0.03, 0.14) if rng.random() < 0.55 else rng.random()  # Often red, wood, or gold.
+    white_hue, black_hue = hue(), hue()
+    # Far enough apart that White stays the lighter side in the shade, too.
+    white_level = rng.uniform(0.77, 0.97)
+    black_level = min(rng.uniform(0.05, 0.33), white_level - 0.5)
+    line = rng.uniform(0.0, 0.13)
+    dark = _paint(rng, black_hue, rng.uniform(0, 0.9), max(0.01, min(line, black_level * 0.6)))
+    light = _paint(rng, white_hue, rng.uniform(0, 0.5), rng.uniform(0.7, 1.0))
+    band = (0.0, 0.0) if rng.random() < 0.75 else (0.0, rng.uniform(0.12, 0.3)) if rng.random() < 0.6 else (rng.uniform(0.2, 0.5), rng.uniform(0.6, 0.9))
+    return Colours(
+        white=_paint(rng, white_hue, rng.uniform(0.08, 0.6), white_level), white_line=dark, white_strength=rng.choice([1.0, 1.0, rng.uniform(0.5, 1.0)]),
+        black=_paint(rng, black_hue, rng.uniform(0.3, 0.95), black_level), black_line=dark, black_detail=light,
+        black_strength=rng.choice([0.0, 1.0, rng.uniform(0.4, 1.0)]), black_from_white=black_level > 0.14 and rng.random() < 0.6,
+        outline=rng.choice([0, 0, 1, 2, 3]), black_outline_light=rng.random() < 0.3, thicker=rng.choice([-1, 0, 0, 1, 2]),
+        shade=rng.uniform(0.08, 0.32) if rng.random() < 0.6 else 0.0, shade_side=rng.choice([-1, 1]), gap=0,
+        shade_kind=rng.choice(["side", "side", "split", "down", "round"]),
+        band=band, white_band=_paint(rng, rng.random(), rng.uniform(0.2, 0.9), rng.uniform(0.55, 0.9)),
+        black_band=_paint(rng, rng.random(), rng.uniform(0.2, 0.9), rng.uniform(0.1, 0.35)),
+    )
+
+
 def sample_colours(rng: random.Random, printed: bool = False) -> Colours:
     if printed:
         ink, paper = rng.uniform(0, 0.12), rng.uniform(0.93, 1.0)
         white, black = (paper,) * 3, (ink,) * 3
         return Colours(white, black, 1.0, black, black, white, 1.0, False, rng.choice([0, 0, 0, 2]), True, rng.choice([-1, 0, 0, 1, 2]), 0.0, 1,
                        rng.choice([0, 0, 2, 4]))
+    if rng.random() < 0.28:
+        return _painted(rng)
     kind = rng.random()
     white_level = rng.uniform(0.9, 1.0) if kind < 0.6 else rng.uniform(0.76, 0.9)
     white = _tint(rng, white_level, 0.12 if white_level > 0.9 else rng.uniform(0.0, 0.5))
@@ -280,8 +328,21 @@ def sample_colours(rng: random.Random, printed: bool = False) -> Colours:
         black_from_white=grey and rng.random() < 0.75 or rng.random() < 0.1,
         outline=rng.choice([0, 0, 0, 1, 2, 3]), black_outline_light=not grey and rng.random() < 0.3,
         thicker=rng.choice([-1, 0, 0, 0, 1, 2]), shade=rng.uniform(0.05, 0.3 if white_level > 0.9 else 0.15) if rng.random() < 0.45 else 0.0,
-        shade_side=rng.choice([-1, 1]), gap=0,
+        shade_side=rng.choice([-1, 1]), gap=0, shade_kind=rng.choice(["side", "side", "side", "split", "split", "down"]),
     )
+
+
+def _shadow(c: Colours) -> np.ndarray:
+    """How dark each place is, from 0 to 1."""
+    across = np.linspace(-1, 1, SIZE, dtype=np.float32) * c.shade_side
+    x, y = np.broadcast_to(across, (SIZE, SIZE)), np.broadcast_to(np.linspace(-1, 1, SIZE, dtype=np.float32)[:, None], (SIZE, SIZE))
+    if c.shade_kind == "split":
+        return (x + 0.12 * y > 0).astype(np.float32)
+    if c.shade_kind == "down":
+        return 0.5 * (1 + y)
+    if c.shade_kind == "round":  # Light from above, dark towards both sides.
+        return np.clip(np.hypot(x + 0.25, 0.8 * (y + 0.2)), 0, 1)
+    return 0.5 * (1 + x)
 
 
 def _spread(channel: np.ndarray, pixels: int) -> np.ndarray:
@@ -299,9 +360,13 @@ def coloured(white: Drawing, black: Drawing, colours: Colours, is_white: bool, s
     mask = drawing.mask
     fill = np.array(c.white if is_white else c.black, np.float32)
     picture = np.broadcast_to(fill, (SIZE, SIZE, 3)).copy()
+    if c.band[1] > c.band[0]:
+        rows = np.flatnonzero(mask.max(axis=1) > 0.3)
+        if rows.size:
+            top, height = rows[0], rows[-1] - rows[0]
+            picture[int(top + height * c.band[0]) : int(top + height * c.band[1])] = c.white_band if is_white else c.black_band
     if c.shade:
-        side = np.linspace(-1, 1, SIZE, dtype=np.float32)[None, :, None] * c.shade_side
-        picture *= 1 - c.shade * 0.5 * (1 + side)
+        picture *= 1 - c.shade * _shadow(c)[..., None]
     if is_white or c.black_from_white:
         lines, colour = _spread(drawing.lines, c.thicker), (c.white_line if is_white else c.black_line)
         strength = c.white_strength if is_white else 1.0
@@ -331,7 +396,7 @@ def _source(kind: str, first: str, second: str, chars: str) -> dict[str, tuple[D
         return folder_set(Path(first))
     if kind == "font":
         return font_set(Path(first), Path(second), chars)
-    return invented_set(random.Random(first))
+    return invented_set(kind, random.Random(first))
 
 
 def _make(job: tuple[tuple[str, str, str, str], str, float, bool, int]) -> dict[str, Image.Image]:
@@ -351,8 +416,8 @@ def _make(job: tuple[tuple[str, str, str, str], str, float, bool, int]) -> dict[
     return result
 
 
-def training_sets(folders: list[Path], sprite_size: int, per_folder: int = 10, per_font: int = 12, invented: int = 600,
-                  seed: int = 20261227) -> list[tuple[str, dict[str, Image.Image], float]]:
+def training_sets(folders: list[Path], sprite_size: int, per_folder: int = 10, per_font: int = 12, invented: int = 1500,
+                  families: int = 2500, figures: int = 600, seed: int = 20261227) -> list[tuple[str, dict[str, Image.Image], float]]:
     """All varied sets as (name, pieces, weight). The weights of each kind of source add up to about 1."""
     fetch_pieces(LICHESS_CACHE / "lila")
     folders = folders + [LICHESS_CACHE / "lila/public/piece" / name for name in LICHESS_SETS]
@@ -360,13 +425,15 @@ def training_sets(folders: list[Path], sprite_size: int, per_folder: int = 10, p
     for kind, sources, copies in (
         ("free", [("folder", str(folder), "", "") for folder in folders], per_folder),
         ("font", [("font", str(white), str(black), chars) for white, black, chars in fetch_fonts()], per_font),
-        ("shape", [("invented", f"{seed}/{i}", "", "") for i in range(invented)], 1),
+        ("shape", [("shape", f"{seed}/{i}", "", "") for i in range(invented)], 1),
+        ("family", [("family", f"{seed}/family/{i}", "", "") for i in range(families)], 1),
+        ("figure", [("figure", f"{seed}/figure/{i}", "", "") for i in range(figures)], 1),
     ):
         for i, source in enumerate(sources):
             for k in range(copies):
                 # About a third looks printed. Fonts first as they are, then more and more distorted.
-                printed = k % 3 == 0 if kind != "shape" else i % 3 == 0
-                strength = 0.0 if kind == "font" and k < 2 else 1.0 if kind != "shape" else 0.3
+                printed = k % 3 == 0 if kind not in INVENTED else i % (3 if kind == "shape" else 5) == 0
+                strength = 0.0 if kind == "font" and k < 2 else 1.0 if kind not in INVENTED else 0.3
                 name = f"proc_book_{kind}_{i}_{k}" if printed else f"var_{kind}_{i}_{k}"
                 jobs.append((source, f"{seed}/{kind}/{i}/{k}", strength, printed, sprite_size))
                 # Letters and symbols are no chess pieces, so they count less.

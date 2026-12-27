@@ -19,9 +19,11 @@ uv sync --project tools/train_vision
 
 - the sets in `assets/pieces/`, also with other colours, and 30 simple sets of our own
   (`procedural_pieces.py`);
-- about 850 varied sets from `piece_sources.py`: the same free sets, `papercut` and `totoy` from
+- about 4,900 varied sets from `piece_sources.py`: the same free sets, `papercut` and `totoy` from
   Lichess, and the chess symbols of free fonts, all with changed proportions, line widths, and
-  colours, and 600 invented sets (`piece_shapes.py`).
+  colours, and 4,600 invented sets: 1,500 whose pieces are drawn one by one (`piece_shapes.py`),
+  2,500 families whose king, queen, and bishop share the foot, stem, and head, and 600 with figures
+  that nobody can name, so that the network learns to be unsure (both `piece_families.py`).
 
 The first run fetches the fonts into `~/.cache/luft-vision-train` and the Lichess sets into
 `~/.cache/luft-vision-test`, at fixed versions. Symbola is only used if the system has it
@@ -39,7 +41,7 @@ uv run tools/train_vision/board_test.py --model tools/train_vision/runs/boards.l
 
 **Whole boards** (`train_boards.py`, about 5 minutes): adds a small layer in which every square looks
 at the other 63, and trains it together with the rest. The boards come from `board_synth.py`: one
-piece set, one board, and one kind of damage for all 64 squares, with 3,900 varied sets that `train.py`
+piece set, one board, and one kind of damage for all 64 squares, with 9,500 varied sets that `train.py`
 did not use. They are drawn while the training runs, about 1,200 per second. Without `--start` it goes
 on from the bundled weights, which is enough after small changes to the boards.
 

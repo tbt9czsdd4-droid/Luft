@@ -89,7 +89,7 @@ BUILTIN_FLAT_PALETTES: list[tuple[tuple[int, int, int], tuple[int, int, int]]] =
 
 # How much each kind of set from `piece_sources.py` counts, compared with the weights above. The sets
 # above and their variants add up to about 21, the 30 of `procedural_pieces.py` to 10.
-SOURCE_WEIGHTS = {"free": 14.0, "font": 9.0, "shape": 18.0}
+SOURCE_WEIGHTS = {"free": 14.0, "font": 9.0, "shape": 18.0, "family": 20.0, "figure": 6.0}
 
 COORDINATE_GLYPHS = list("abcdefgh12345678")
 
