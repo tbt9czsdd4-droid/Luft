@@ -1275,6 +1275,11 @@ fn headless_nibbler_side_panel_shares_its_height_between_lines_and_comment() {
 fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
     let rig = EngineRig::new("low_area");
     let window = &rig.window;
+    // Names of its own from the start. The real ones are read in the background, and until they are
+    // there, every step removes the strip with the name.
+    let mut openings = OpeningIndex::new();
+    assert_eq!(openings.load_tsv_str("B00\tSome Opening\t1. e4").loaded, 1);
+    rig.controller.borrow_mut().opening_index = Some(Some(openings));
     window.show().expect("show");
     resize(window, 700.0, 620.0);
     window.invoke_menu_action("layout-nibbler".into());
@@ -1287,8 +1292,6 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
     rig.dispatch(Action::ApplySmartPaste(format!(
         "1. e4 {{ [%eval 0.3] }} f6? {{ [%eval 1.5] Mistake. e5 was best. }} (1... e5) {moves}*"
     )));
-    // The opening names are read in the background, so this test sets one itself.
-    window.set_opening_name("Some Opening".into());
     rig.dispatch(Action::LastMove);
     assert!(window.get_eval_graph().visible && window.get_report_visible());
 
@@ -1307,6 +1310,7 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
             if step % 8 > 1 {
                 continue;
             }
+            assert_eq!(window.get_opening_name(), "Some Opening");
             let card = LowerCard::paint(window);
             assert_eq!(card.has_graph(), graph, "{height}");
             let shown = card.current_move().expect("in view");

@@ -1,10 +1,9 @@
-# Handoff: 2026-12-27, M22.10 done
+# Handoff: 2026-12-27, M22.15 repaired, Windows run open
 
 ## Next task
-**M22.15** (unreliable test) in `ROADMAP.md`. Then M22.14 (new `README.md`, Smart Paste in front) and the release.
+**M22.15** in `ROADMAP.md` is repaired, but one check is open: the tests must pass once on Windows on GitHub. That needs a push of `main` (ask the user). When it has passed, tick M22.15 and go on with **M22.14** (new `README.md`, Smart Paste in front) and the release.
 
-- The test is `headless_low_nibbler_area_shows_moves_instead_of_the_graph` (`crates/app/src/tests/windows.rs`). In M22.10 it failed once, at `windows.rs:1316` ("0, step 0"), while a release build ran beside all tests. Without that load it passed 6 times alone and 5 times with all tests of `crates/app`. So load on the computer probably helps to reproduce it.
-- Find the cause first; do not repeat the test, wait longer, or loosen the check.
+- Cause: the test expected the strip with the opening name before the names were read in the background. Now it has its own names. Details are in `DECISIONS.md` (M22.15).
 
 **For M22.14:** pictures that are read for sure now go straight to the board; `README.md` (l. 57) still says that the board editor always opens. Known weaknesses for the honest sentence: something lying over the board, old book pages, unusual piece sets.
 
@@ -14,7 +13,7 @@
 3. After CI and the Windows check, push the tag.
 
 ## State
-- Not pushed yet: M22.10 and `5fc9fec` (the task M22.15). Ask before every push. CI: Linux and Windows passed before; macOS never got a runner, so M22 is untested there.
+- Not pushed yet: `5fc9fec`, M22.10, and M22.15. Ask before every push. CI: Linux and Windows passed before; macOS never got a runner, so M22 is untested there.
 - Tests: 594 passed.
 - Release 0.2.0 is on GitHub. `~/.local/bin/luft` is the same build, without M22.
 - For the next release, the version is in `Cargo.toml`, `Cargo.lock`, and `assets/macos/Info.plist`. No free macOS runner: `gh run rerun <id> --failed`.
@@ -30,6 +29,7 @@
 - Ask before deleting anything outside the project.
 - After new weights, the reference values in `crates/vision/src/cnn.rs` must come from `run_lvis_numpy`, never from Rust.
 - After a Slint update, check the menu keys (M20.15 in `DECISIONS.md`).
+- Tests that check the place of the moves need their own `opening_index` or a hidden opening name.
 - Tests that open or save a file need a config in a temporary folder and must not search for real engines (`NoEngineFinder`).
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S overwrites the opened file.
 - Not tried by hand on macOS: engine search, saving, native menu, copied files.
