@@ -271,6 +271,7 @@ impl UiController {
             opening_index: None,
             opening_index_rx: None,
             startup_warning: None,
+            files_left_out: None,
         }
     }
 
@@ -682,6 +683,7 @@ impl UiController {
                     });
                 }
                 Effect::ReadPgnFile(path) => {
+                    self.files_left_out = None;
                     self.file_io
                         .submit(FileIoRequest::ReadPgnFile { path: path.clone() });
                 }
@@ -708,6 +710,18 @@ impl UiController {
                         window,
                         false,
                     );
+                }
+                Effect::RecognizeEncodedImage(bytes) => {
+                    self.start_vision_recognition(
+                        VisionRequest::RecognizeEncoded {
+                            bytes: Arc::clone(bytes),
+                        },
+                        window,
+                        false,
+                    );
+                }
+                Effect::NoteFilesLeftOut { opened, count } => {
+                    self.files_left_out = Some((opened.clone(), *count));
                 }
                 Effect::RecognizeImageCrop {
                     source,

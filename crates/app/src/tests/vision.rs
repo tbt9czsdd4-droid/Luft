@@ -52,6 +52,7 @@ fn smart_paste_image_priority_file_import_and_vision_worker_handoff() {
                 read_count: Rc::default(),
                 next_image: Rc::clone(&clip_image),
                 image_read_count: Rc::clone(&clip_image_reads),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::clone(&file_requests),
@@ -346,6 +347,7 @@ fn board_editor_vision_review_rotate_180_crop_fallback_and_editor_paste() {
                 read_count: Rc::default(),
                 next_image: Rc::clone(&clip_image),
                 image_read_count: Rc::clone(&clip_image_reads),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::default(),
@@ -662,6 +664,7 @@ fn end_to_end_clipboard_bitmap_through_real_vision_worker_to_board_editor_and_lo
                 read_count: Rc::default(),
                 next_image: Rc::clone(&clip_image),
                 image_read_count: Rc::clone(&clip_image_reads),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::default(),
@@ -905,6 +908,7 @@ fn fast_image_paste_preference_loads_high_confidence_directly_and_falls_back_whe
                 read_count: Rc::default(),
                 next_image: Rc::clone(&clip_image),
                 image_read_count: Rc::default(),
+                ..RecordingClipboard::default()
             }),
             Box::new(RecordingFileIo {
                 requests: Rc::default(),
@@ -1143,6 +1147,162 @@ fn a_linked_picture_is_downloaded_unless_the_clipboard_has_the_picture_itself() 
     assert!(!window.get_link_import_open() && window.get_link_import_running());
     loaded(downloads.borrow()[2].0);
     assert_eq!(vision_requests.borrow()[2].1, expected);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn copied_files_go_before_the_text_and_the_icon_that_come_with_them() {
+    init_headless_slint_platform();
+    let dir = make_temp_test_dir("copied_files");
+    let pieces_dir = locate_piece_set_dir(DEFAULT_PIECE_SET).expect("bundled cburnett pieces");
+    let clip_text = Rc::new(RefCell::new(None));
+    let clip_files = Rc::new(RefCell::new(Vec::new()));
+    let vision_requests = Rc::new(RefCell::new(Vec::<(u64, VisionRequest)>::new()));
+    let vision_events = Rc::new(RefCell::new(Vec::new()));
+    // Finder offers the icon of a copied file as a picture.
+    let icon = RgbaImage::from_rgba(4, 4, vec![180; 4 * 4 * 4]).expect("picture");
+    let controller = Rc::new(RefCell::new(
+        UiController::with_sinks(
+            load_piece_images(&pieces_dir).expect("load pieces"),
+            ConfigStore::load_from_path(dir.join("config.toml")),
+            Box::new(RecordingClipboard {
+                next_read: Rc::clone(&clip_text),
+                next_image: Rc::new(RefCell::new(Some(icon.clone()))),
+                next_files: Rc::clone(&clip_files),
+                ..RecordingClipboard::default()
+            }),
+            Box::new(luft::FileIoWorker::new()),
+        )
+        .with_vision(Box::new(RecordingVision::new(
+            Rc::clone(&vision_requests),
+            Rc::clone(&vision_events),
+            Rc::default(),
+        ))),
+    ));
+    let window = MainWindow::new().expect("main window");
+    let editor_win = BoardEditorWindow::new().expect("board editor");
+    controller.borrow_mut().board_editor_window = Some(editor_win.as_weak());
+    wire_ui_callbacks(&window, Rc::clone(&controller));
+    wire_board_editor_callbacks(&window, &editor_win, Rc::clone(&controller));
+    controller.borrow_mut().sync_all(&window);
+
+    let paste = |files: &[&Path]| {
+        let names = files.iter().filter_map(|path| path.file_name());
+        let names: Vec<_> = names.map(|name| name.to_string_lossy()).collect();
+        *clip_text.borrow_mut() = Some(names.join("\n"));
+        *clip_files.borrow_mut() = files.iter().map(|path| path.to_path_buf()).collect();
+        window.invoke_menu_action("smart-paste".into());
+    };
+    let wait_for_file = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while controller.borrow().file_io.has_pending_work() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the file worker hangs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            controller.borrow_mut().poll_file_io(&window);
+        }
+    };
+    let banner = || window.get_status_banner_text().to_string();
+
+    // A copied game opens like File -> Open: Save writes to its file.
+    let club = dir.join("club night.pgn");
+    std::fs::write(&club, "[White \"Anna\"]\n\n1. e4 e5 *\n").expect("write PGN");
+    paste(&[&club]);
+    wait_for_file();
+    assert_eq!(banner(), "Opened club night.pgn");
+    let store_path = |controller: &UiController| {
+        let path = controller.state.store().file_path();
+        path.map(Path::to_path_buf)
+    };
+    assert_eq!(store_path(&controller.borrow()), Some(club.clone()));
+    let recent = controller.borrow().config.config().recent_files.clone();
+    assert_eq!(recent, std::slice::from_ref(&club));
+    for action in [
+        Action::NextMove,
+        Action::SetMoveNag(Some(luft_core::Nag::GOOD)),
+        Action::SavePgn,
+    ] {
+        controller.borrow_mut().dispatch(&window, action);
+    }
+    wait_for_file();
+    assert_eq!(banner(), "Saved club night.pgn");
+    let saved = std::fs::read_to_string(&club).expect("saved PGN");
+    assert!(saved.contains("1. e4 $1 e5"), "{saved}");
+
+    // With several files, the first game or picture opens, and the message counts the others.
+    let notes = dir.join("notes.txt");
+    let board = dir.join("board.png");
+    paste(&[&notes, &club, &board]);
+    wait_for_file();
+    assert_eq!(
+        banner(),
+        "Opened club night.pgn — the other 2 files were left out"
+    );
+    assert!(!window.get_status_banner_is_error());
+    paste(&[&club]);
+    wait_for_file();
+    assert_eq!(banner(), "Opened club night.pgn");
+
+    // Files that Luft cannot read say so, and neither their icon nor their name is used.
+    paste(&[&notes]);
+    assert!(window.get_status_banner_is_error());
+    assert!(banner().starts_with("`notes.txt` is not a PGN file"));
+    paste(&[&dir.join("gone.pgn")]);
+    wait_for_file();
+    assert!(
+        banner().contains("file or folder not found"),
+        "{}",
+        banner()
+    );
+    assert!(vision_requests.borrow().is_empty());
+
+    // A copied picture is recognized, and the board editor counts the other files too.
+    let not_found = |request_id: u64| {
+        vision_events.borrow_mut().push(VisionEvent::Failed {
+            request_id,
+            source: VisionImageSource::File(board.clone()),
+            image: Some(Arc::new(icon.clone())),
+            board_not_found: true,
+            error: "No chessboard".to_owned(),
+        });
+        controller.borrow_mut().poll_vision(&window);
+    };
+    let request = VisionRequest::RecognizeFile {
+        path: board.clone(),
+    };
+    paste(&[&board, &club]);
+    assert_eq!(vision_requests.borrow().last(), Some(&(1, request.clone())));
+    not_found(1);
+    assert!(banner().ends_with("Board Editor — the other file was left out"));
+    let notice = || editor_win.get_validation_message().to_string();
+    assert_eq!(notice(), "No chessboard — the other file was left out");
+
+    // Pasting inside the board editor takes copied pictures, but no games.
+    let paste_in_editor = |files: &[&Path]| {
+        *clip_files.borrow_mut() = files.iter().map(|path| path.to_path_buf()).collect();
+        let is_macos = cfg!(target_os = "macos");
+        assert!(editor_win.invoke_editor_key_pressed(
+            SharedString::from("v"),
+            !is_macos,
+            is_macos,
+            false,
+            false,
+            false,
+        ));
+    };
+    paste_in_editor(&[&club]);
+    assert_eq!(
+        notice(),
+        "`club night.pgn` is not a picture (PNG, JPEG, WebP)"
+    );
+    paste_in_editor(&[&club, &board, &notes]);
+    assert_eq!(vision_requests.borrow().last(), Some(&(2, request)));
+    not_found(2);
+    assert_eq!(notice(), "No chessboard — the other 2 files were left out");
+    assert_eq!(vision_requests.borrow().len(), 2);
 
     let _ = std::fs::remove_dir_all(dir);
 }

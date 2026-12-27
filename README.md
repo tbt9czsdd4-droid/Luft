@@ -42,6 +42,7 @@ Switch in **View → Layout** or **Preferences → General**. In both layouts yo
 - **Files with errors:** if some games cannot be read, Luft opens the others and tells you what it skipped. Saving then asks for a new file, so the original stays complete.
 - **Import from a link:** paste a link to a Lichess game, study, puzzle, or broadcast, or to a Chess.com game. A puzzle opens where it starts, with the solution as the next moves. Links to an analysis board or a board editor open their position without going online, and a link to a picture on any website is downloaded and read like a pasted picture.
 - **Paste any text** (`Ctrl+V`): Luft finds the positions and links in it, for example in a mail, a forum post, or an engine log, and also boards drawn with characters. Several finds open as a list. Moves can have figurines (`♘f3`), the piece letters of German, French, Spanish, Italian, Dutch, or Portuguese, or forms such as `e2e4` and `Ng1-f3`. If a move is not legal, the game opens up to it, and Luft names it.
+- **Paste a file:** copy a PGN file or a picture in the file manager and press `Ctrl+V`. A PGN file opens as with **File → Open PGN…**, so saving writes to it. A path as text works too.
 - **Undo** (`Ctrl+Z`) covers all changes to a game, and also New Game, Open, and paste.
 - **Opening names** with ECO codes, recognised offline, also after transpositions.
 - **Players, result, and clocks** above and below the board, if the game has them.
@@ -145,7 +146,7 @@ On macOS, use `Cmd` instead of `Ctrl`. You can change all of them except `Esc` i
 | Files and view | |
 | --- | --- |
 | New game / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
-| Paste a position, game, link, or picture | `Ctrl+V` |
+| Paste a position, game, link, picture, or file | `Ctrl+V` |
 | Copy the position (FEN) / the game (PGN) | `Ctrl+C` / `Ctrl+Shift+C` |
 | Board editor | `Ctrl+E` |
 | Flip the board / arrows / evaluation bar | `F` / `A` / `B` |

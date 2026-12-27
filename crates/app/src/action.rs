@@ -84,11 +84,13 @@ pub enum Action {
     CopyFen,
     /// Copy the current game's PGN to the system clipboard (`Ctrl+Shift+C`).
     CopyPgn,
-    /// Read the system clipboard and auto-detect FEN, PGN, game URL, local image path, or RGBA bitmap (`Ctrl+V`).
+    /// Read the system clipboard and auto-detect copied files, FEN, PGN, game URL, local paths, or RGBA bitmap (`Ctrl+V`).
     SmartPaste,
     /// Apply clipboard text captured for Smart Paste (FEN, single-/multi-game PGN, Lichess/Chess.com URL,
-    /// local image path, or any text with positions or links in it).
+    /// paths of local files, or any text with positions or links in it).
     ApplySmartPaste(String),
+    /// Open the first PGN file or picture among files that were copied in the file manager.
+    OpenPastedFiles(Vec<PathBuf>),
     /// Prompt to open a local PNG/JPEG/WebP image for offline board recognition (`File -> Import Position from Image...`).
     ImportImage,
     /// Run offline board recognition on a local PNG/JPEG/WebP image file off the UI thread.

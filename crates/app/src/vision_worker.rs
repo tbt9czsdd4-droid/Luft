@@ -56,6 +56,8 @@ pub enum VisionRequest {
     },
     /// Read and decode a PNG/JPEG/WebP image file off-thread, then run Stages 1–3 recognition.
     RecognizeFile { path: PathBuf },
+    /// Decode the PNG/JPEG/WebP picture from a copied text off-thread, then run Stages 1–3.
+    RecognizeEncoded { bytes: Arc<[u8]> },
     /// Re-run Stages 2–3 recognition on an explicit board crop rectangle inside `image`.
     RecognizeCrop {
         source: VisionImageSource,
@@ -74,6 +76,7 @@ impl VisionRequest {
                 source.clone()
             }
             Self::RecognizeFile { path } => VisionImageSource::File(path.clone()),
+            Self::RecognizeEncoded { .. } => VisionImageSource::Clipboard,
         }
     }
 
@@ -81,14 +84,11 @@ impl VisionRequest {
     #[must_use]
     pub fn initial_status(&self) -> String {
         match self {
-            Self::RecognizeImage { source, .. } => {
-                format!("Recognizing chessboard from {}...", source.display_label())
-            }
-            Self::RecognizeFile { path } => {
-                let label = VisionImageSource::File(path.clone()).display_label();
+            Self::RecognizeCrop { .. } => "Recognizing cropped chessboard...".to_owned(),
+            _ => {
+                let label = self.source().display_label();
                 format!("Recognizing chessboard from {label}...")
             }
-            Self::RecognizeCrop { .. } => "Recognizing cropped chessboard...".to_owned(),
         }
     }
 }
@@ -192,8 +192,8 @@ impl VisionWorker {
                 | VisionRequest::RecognizeCrop { source, image, .. } => {
                     (source.clone(), Some(Arc::clone(image)))
                 }
-                VisionRequest::RecognizeFile { path } => {
-                    (VisionImageSource::File(path.clone()), None)
+                VisionRequest::RecognizeFile { .. } | VisionRequest::RecognizeEncoded { .. } => {
+                    (request.source(), None)
                 }
             };
             self.pending_events.push_back(VisionEvent::Failed {
@@ -212,7 +212,9 @@ impl VisionWorker {
             let fallback_image = match &request {
                 VisionRequest::RecognizeImage { image, .. }
                 | VisionRequest::RecognizeCrop { image, .. } => Some(Arc::clone(image)),
-                VisionRequest::RecognizeFile { .. } => None,
+                VisionRequest::RecognizeFile { .. } | VisionRequest::RecognizeEncoded { .. } => {
+                    None
+                }
             };
             if tx
                 .send(WorkerCommand {
@@ -361,27 +363,31 @@ fn execute_command(
 
     // 1. Acquire / decode the RGBA image off-thread before loading weights so unreadable files
     //    or unsupported formats fail fast with a clear message.
-    let image: Arc<RgbaImage> = match &request {
+    let decoded = match &request {
         VisionRequest::RecognizeImage { image, .. }
-        | VisionRequest::RecognizeCrop { image, .. } => Arc::clone(image),
+        | VisionRequest::RecognizeCrop { image, .. } => Ok(Arc::clone(image)),
         VisionRequest::RecognizeFile { path } => {
             let label = source.display_label();
             let _ = ev_tx.send(VisionEvent::Progress {
                 request_id,
                 message: format!("Reading {label}..."),
             });
-            match RgbaImage::from_file(path) {
-                Ok(img) => Arc::new(img),
-                Err(err) => {
-                    return Some(VisionEvent::Failed {
-                        request_id,
-                        source: source.clone(),
-                        image: None,
-                        board_not_found: false,
-                        error: format_vision_error(&err, &source),
-                    });
-                }
-            }
+            RgbaImage::from_file(path).map(Arc::new)
+        }
+        VisionRequest::RecognizeEncoded { bytes } => {
+            RgbaImage::from_encoded_bytes(bytes).map(Arc::new)
+        }
+    };
+    let image = match decoded {
+        Ok(image) => image,
+        Err(err) => {
+            return Some(VisionEvent::Failed {
+                request_id,
+                source: source.clone(),
+                image: None,
+                board_not_found: false,
+                error: format_vision_error(&err, &source),
+            });
         }
     };
 
@@ -440,12 +446,10 @@ fn execute_command(
     });
 
     let result = match request {
-        VisionRequest::RecognizeImage { .. } | VisionRequest::RecognizeFile { .. } => {
-            lazy.recognize_image(&image)
-        }
         VisionRequest::RecognizeCrop { rect, options, .. } => {
             lazy.recognize_crop(&image, rect, options)
         }
+        _ => lazy.recognize_image(&image),
     };
 
     if is_stale(latest, request_id) {
@@ -636,6 +640,16 @@ mod tests {
             })
             .expect("clipboard bitmap should recognize cleanly");
         assert_eq!(res2.draft.to_fen(), res1.draft.to_fen());
+
+        // 3. The picture from a copied text is decoded on the worker thread.
+        let bytes: Arc<[u8]> = std::fs::read(&file).expect("fixture").into();
+        worker.submit(VisionRequest::RecognizeEncoded { bytes });
+        let events3 = wait_for_terminal(&mut worker, Duration::from_secs(15));
+        let Some(VisionEvent::Recognized { source, result, .. }) = events3.last() else {
+            panic!("embedded picture should recognize cleanly: {events3:?}");
+        };
+        assert_eq!(source, &VisionImageSource::Clipboard);
+        assert_eq!(result.draft.to_fen(), res1.draft.to_fen());
     }
 
     #[test]
@@ -681,6 +695,20 @@ mod tests {
                 } if *request_id == req_solid && error.contains("No chessboard detected")
             )),
             "expected BoardNotFound with image retained, got {events:?}"
+        );
+
+        // So does a picture of another kind inside a copied text.
+        worker.submit(VisionRequest::RecognizeEncoded {
+            bytes: b"GIF89a".as_slice().into(),
+        });
+        let events = wait_for_terminal(&mut worker, Duration::from_secs(5));
+        assert!(
+            matches!(
+                events.last(),
+                Some(VisionEvent::Failed { image: None, error, .. })
+                    if error.contains("supported formats: PNG, JPEG, WebP")
+            ),
+            "expected decode failure, got {events:?}"
         );
 
         // Missing model path reports a clear model error.

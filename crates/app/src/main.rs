@@ -8,6 +8,7 @@ compile_error!("The `dev-mcp` feature is debug-only and must not be enabled in r
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,8 @@ trait ClipboardSink {
     fn set_text(&mut self, text: &str) -> Result<()>;
     fn get_text(&mut self) -> Result<Option<String>>;
     fn get_image(&mut self) -> Result<Option<RgbaImage>>;
+    /// Files that were copied in the file manager; empty if there are none.
+    fn get_files(&mut self) -> Result<Vec<PathBuf>>;
 }
 
 /// Lazily initialized system clipboard kept alive for the window lifetime so Linux X11/Wayland
@@ -155,6 +158,14 @@ impl ClipboardSink for SystemClipboard {
             }
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
             Err(err) => Err(err).context("failed to read image from system clipboard"),
+        }
+    }
+
+    fn get_files(&mut self) -> Result<Vec<PathBuf>> {
+        match self.ensure_initialized()?.get().file_list() {
+            Ok(files) => Ok(files),
+            Err(arboard::Error::ContentNotAvailable) => Ok(Vec::new()),
+            Err(err) => Err(err).context("failed to read copied files from system clipboard"),
         }
     }
 }
@@ -644,6 +655,8 @@ struct UiController {
     opening_index_rx: Option<std::sync::mpsc::Receiver<Option<OpeningIndex>>>,
     /// Startup warning to keep visible once the file from the command line has loaded.
     startup_warning: Option<SharedString>,
+    /// The file that is being opened out of several pasted ones, and the number of the others.
+    files_left_out: Option<(PathBuf, usize)>,
 }
 
 fn apply_saved_window_geometry(window: &MainWindow, geometry: WindowConfig) {

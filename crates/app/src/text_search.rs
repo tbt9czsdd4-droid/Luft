@@ -1,17 +1,25 @@
 //! Finds chess in pasted text that is not exactly one FEN or link.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use luft_core::{
     FoundPosition, GameTree, NodeAnnotations, PastedGames, PgnError, find_positions,
     is_written_move, parse_pasted_pgn, plain_text,
 };
 
 use crate::link_import::{ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link};
-use crate::paste::{ParsedPaste, PasteError, is_supported_chess_host};
+use crate::paste::{ParsedPaste, PasteError, is_supported_chess_host, percent_decode_utf8};
 
 /// More links than this are not fetched from one text, out of respect for the servers.
 pub const MAX_PASTED_LINKS: usize = 20;
+
+/// Where a picture begins that is written into a text, for example in a web page.
+pub(crate) const EMBEDDED_PICTURE_START: &str = "data:image/";
 
 /// One find in a pasted text that holds several.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +47,14 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
         }
         whole => whole,
     };
+    // The code of a picture must not be searched.
+    let picture = embedded_picture(text);
+    let without_picture = match &picture {
+        Some(range) => Cow::Owned(format!("{} {}", &text[..range.start], &text[range.end..])),
+        None => Cow::Borrowed(text),
+    };
     // What could not be read may only be the text around the games.
-    let unquoted = remove_quoting(text);
+    let unquoted = remove_quoting(&without_picture);
     let games = match read_pgn(&remove_prose(&unquoted)) {
         Ok(pgn) if has_headers(&pgn) => return Ok(ParsedPaste::Pgn(pgn)),
         games => games,
@@ -74,10 +88,15 @@ pub(crate) fn search_text(text: &str) -> Result<ParsedPaste, PasteError> {
         Some(PastedItem::Link(link)) => return Ok(ParsedPaste::Link(link)),
         None => {}
     }
-    if let Some(picture) = links.picture
-        && !has_numbered_move(&unquoted)
-    {
-        return Ok(ParsedPaste::PictureLink(picture));
+    if !has_numbered_move(&unquoted) {
+        if let Some(range) = picture {
+            return decode_picture(&text[range])
+                .map(|bytes| ParsedPaste::EmbeddedPicture(bytes.into()))
+                .ok_or(PasteError::UnreadablePicture);
+        }
+        if let Some(picture) = links.picture {
+            return Ok(ParsedPaste::PictureLink(picture));
+        }
     }
 
     if let Some(error) = found.first_error {
@@ -108,6 +127,34 @@ fn limit_links(items: &mut Vec<PastedItem>) -> usize {
         !is_link || links <= MAX_PASTED_LINKS
     });
     links.saturating_sub(MAX_PASTED_LINKS)
+}
+
+// --- Embedded pictures ---
+
+/// Find the first picture that is written into the text as a `data:` address.
+fn embedded_picture(text: &str) -> Option<Range<usize>> {
+    let start = text.find(EMBEDDED_PICTURE_START)?;
+    let address = &text[start..];
+    let is_end = |ch: char| {
+        ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']')
+    };
+    let len = address.find(is_end).unwrap_or(address.len());
+    Some(start..start + len)
+}
+
+/// The bytes of a `data:` address, if they are complete and written in Base64.
+fn decode_picture(address: &str) -> Option<Vec<u8>> {
+    const BASE64: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let (kind, code) = address.split_once(',')?;
+    if !kind.ends_with(";base64") {
+        return None;
+    }
+    let is_code = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=');
+    let code = code.trim_end_matches(|ch| !is_code(ch));
+    BASE64.decode(percent_decode_utf8(code)?).ok()
 }
 
 // --- Games ---
@@ -377,19 +424,12 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::paste::parse_smart_paste;
+    use crate::paste::{is_pgn_file, parse_smart_paste};
 
     const FEN: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
     const ENDGAME: &str = "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1";
     const GAME: &str = "[White \"A\"]\n[Black \"B\"]\n\n1. e4 e5 2. Nf3 Nc6 *";
     const LINK: &str = "https://lichess.org/AbCdEfGh";
-
-    /// Cases of `cases.txt` that later tasks of M22 make work.
-    const NOT_YET: [(&str, &str); 3] = [
-        ("M22.4", "path of a pgn file"),
-        ("M22.4", "uri of a pgn file"),
-        ("M22.4", "data image url"),
-    ];
 
     fn root_fen(game: &GameTree) -> String {
         let root = game.node(game.root()).expect("root");
@@ -430,7 +470,15 @@ mod tests {
             }
             Ok(ParsedPaste::Link(link)) => ("link".to_owned(), link.to_string()),
             Ok(ParsedPaste::PictureLink(link)) => ("image link".to_owned(), link.url),
-            Ok(ParsedPaste::ImageFile(_)) => ("image".to_owned(), String::new()),
+            Ok(ParsedPaste::EmbeddedPicture(_)) => ("image".to_owned(), String::new()),
+            Ok(ParsedPaste::Files(files)) => {
+                let kind = if is_pgn_file(&files[0]) {
+                    "pgn"
+                } else {
+                    "image"
+                };
+                (format!("{kind} file"), files[0].display().to_string())
+            }
             Ok(ParsedPaste::List(list)) => {
                 let describe = |item: &PastedItem| match item {
                     PastedItem::Position(position) => ("positions", one_game(&position.tree).1),
@@ -457,10 +505,6 @@ mod tests {
             let (name, expected) = head.split_once(" -> ").expect("expected result");
             assert!(names.insert(name.to_owned()), "{name} is there twice");
             let (result, first) = outcome(text);
-            if let Some((task, _)) = NOT_YET.iter().find(|(_, later)| *later == name) {
-                assert_ne!(result, expected, "{name} works: remove it from {task}");
-                continue;
-            }
             assert_eq!(result, expected, "{name}: {first}");
             let placement = match name {
                 _ if !expected.contains("position") => continue,
@@ -473,8 +517,69 @@ mod tests {
             assert!(first.starts_with(placement), "{name}: {first}");
         }
         assert_eq!(names.len(), 42);
-        for (_, name) in NOT_YET {
-            assert!(names.contains(name), "{name} is no case");
+    }
+
+    /// A small board as it stands in a web page.
+    fn embedded_board() -> (String, Vec<u8>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/vision/small_board_corner.png");
+        let bytes = std::fs::read(path).expect("fixture");
+        let code = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        (format!("data:image/png;base64,{code}"), bytes)
+    }
+
+    #[test]
+    fn a_picture_inside_a_text_is_decoded_unless_there_is_chess_beside_it() {
+        let (address, bytes) = embedded_board();
+        let picture = Ok(ParsedPaste::EmbeddedPicture(bytes.into()));
+        let encoded = address.replace('+', "%2B").replace('=', "%3D");
+        for text in [
+            address.clone(),
+            format!("\"{address}\""),
+            format!("{address}."),
+            encoded,
+            format!("<p>Look:</p>\n<img alt=\"board\" src=\"{address}\" width=\"200\">"),
+            format!("![my board]({address}) after e4 it was crazy"),
+            address.trim_end_matches('=').to_owned(),
+        ] {
+            assert!(parse_smart_paste(&text) == picture, "{:.80}", text);
+        }
+
+        let image = format!("<img src=\"{address}\">");
+        for (text, expected) in [
+            (format!("{image}\n{FEN}"), "position"),
+            (format!("{image} {LINK}"), "link"),
+            (format!("{image}\n{GAME}"), "4 plies"),
+            (format!("{image}\n1. e4 e5 2. Nf3 Nc6"), "4 plies"),
+        ] {
+            assert_eq!(outcome(&text).0, expected);
+        }
+
+        // In the comment of a game, the picture belongs to the game.
+        let commented = GAME.replace("2. Nf3", &format!("{{ {address} }} 2. Nf3"));
+        let Ok(ParsedPaste::Pgn(pgn)) = parse_smart_paste(&commented) else {
+            panic!("a game");
+        };
+        assert!(pgn.games[0].tree.to_pgn().contains(&address));
+    }
+
+    #[test]
+    fn an_embedded_picture_that_cannot_be_read_gets_its_own_message() {
+        let (address, _) = embedded_board();
+        let cut_off = (1..4)
+            .map(|missing| address[..2001 - missing].to_owned())
+            .find(|text| (text.len() - "data:image/png;base64,".len()) % 4 == 1)
+            .expect("length that no Base64 has");
+        for text in [
+            cut_off.as_str(),
+            "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E",
+            "data:image/png",
+        ] {
+            assert_eq!(
+                parse_smart_paste(text),
+                Err(PasteError::UnreadablePicture),
+                "{text:.60}"
+            );
         }
     }
 

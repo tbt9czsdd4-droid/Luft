@@ -25,7 +25,9 @@ use crate::history::{EditHistory, EditKind, EditSnapshot, HistoryEntry, LoadedGa
 use crate::link_fetch::FetchedLink;
 use crate::link_import::{ChessLink, LinkParseError, ParsedLink, PictureLink, parse_link};
 use crate::link_list::LinkList;
-use crate::paste::{ParsedPaste, parse_smart_paste};
+use crate::paste::{
+    ParsedPaste, is_openable_file, is_pgn_file, no_usable_file_message, parse_smart_paste,
+};
 use crate::pgn_store::{PgnStore, SaveToken};
 use crate::preferences::PreferenceUpdate;
 use crate::retry::{AnalysedLine, AnalysedLines, RetrySession, RetryUnavailable};
@@ -145,7 +147,7 @@ pub enum Effect {
     GameReplaced,
     /// Copy plain text (e.g. FEN or PGN) to the system clipboard.
     CopyToClipboard(String),
-    /// Read clipboard text (FEN/PGN/URL/local image path) or RGBA image bitmap for Smart Paste.
+    /// Read copied files, text (FEN/PGN/URL/local paths), or an RGBA bitmap for Smart Paste.
     ReadClipboardForSmartPaste,
     /// Open an OS file picker dialog off the UI thread to load a PGN file.
     OpenPgnDialog { initial_dir: Option<PathBuf> },
@@ -161,6 +163,10 @@ pub enum Effect {
     RecognizeImageFile(PathBuf),
     /// Run offline board recognition on a clipboard RGBA bitmap off the UI thread.
     RecognizeClipboardImage(Arc<RgbaImage>),
+    /// Decode a picture from a copied text and run offline board recognition off the UI thread.
+    RecognizeEncodedImage(Arc<[u8]>),
+    /// Say, once `opened` is loaded, that `count` other files were pasted with it.
+    NoteFilesLeftOut { opened: PathBuf, count: usize },
     /// Re-run Stages 2–3 offline board recognition on an explicit manual crop rectangle.
     RecognizeImageCrop {
         source: VisionImageSource,
@@ -774,6 +780,7 @@ impl AppState {
             Action::CopyPgn => vec![Effect::CopyToClipboard(self.tree().to_pgn())],
             Action::SmartPaste => vec![Effect::ReadClipboardForSmartPaste],
             Action::ApplySmartPaste(text) => self.apply_smart_paste(&text),
+            Action::OpenPastedFiles(files) => open_pasted_files(&files),
             Action::ImportImage => vec![Effect::OpenImageDialog {
                 initial_dir: self.current_file_dir(),
             }],
@@ -1833,7 +1840,8 @@ impl AppState {
             }
             Ok(ParsedPaste::Link(link)) => vec![Effect::FetchLink(link)],
             Ok(ParsedPaste::PictureLink(link)) => vec![Effect::FetchPicture(link)],
-            Ok(ParsedPaste::ImageFile(path)) => vec![Effect::RecognizeImageFile(path)],
+            Ok(ParsedPaste::EmbeddedPicture(bytes)) => vec![Effect::RecognizeEncodedImage(bytes)],
+            Ok(ParsedPaste::Files(files)) => open_pasted_files(&files),
             Err(err) => vec![Effect::ShowError(err.to_string())],
         }
     }
@@ -2395,6 +2403,27 @@ fn loaded_message(status: String, skipped: Option<&SkippedGames>) -> Effect {
             "{status} — skipped {count} unreadable games (first: {first_error})"
         )),
     }
+}
+
+/// Open the first PGN file or picture, as Luft shows one file at a time.
+fn open_pasted_files(files: &[PathBuf]) -> Vec<Effect> {
+    let Some(path) = files.iter().find(|path| is_openable_file(path)) else {
+        let message = no_usable_file_message(files, "a PGN file or a picture");
+        return vec![Effect::ShowError(message)];
+    };
+    let (opened, open) = if is_pgn_file(path) {
+        // Absolute, so that saving does not depend on the working directory.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        (path.clone(), Effect::ReadPgnFile(path))
+    } else {
+        (path.clone(), Effect::RecognizeImageFile(path.clone()))
+    };
+    let mut effects = vec![open];
+    if files.len() > 1 {
+        let count = files.len() - 1;
+        effects.push(Effect::NoteFilesLeftOut { opened, count });
+    }
+    effects
 }
 
 /// Message for pasted games, which names the first move that could not be played.
@@ -3603,6 +3632,65 @@ mod tests {
         ));
         let (name, _) = asks_for_new_file(&mut state, Action::SavePgnAs);
         assert_eq!(name, "readable.pgn");
+    }
+
+    #[test]
+    fn pasted_files_open_the_first_pgn_or_picture() {
+        let mut state = AppState::new();
+        let absolute = |path: &str| std::path::absolute(path).expect("absolute path");
+        let left_out = |opened: &Path, count| Effect::NoteFilesLeftOut {
+            opened: opened.to_path_buf(),
+            count,
+        };
+        let mut paste = |files: &[&str]| {
+            state.apply(Action::OpenPastedFiles(
+                files.iter().map(PathBuf::from).collect(),
+            ))
+        };
+
+        let club = absolute("/games/club.PGN");
+        assert_eq!(
+            paste(&["/games/club.PGN"]),
+            [Effect::ReadPgnFile(club.clone())]
+        );
+        assert_eq!(
+            paste(&["/games/notes.txt", "/games/club.PGN", "/games/board.png"]),
+            [Effect::ReadPgnFile(club.clone()), left_out(&club, 2)]
+        );
+        let board = PathBuf::from("/games/board.png");
+        assert_eq!(
+            paste(&["/games/board.png", "/games/club.PGN"]),
+            [
+                Effect::RecognizeImageFile(board.clone()),
+                left_out(&board, 1)
+            ]
+        );
+        for (files, message) in [
+            (
+                &["/games/notes.txt"][..],
+                "`notes.txt` is not a PGN file or a picture (PNG, JPEG, WebP)",
+            ),
+            (
+                &["/games", "/games/notes.txt"],
+                "None of the 2 copied files is a PGN file or a picture (PNG, JPEG, WebP)",
+            ),
+        ] {
+            assert_eq!(paste(files), [Effect::ShowError(message.to_owned())]);
+        }
+
+        // Paths as text do the same; a relative one is saved where it was read.
+        for (text, effects) in [
+            (
+                "file:///games/club.PGN\r\nfile:///games/board.png\r\n",
+                vec![Effect::ReadPgnFile(club.clone()), left_out(&club, 1)],
+            ),
+            (
+                "games/club.pgn",
+                vec![Effect::ReadPgnFile(absolute("games/club.pgn"))],
+            ),
+        ] {
+            assert_eq!(state.apply(Action::ApplySmartPaste(text.into())), effects);
+        }
     }
 
     #[test]

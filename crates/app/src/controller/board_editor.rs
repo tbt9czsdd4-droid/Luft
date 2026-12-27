@@ -1,12 +1,13 @@
 //! Board Editor window and position recognition.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use luft::{
     Action, BoardCoordinates, BoardEditorState, EditorTool, Key, Modifiers, VisionEvent,
-    VisionImageSource, VisionRequest, outside_coordinate_labels, parse_image_file_paste,
-    piece_asset_code,
+    VisionImageSource, VisionRequest, has_supported_image_extension, no_usable_file_message,
+    outside_coordinate_labels, parse_file_paste, piece_asset_code,
 };
 use luft_core::Color;
 use luft_vision::{BoardRect, RecognitionResult, RgbaImage};
@@ -200,6 +201,7 @@ impl UiController {
             self.board_editor_state
                 .apply_recognition(source.clone(), Arc::clone(image), result);
         }
+        self.note_files_left_out_in_editor(source);
         self.refresh_board_editor_vision_images();
         self.board_editor_visible = true;
         if let Some(editor_win) = self.ensure_board_editor_window() {
@@ -232,6 +234,7 @@ impl UiController {
                 error.to_owned(),
             );
         }
+        self.note_files_left_out_in_editor(source);
         self.refresh_board_editor_vision_images();
         self.board_editor_visible = true;
         if let Some(editor_win) = self.ensure_board_editor_window() {
@@ -241,6 +244,21 @@ impl UiController {
             } else {
                 editor_win.invoke_focus_window();
             }
+        }
+    }
+
+    fn show_files_left_out_of(&mut self, opened: &VisionImageSource, window: &MainWindow) {
+        if let VisionImageSource::File(path) = opened {
+            self.show_files_left_out(path, window);
+        }
+    }
+
+    /// The editor covers the main window, whose message says the same.
+    fn note_files_left_out_in_editor(&mut self, source: &VisionImageSource) {
+        if let VisionImageSource::File(path) = source
+            && let Some(note) = self.files_left_out_note(path)
+        {
+            self.board_editor_state.extend_notice(&note);
         }
     }
 
@@ -503,16 +521,16 @@ impl UiController {
         main_win: &MainWindow,
         editor_win: &BoardEditorWindow,
     ) {
+        let files = self.copied_files();
+        if !files.is_empty() {
+            self.paste_files_into_board_editor(&files, main_win, editor_win);
+            return;
+        }
         match self.clipboard.get_text() {
             Ok(Some(text)) => {
-                // Priority 1: local image path / `file://` URI.
-                if let Some(path) = parse_image_file_paste(&text) {
-                    self.start_vision_recognition(
-                        VisionRequest::RecognizeFile { path },
-                        main_win,
-                        true,
-                    );
-                    self.sync_board_editor_vision(editor_win);
+                // Priority 1: paths / `file://` URIs of local files.
+                if let Some(files) = parse_file_paste(&text) {
+                    self.paste_files_into_board_editor(&files, main_win, editor_win);
                     return;
                 }
                 // Priority 2: FEN text.
@@ -584,6 +602,30 @@ impl UiController {
                 }
             }
         }
+    }
+
+    /// Recognize the first picture among pasted files.
+    fn paste_files_into_board_editor(
+        &mut self,
+        files: &[PathBuf],
+        main_win: &MainWindow,
+        editor_win: &BoardEditorWindow,
+    ) {
+        let picture = files
+            .iter()
+            .find(|path| has_supported_image_extension(path));
+        let Some(path) = picture else {
+            self.board_editor_state
+                .set_notice(no_usable_file_message(files, "a picture"), true);
+            self.sync_board_editor_metadata(editor_win);
+            return;
+        };
+        let request = VisionRequest::RecognizeFile { path: path.clone() };
+        self.start_vision_recognition(request, main_win, true);
+        if files.len() > 1 {
+            self.files_left_out = Some((path.clone(), files.len() - 1));
+        }
+        self.sync_board_editor_vision(editor_win);
     }
 
     pub(crate) fn submit_board_editor_crop(
@@ -733,6 +775,7 @@ impl UiController {
         from_editor: bool,
     ) {
         let initial_status = request.initial_status();
+        self.files_left_out = None;
         let request_id = self.vision.submit(request);
         self.active_vision = Some(ActiveVision {
             request_id,
@@ -821,6 +864,7 @@ impl UiController {
                     {
                         self.active_vision = None;
                         self.board_editor_state.set_vision_busy(None);
+                        let opened = source.clone();
                         self.dispatch(
                             window,
                             Action::ImageRecognitionCompleted {
@@ -830,6 +874,7 @@ impl UiController {
                                 allow_fast_paste: !from_editor,
                             },
                         );
+                        self.show_files_left_out_of(&opened, window);
                     }
                 }
                 VisionEvent::Failed {
@@ -846,6 +891,7 @@ impl UiController {
                     {
                         self.active_vision = None;
                         self.board_editor_state.set_vision_busy(None);
+                        let opened = source.clone();
                         if board_not_found && let Some(decoded) = image {
                             self.dispatch(
                                 window,
@@ -869,6 +915,7 @@ impl UiController {
                             }
                             self.dispatch(window, Action::ImageRecognitionFailed(error));
                         }
+                        self.show_files_left_out_of(&opened, window);
                     }
                 }
             }

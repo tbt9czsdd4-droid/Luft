@@ -1141,6 +1141,14 @@ impl BoardEditorState {
         self.notice = Some((message.into(), is_error));
     }
 
+    /// Add a remark to the notice on display.
+    pub fn extend_notice(&mut self, remark: &str) {
+        if let Some((message, _)) = &mut self.notice {
+            message.push_str(" — ");
+            message.push_str(remark);
+        }
+    }
+
     /// Validate the current editor state and return a playable [`PositionState`] ready to load.
     pub fn validate_for_load(&self) -> Result<PositionState, String> {
         if let Some(err) = &self.fen_parse_error {

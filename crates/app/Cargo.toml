@@ -9,6 +9,8 @@ repository.workspace = true
 [dependencies]
 anyhow = "1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
+# The version that `ureq` uses anyway.
+base64 = "0.23"
 directories = "6"
 luft-core = { path = "../core" }
 luft-engine = { path = "../engine" }

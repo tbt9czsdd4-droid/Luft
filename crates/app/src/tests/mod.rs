@@ -98,6 +98,7 @@ struct RecordingClipboard {
     read_count: Rc<RefCell<usize>>,
     next_image: Rc<RefCell<Option<RgbaImage>>>,
     image_read_count: Rc<RefCell<usize>>,
+    next_files: Rc<RefCell<Vec<PathBuf>>>,
 }
 
 impl ClipboardSink for RecordingClipboard {
@@ -105,6 +106,7 @@ impl ClipboardSink for RecordingClipboard {
         self.writes.borrow_mut().push(text.to_string());
         *self.next_read.borrow_mut() = Some(text.to_string());
         *self.next_image.borrow_mut() = None;
+        self.next_files.borrow_mut().clear();
         Ok(())
     }
 
@@ -116,6 +118,10 @@ impl ClipboardSink for RecordingClipboard {
     fn get_image(&mut self) -> Result<Option<RgbaImage>> {
         *self.image_read_count.borrow_mut() += 1;
         Ok(self.next_image.borrow().clone())
+    }
+
+    fn get_files(&mut self) -> Result<Vec<PathBuf>> {
+        Ok(self.next_files.borrow().clone())
     }
 }
 

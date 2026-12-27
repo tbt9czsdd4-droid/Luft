@@ -283,10 +283,48 @@ impl UiController {
         }
     }
 
+    /// Files that were copied in the file manager.
+    pub(super) fn copied_files(&mut self) -> Vec<PathBuf> {
+        self.clipboard.get_files().unwrap_or_else(|err| {
+            // Reading the text of the same clipboard comes next and reports its own error.
+            eprintln!("luft: {err:#}");
+            Vec::new()
+        })
+    }
+
+    /// What to add to the message about `opened`, if other files were pasted with it.
+    pub(super) fn files_left_out_note(&self, opened: &Path) -> Option<String> {
+        let (_, count) = self
+            .files_left_out
+            .as_ref()
+            .filter(|(path, _)| path == opened)?;
+        Some(match count {
+            1 => "the other file was left out".to_owned(),
+            count => format!("the other {count} files were left out"),
+        })
+    }
+
+    /// Add that note to the message on display.
+    pub(super) fn show_files_left_out(&mut self, opened: &Path, window: &MainWindow) {
+        if let Some(note) = self.files_left_out_note(opened) {
+            self.files_left_out = None;
+            let text = format!("{} — {note}", window.get_status_banner_text());
+            self.set_banner(window, &text, window.get_status_banner_is_error());
+        }
+    }
+
     pub(super) fn handle_smart_paste_from_clipboard(&mut self, window: &MainWindow) {
+        // Files go first: with them, macOS also offers their names as text and an icon as a
+        // picture, and Windows offers nothing else.
+        let files = self.copied_files();
+        if !files.is_empty() {
+            let effects = self.state.apply(Action::OpenPastedFiles(files));
+            self.apply_effects(&effects, window);
+            return;
+        }
         match self.clipboard.get_text() {
             Ok(Some(text)) => {
-                // Priority 1: text FEN / PGN / game URL / local image path or `file://` URI.
+                // Priority 1: text FEN / PGN / game URL / paths or `file://` URIs of local files.
                 if parse_smart_paste(&text)
                     .is_ok_and(|parsed| !matches!(parsed, ParsedPaste::PictureLink(_)))
                 {
@@ -398,6 +436,7 @@ impl UiController {
                     games,
                     skipped,
                 } => {
+                    let opened = path.clone();
                     self.dispatch(
                         window,
                         Action::PgnFileLoaded {
@@ -406,6 +445,7 @@ impl UiController {
                             skipped,
                         },
                     );
+                    self.show_files_left_out(&opened, window);
                     self.restore_startup_warning(window);
                 }
                 FileIoEvent::ImagePathPicked { path } => {

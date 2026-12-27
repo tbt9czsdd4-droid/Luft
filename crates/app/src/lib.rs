@@ -149,7 +149,7 @@ pub use movelist::{
 };
 pub use paste::{
     ParsedPaste, PasteError, SUPPORTED_IMAGE_EXTENSIONS, has_supported_image_extension,
-    parse_image_file_paste, parse_smart_paste,
+    is_openable_file, is_pgn_file, no_usable_file_message, parse_file_paste, parse_smart_paste,
 };
 pub use pgn_store::{GameSummary, PgnStore, SaveToken};
 pub use picture_fetch::MAX_PICTURE_BYTES;
