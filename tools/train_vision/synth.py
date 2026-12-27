@@ -23,6 +23,7 @@ import resvg_py
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from format_lvis import CLASS_NAMES
+from piece_sources import training_sets
 from procedural_pieces import build_procedural_piece_sets
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -85,6 +86,10 @@ BUILTIN_FLAT_PALETTES: list[tuple[tuple[int, int, int], tuple[int, int, int]]] =
     ((216, 217, 216), (168, 169, 168)),  # Low-contrast Modern Grey
     ((230, 205, 175), (165, 110, 75)),   # Warm Oak
 ]
+
+# How much each kind of set from `piece_sources.py` counts, compared with the weights above. The sets
+# above and their variants add up to about 21, the 30 of `procedural_pieces.py` to 10.
+SOURCE_WEIGHTS = {"free": 14.0, "font": 9.0, "shape": 18.0}
 
 COORDINATE_GLYPHS = list("abcdefgh12345678")
 
@@ -244,7 +249,12 @@ class AssetBank:
             ):
                 self.sprites[pname] = pmap
                 self.set_names.append(pname)
-                self.weights.append(pweight)
+                self.weights.append(pweight * 0.45)
+            folders = [pieces_dir / name for name in self.sprites if (pieces_dir / name).is_dir()]
+            for name, pieces, share in training_sets(folders, sprite_size):
+                self.sprites[name] = pieces
+                self.set_names.append(name)
+                self.weights.append(share * SOURCE_WEIGHTS[name.removeprefix("proc_book_").removeprefix("var_").split("_")[0]])
 
         if not self.set_names:
             raise RuntimeError(f"No piece sets found in {pieces_dir}")
@@ -786,8 +796,8 @@ def generate_tile(
 ) -> tuple[np.ndarray, int]:
     """Generate a single augmented `(tile_size, tile_size, 3)` uint8 RGB tile and class index."""
     if class_idx is None:
-        # ~17% empty (plenty of hard distractor backgrounds), balanced across 12 piece classes (~6.9% each).
-        if rng.random() < 0.17:
+        # ~22% empty (plenty of hard distractor backgrounds), balanced across 12 piece classes (~6.5% each).
+        if rng.random() < 0.22:
             class_idx = 0
         else:
             class_idx = rng.randint(1, 12)
@@ -835,7 +845,8 @@ def generate_tile(
         if rng.random() < 0.5:
             sprite = sprite.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
 
-        if rng.random() < 0.55 and not is_print_set:
+        # The varied sets have their colours already; more could turn white into black.
+        if rng.random() < 0.55 and not is_print_set and not set_name.startswith("var_"):
             sprite = _tint_piece_rgba(sprite, is_white=is_white, rng=rng)
 
         # Piece scale & slight aspect/position/rotation variation inside the square.

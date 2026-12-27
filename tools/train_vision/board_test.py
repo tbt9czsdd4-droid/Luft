@@ -41,7 +41,7 @@ LILA_COMMIT = "e24fdcc6624d369a38f9f40b3f36baaa9464a6e4"  # 2026-12-26
 GROUPS = {
     "trained": "cburnett celtic chessnut fantasy firi kiwen-suwi letter merida mpchess pirouetti "
     "pixel rhosgfx shapes spatial",
-    # For training in M22.7 (CC BY 4.0).
+    # Lichess sets that Luft does not have, but that are trained since M22.7 (CC BY 4.0).
     "planned": "papercut totoy",
     # For choosing between models.
     "choosing": "alpha caliente california cardinal chess7 fresca gioco governor leipzig maestro "

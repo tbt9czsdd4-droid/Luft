@@ -1,8 +1,7 @@
 """Reproducible offline PyTorch trainer and LVIS exporter for Luft board vision (M12.2).
 
 Example usage:
-    uv run --project tools/train_vision python tools/train_vision/train.py \
-        --epochs 30 --steps-per-epoch 600 --batch-size 128 --workers 10
+    uv run --project tools/train_vision python tools/train_vision/train.py --out tools/train_vision/runs/new.lvis
 """
 
 from __future__ import annotations
@@ -11,14 +10,20 @@ import argparse
 import copy
 import datetime as dt
 import math
+import os
 import random
+import tempfile
 import time
+from collections import deque
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
+import torch.nn.functional as F
 
 from benchmark import (
     build_unseen_style_bank,
@@ -32,40 +37,75 @@ from synth import REPO_ROOT, AssetBank, generate_tile
 DEFAULT_OUTPUT_MODEL = REPO_ROOT / "assets" / "models" / "chess_piece_cnn_v1.lvis"
 
 
-class OnTheFlyTileDataset(Dataset[tuple[torch.Tensor, int]]):
-    """Generates fresh augmented chess square tiles on the fly per worker."""
+_bank: AssetBank | None = None
 
-    def __init__(
-        self,
-        bank: AssetBank,
-        length: int,
-        base_seed: int,
-        tile_size: int = 48,
-        hard_prob: float = 0.32,
-    ) -> None:
-        self.bank = bank
-        self.length = length
-        self.base_seed = base_seed
-        self.tile_size = tile_size
-        self.hard_prob = hard_prob
-        self.epoch = 0
 
-    def set_epoch(self, epoch: int) -> None:
-        self.epoch = epoch
+def _set_bank(bank: AssetBank) -> None:
+    global _bank
+    _bank = bank
+
+
+def _make_part(job: tuple[Path, int, int, int, float]) -> tuple[int, np.ndarray]:
+    path, start, end, seed, hard_prob = job
+    # INVARIANT: every worker starts with `_set_bank`.
+    assert _bank is not None
+    tiles = np.load(path, mmap_mode="r+")
+    labels = np.empty(end - start, np.uint8)
+    for i in range(start, end):
+        # One seed per tile, so the result does not depend on the number of workers.
+        rng = random.Random(seed * 1_000_003 + i * 31_337)
+        hard = rng.random() < hard_prob
+        tiles[i], labels[i - start] = generate_tile(_bank, rng, hard_mode=hard)
+    return start, labels
+
+
+class TilePool:
+    """Tiles in a file. Drawing them is the slow part, so the card sees each of them several times."""
+
+    def __init__(self, bank: AssetBank, count: int, folder: Path, seed: int, workers: int, hard_prob: float = 0.32) -> None:
+        path = folder / "tiles.npy"
+        np.lib.format.open_memmap(path, "w+", np.uint8, (count, 48, 48, 3)).flush()
+        labels = np.empty(count, np.uint8)
+        jobs = [(path, start, min(count, start + 4000), seed, hard_prob) for start in range(0, count, 4000)]
+        with ProcessPoolExecutor(workers, initializer=_set_bank, initargs=(bank,)) as pool:
+            for start, part in pool.map(_make_part, jobs):
+                labels[start : start + len(part)] = part
+        self.tiles = np.load(path, mmap_mode="r")
+        self.labels = torch.from_numpy(labels).long()
 
     def __len__(self) -> int:
-        return self.length
+        return len(self.labels)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int]:
-        # Deterministic per-(epoch, idx) seed so training is reproducible across runs.
-        seed = (self.base_seed * 1_000_003 + self.epoch * 9_999_991 + idx * 31_337) & 0xFFFFFFFFFFFFFFFF
-        rng = random.Random(seed)
-        hard = rng.random() < self.hard_prob
-        tile_u8, label = generate_tile(self.bank, rng, tile_size=self.tile_size, hard_mode=hard)
-        # Normalize [0, 255] -> [-1.0, 1.0] in NCHW float32.
-        arr = (tile_u8.astype(np.float32) / 127.5) - 1.0
-        tensor = torch.from_numpy(arr.transpose(2, 0, 1).copy())
-        return tensor, label
+    def _read(self, index: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.from_numpy(self.tiles[index.numpy()]), self.labels[index]
+
+    def batches(self, batch_size: int, device: torch.device, rng: torch.Generator) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+        """All tiles once, in a new order and with small changes."""
+        parts = torch.randperm(len(self), generator=rng)[: len(self) // batch_size * batch_size].split(batch_size)
+        with ThreadPoolExecutor(6) as pool:
+            ahead = deque(pool.submit(self._read, part) for part in parts[:12])
+            for k in range(len(parts)):
+                tiles, labels = ahead.popleft().result()
+                if k + 12 < len(parts):
+                    ahead.append(pool.submit(self._read, parts[k + 12]))
+                yield vary(tiles.to(device)), labels.to(device)
+
+
+def vary(tiles: torch.Tensor) -> torch.Tensor:
+    """uint8 NHWC -> [-1, 1] NCHW, a little moved, scaled, and changed in colour."""
+    x = tiles.permute(0, 3, 1, 2).float() / 127.5 - 1.0
+    n, device = len(x), x.device
+
+    def spread(*shape: int) -> torch.Tensor:
+        return torch.rand(*shape, device=device) * 2 - 1
+
+    place = torch.zeros(n, 2, 3, device=device)
+    scale = 1 + 0.06 * spread(n, 2)
+    place[:, 0, 0], place[:, 1, 1], place[:, :, 2] = scale[:, 0], scale[:, 1], 0.05 * spread(n, 2)
+    moved = F.grid_sample(x, F.affine_grid(place, list(x.shape), align_corners=False), align_corners=False, padding_mode="border")
+    x = torch.where(torch.rand(n, 1, 1, 1, device=device) < 0.6, moved, x)
+    x = (x * (1 + 0.12 * spread(n, 1, 1, 1)) + 0.08 * spread(n, 3, 1, 1)).clamp(-1, 1)
+    return x.contiguous(memory_format=torch.channels_last)
 
 
 def build_fixed_validation_tensors(
@@ -89,8 +129,7 @@ def build_fixed_validation_tensors(
 @torch.no_grad()
 def update_ema(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
     """Update EMA parameters and buffers from `model` in place."""
-    for ema_p, p in zip(ema_model.parameters(), model.parameters()):
-        ema_p.mul_(decay).add_(p.detach(), alpha=1.0 - decay)
+    torch._foreach_lerp_(list(ema_model.parameters()), list(model.parameters()), 1.0 - decay)
     for ema_b, b in zip(ema_model.buffers(), model.buffers()):
         ema_b.copy_(b)
 
@@ -98,9 +137,7 @@ def update_ema(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
 @torch.no_grad()
 def refresh_bn_stats(
     model: nn.Module,
-    loader: DataLoader[tuple[torch.Tensor, int]],
-    device: torch.device,
-    max_batches: int = 64,
+    batches: Iterable[tuple[torch.Tensor, torch.Tensor]],
 ) -> None:
     """Recalibrate BatchNorm running mean/var for the final EMA weights before BN folding."""
     for m in model.modules():
@@ -108,10 +145,7 @@ def refresh_bn_stats(
             m.reset_running_stats()
             m.momentum = None  # Exact cumulative moving average across calibration batches.
     model.train()
-    for step, (xb, _) in enumerate(loader):
-        if step >= max_batches:
-            break
-        xb = xb.to(device, non_blocking=True)
+    for xb, _ in batches:
         _ = model(xb)
     model.eval()
 
@@ -159,11 +193,11 @@ def verify_lvis_parity(model: LuftPieceCnn, lvis_path: Path) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Luft's 48x48 chess piece CNN and export .lvis weights.")
-    parser.add_argument("--epochs", type=int, default=48)
-    parser.add_argument("--steps-per-epoch", type=int, default=750)
-    parser.add_argument("--batch-size", type=int, default=192)
-    parser.add_argument("--workers", type=int, default=12)
-    parser.add_argument("--lr", type=float, default=2.8e-3)
+    parser.add_argument("--tiles", type=int, default=6_000_000, help="7 kB each, in a temporary file next to --out")
+    parser.add_argument("--epochs", type=int, default=12, help="how often the network sees each tile")
+    parser.add_argument("--batch-size", type=int, default=384)
+    parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    parser.add_argument("--lr", type=float, default=4.0e-3)
     parser.add_argument("--weight-decay", type=float, default=2.0e-4)
     parser.add_argument("--label-smoothing", type=float, default=0.03)
     parser.add_argument("--ema-decay", type=float, default=0.999)
@@ -198,19 +232,14 @@ def main() -> None:
     ood_bank = build_unseen_style_bank()
     ood_x, ood_y = build_fixed_validation_tensors(ood_bank, num_samples=1300, seed=args.seed + 303, hard_mode=False)
 
-    samples_per_epoch = args.steps_per_epoch * args.batch_size
-    train_ds = OnTheFlyTileDataset(bank, length=samples_per_epoch, base_seed=args.seed)
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=args.batch_size,
-        shuffle=False,  # Each index already samples an independent seeded random tile.
-        num_workers=args.workers,
-        pin_memory=(device.type == "cuda"),
-        persistent_workers=False,  # Ensures `train_ds.set_epoch(epoch)` propagates to workers.
-        prefetch_factor=4 if args.workers > 0 else None,
-    )
+    t0 = time.time()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    folder = tempfile.TemporaryDirectory(dir=args.out.parent, prefix="tiles-")
+    tiles = TilePool(bank, args.tiles, Path(folder.name), args.seed, args.workers)
+    print(f"Drew {len(tiles):,} tiles in {time.time() - t0:.0f}s", flush=True)
+    order = torch.Generator().manual_seed(args.seed)
 
-    model = LuftPieceCnn(dropout=0.20).to(device)
+    model = LuftPieceCnn(dropout=0.20).to(device, memory_format=torch.channels_last)
     ema_model = copy.deepcopy(model).to(device)
     for p in ema_model.parameters():
         p.requires_grad_(False)
@@ -224,8 +253,8 @@ def main() -> None:
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16_scaler)
 
-    total_steps = args.epochs * args.steps_per_epoch
-    warmup_steps = max(100, args.steps_per_epoch)
+    total_steps = args.epochs * (len(tiles) // args.batch_size)
+    warmup_steps = min(800, total_steps // 10 + 1)
 
     def lr_lambda(step: int) -> float:
         if step < warmup_steps:
@@ -240,21 +269,20 @@ def main() -> None:
     best_metrics: dict[str, float] = {}
     global_step = 0
     train_start = time.time()
+    # The same weights, only faster.
+    fast_model = torch.compile(model) if device.type == "cuda" else model
 
     for epoch in range(1, args.epochs + 1):
         ep_t0 = time.time()
-        train_ds.set_epoch(epoch)
         model.train()
-        running_loss = 0.0
-        running_correct = 0
+        running_loss = torch.zeros((), device=device)
+        running_correct = torch.zeros((), device=device)
         seen = 0
 
-        for xb, yb in train_loader:
-            xb = xb.to(device, non_blocking=True)
-            yb = yb.to(device, non_blocking=True)
+        for xb, yb in tiles.batches(args.batch_size, device, order):
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-                logits = model(xb)
+                logits = fast_model(xb)
                 loss = criterion(logits, yb)
             if use_fp16_scaler:
                 scaler.scale(loss).backward()
@@ -271,8 +299,8 @@ def main() -> None:
             update_ema(ema_model, model, ema_decay_now)
 
             bsz = xb.shape[0]
-            running_loss += float(loss.item()) * bsz
-            running_correct += int((logits.argmax(dim=1) == yb).sum().item())
+            running_loss += loss.detach() * bsz
+            running_correct += (logits.argmax(dim=1) == yb).sum()
             seen += bsz
 
         val_acc, val_loss = eval_tensor_accuracy(model, val_x, val_y, device)
@@ -310,7 +338,7 @@ def main() -> None:
 
         print(
             f"Epoch {epoch:02d}/{args.epochs} ({dt_ep:4.1f}s) | lr={lr_now:.5f} | "
-            f"train={running_correct/seen*100:5.2f}% (loss={running_loss/seen:.4f}) | "
+            f"train={running_correct.item()/seen*100:5.2f}% (loss={running_loss.item()/seen:.4f}) | "
             f"val={val_acc*100:5.2f}%/{ema_val_acc*100:5.2f}% "
             f"hard={hard_acc*100:5.2f}%/{ema_hard_acc*100:5.2f}% "
             f"ood={ood_acc*100:5.2f}%/{ema_ood_acc*100:5.2f}%{marker}",
@@ -322,8 +350,7 @@ def main() -> None:
     model.to(device)
     if best_metrics.get("source") == "ema":
         print("Recalibrating BatchNorm statistics for final EMA weights...")
-        train_ds.set_epoch(args.epochs + 1)
-        refresh_bn_stats(model, train_loader, device, max_batches=64)
+        refresh_bn_stats(model, islice(tiles.batches(args.batch_size, device, order), 200))
         ref_val, _ = eval_tensor_accuracy(model, val_x, val_y, device)
         ref_hard, _ = eval_tensor_accuracy(model, val_hard_x, val_hard_y, device)
         ref_ood, _ = eval_tensor_accuracy(model, ood_x, ood_y, device)
@@ -337,13 +364,15 @@ def main() -> None:
         else:
             model.load_state_dict(best_state)
     model.eval()
+    del tiles
+    folder.cleanup()
 
     # Export to LVIS v1 binary format (preliminary write to evaluate fixtures & parity).
     metadata = {
         "trained_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seed": args.seed,
         "epochs": args.epochs,
-        "samples_per_epoch": samples_per_epoch,
+        "samples_per_epoch": args.tiles,
         "best_epoch": best_metrics["epoch"],
         "val_accuracy": best_metrics["val_acc"],
         "hard_val_accuracy": best_metrics["hard_acc"],
@@ -365,7 +394,7 @@ def main() -> None:
 
     print(
         f"Fixtures: {fx_res['total_correct']}/{fx_res['total_squares']} ({fx_res['accuracy']*100:.2f}%) | "
-        f"Total training time: {(time.time() - train_start)/60:.1f} min"
+        f"Total time: {(time.time() - t0)/60:.1f} min, of which training {(time.time() - train_start)/60:.1f} min"
     )
     for b in fx_res["boards"]:
         print(

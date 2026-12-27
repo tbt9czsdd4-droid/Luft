@@ -1,8 +1,8 @@
 # Luft Board-Vision Offline Training Pipeline (M12.2)
 
 Reproducible offline PyTorch pipeline that generates synthetic 48×48 RGB chess
-square tiles from Luft's bundled open-licensed SVG piece sets (`assets/pieces/`)
-and board themes/textures (`assets/boards/`), trains `LuftPieceCnn`, benchmarks
+square tiles from open-licensed piece sets and Luft's board themes/textures
+(`assets/boards/`), trains `LuftPieceCnn`, benchmarks
 generalization, and exports compact `LVIS` v1 weights into `assets/models/`.
 
 ## Setup
@@ -14,20 +14,36 @@ is configured on Linux, or CPU fallback works automatically):
 uv sync --project tools/train_vision
 ```
 
+## Piece sets for training
+
+- the sets in `assets/pieces/`, also with other colours, and 30 simple sets of our own
+  (`procedural_pieces.py`);
+- about 850 varied sets from `piece_sources.py`: the same free sets, `papercut` and `totoy` from
+  Lichess, and the chess symbols of free fonts, all with changed proportions, line widths, and
+  colours, and 600 invented sets (`piece_shapes.py`).
+
+The first run fetches the fonts into `~/.cache/luft-vision-train` and the Lichess sets into
+`~/.cache/luft-vision-test`, at fixed versions. Symbola is only used if the system has it
+(Fedora: `gdouros-symbola-fonts`). Every new source needs a licence that fits GPL-3.0-or-later and an
+entry in `assets/models/LICENSE`. Never train with sets or screenshots that are for testing.
+
 ## Train & export weights
 
 ```bash
-uv run --project tools/train_vision python tools/train_vision/train.py \
-    --epochs 48 --steps-per-epoch 750 --batch-size 192 --workers 12 \
-    --out assets/models/chess_piece_cnn_v1.lvis
+uv run --project tools/train_vision python tools/train_vision/train.py --out tools/train_vision/runs/new.lvis
+uv run tools/train_vision/board_test.py --model tools/train_vision/runs/new.lvis
 ```
+
+This draws 6 million tiles on all cores into a temporary file next to `--out` (41 GB) and shows them
+to the network 12 times with small changes. It took 26 minutes on 16 threads with an RTX 5080 (10 for the tiles, 16 for the training). Without
+`--out` it overwrites the bundled weights. For a quick try: `--tiles 1200000 --epochs 8`.
 
 To run a leave-piece-sets-out generalization ablation (e.g., holding out
 `cburnett` and `merida` from training):
 
 ```bash
 uv run --project tools/train_vision python tools/train_vision/train.py \
-    --epochs 16 --steps-per-epoch 400 --exclude-sets cburnett,merida \
+    --tiles 1200000 --epochs 8 --exclude-sets cburnett,merida \
     --out tools/train_vision/runs/ablation_holdout.lvis
 ```
 

@@ -7,12 +7,30 @@ Format: LVIS v1 (little-endian folded float32 CNN weights + JSON metadata + CRC-
 License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 
 These model weights were trained exclusively on synthetic chessboard square
-renders generated from open-licensed SVG piece sets and board textures bundled
-in this repository:
+renders generated from open-licensed piece sets, fonts, and board textures.
+
+Bundled in this repository:
   - Piece sets: assets/pieces/*/ (see each set's LICENSE file: GPL-2.0-or-later,
     GPL-3.0-or-later, AGPL-3.0-or-later, MIT, Apache-2.0, CC0-1.0, CC-BY-4.0,
     and CC-BY-SA-4.0)
   - Board themes & textures: assets/boards/ (see assets/boards/textures/LICENSE)
+  - Invented piece shapes: tools/train_vision/piece_shapes.py and
+    procedural_pieces.py (part of Luft, GPL-3.0-or-later)
+
+Not bundled, only drawn for the training, also in changed proportions, line
+widths, and colours (exact versions in tools/train_vision/piece_sources.py):
+  - Piece set "papercut" by Nikolay Anzarov, https://nikoichu.itch.io/
+    (CC-BY-4.0), from https://github.com/lichess-org/lila
+  - Piece set "totoy" by Kosal Sen (CC-BY-4.0), from
+    https://github.com/lichess-org/lila
+  - Chess symbols of these fonts:
+      DejaVu Sans 2.37 (Bitstream Vera licence, changes in the public domain)
+      GNU FreeSerif 20120503 (GPL-3.0-or-later with font exception)
+      JuliaMono 0.060 (OFL-1.1), Copyright The JuliaMono Project Authors
+      Noto Sans Symbols 2 2.008 (OFL-1.1), Copyright The Noto Project Authors
+      STIX Two Math 2.13 (OFL-1.1), Copyright The STIX Fonts Project Authors
+      Font Awesome Free 6.7.2 (OFL-1.1), Copyright Fonticons, Inc.
+      Symbola 10.24 by George Douros ("free for any use")
 
 No proprietary screenshots, closed datasets, or third-party pretrained weights
 were used.
