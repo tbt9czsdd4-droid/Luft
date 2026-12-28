@@ -1526,7 +1526,8 @@ fn headless_accuracy_bars_fill_the_report_where_there_is_room() {
     resize(window, 640.0, 900.0);
     assert_eq!(bars(), [None, None]);
 
-    // In Classic from the automatic width of the panel on, and longer in a wider one.
+    // In Classic from the automatic width of the panel on, and longer in a wider one. How long also
+    // depends on the font, which differs between systems.
     window.invoke_menu_action("layout-classic".into());
     assert_eq!(bars(), [None, None]);
     resize(window, 1020.0, 700.0);
@@ -1544,7 +1545,7 @@ fn headless_accuracy_bars_fill_the_report_where_there_is_room() {
             (length(black) - length(white) * share).abs() <= 2.0,
             "{panel}"
         );
-        assert!(length(white) > shorter && length(white) >= 50.0, "{panel}");
+        assert!(length(white) > shorter, "{panel}");
         shorter = length(white);
     }
     window.set_custom_panel_width(339.0);

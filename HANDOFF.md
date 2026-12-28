@@ -26,6 +26,7 @@ No other milestone is planned; "Future growth" in `ROADMAP.md` has the ideas.
 - After new weights, the reference values in `crates/vision/src/cnn.rs` must come from `run_lvis_numpy`, never from Rust.
 - After a Slint update, check the menu keys (M20.15 in `DECISIONS.md`).
 - Tests that check the place of the moves need their own `opening_index` or a hidden opening name.
+- Tests must not demand sizes that depend on text: the fonts on GitHub's machines are wider. Try the test with `FONTCONFIG_FILE` pointing to a config with only Adwaita Sans.
 - Tests that open or save a file need a config in a temporary folder and must not search for real engines (`NoEngineFinder`).
 - UI scripts must open copies of `tests/fixtures`: Ctrl+S overwrites the opened file.
 - Not tried by hand on macOS: engine search, saving, native menu, copied files.
