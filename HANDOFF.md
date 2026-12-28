@@ -12,7 +12,7 @@
 - Not tried by hand: Windows and macOS.
 
 ## State
-- Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. The new `README.md` (M22.16) was pushed on 2026-12-28 as `83b184b`; its more factual text is committed but not pushed. Ask before every push.
+- Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. The new `README.md` (M22.16) is on GitHub since 2026-12-28 (`74c1bf8`). Ask before every push.
 - Tests: 594 passed. M22.16 changed no Rust code.
 - `~/.local/bin/luft` is the released Linux package 0.3.0, so `gate.py` compares with it.
 - `target/ui` is empty, so run `tools/ui/build.sh` before the UI scripts.
