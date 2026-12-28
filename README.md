@@ -1,39 +1,40 @@
 # Luft
 
-**Fast chess analysis on your desktop.** Stockfish or Lc0, the best moves as arrows on the board, and your games in plain PGN files. For Linux, Windows, and macOS.
+Luft is a desktop GUI for analysing chess games with a UCI engine, either alpha-beta (such as Stockfish) or MCTS (such as Lc0). It runs on Linux, Windows, and macOS.
 
 **[Download](https://github.com/tbt9czsdd4-droid/Luft/releases/latest)** · [Install](#install) · [Shortcuts](#shortcuts) · [Build from source](#build-from-source)
 
 ![Luft analysing Kasparov against Topalov, 1999: coloured arrows on a blue board, with engine lines, moves, accuracy, and the evaluation graph beside it](docs/screenshots/hero.webp)
 
-A 16 MB download, written in Rust, that starts instantly. No account, no database, no telemetry.
-
 ## Smart Paste
 
-Copy anything with chess in it and press `Ctrl+V`.
+`Ctrl+V` opens a position or a game from the clipboard.
 
 ![A web page with a chess puzzle on the left; after Ctrl+V, the same position in Luft on the right, where Stockfish shows the mate in two as an arrow](docs/screenshots/smart-paste.png)
 
-- **Pictures:** screenshots, diagrams, whole book pages. Read in about 0.1 seconds, offline.
-- **Links:** Lichess, Chess.com, or a picture on any website.
-- **Text and files:** FEN and PGN, even in the middle of a mail.
+- **Pictures:** screenshots, printed diagrams, and book pages with several boards, recognised offline.
+- **Links:** Lichess, Chess.com, and pictures on other websites.
+- **Text and files:** FEN and PGN, also inside a longer text.
 
-Photos of a real board do not work. If Luft is not sure about a picture, it marks the squares to check.
+Photos of a real board are not supported. If a picture is unclear, the board editor opens with the doubtful squares marked.
 
 ## Features
 
-- **Any UCI engine:** `Space` starts it, and it follows you through the game.
-- **Arrows** show how good each move is. Click an arrowhead to play it.
-- **Engine lines:** point at a move to see it on the board.
-- **Whole-game analysis** marks the mistakes and adds better lines.
-- **Retry your mistakes:** find the better move yourself.
-- **Threats, focus, exclude:** see what the opponent wants, or choose which moves the engine looks at.
-- **Full PGN support:** variations, comments, clocks, drawings, and files with many games.
-- **Undo** for everything, even a paste or a new game.
-- **Opening names**, offline, and **Chess960**.
-- **Your style:** two layouts, 16 piece sets, 23 board themes, and your own shortcuts.
+- **Engine:** `Space` starts and stops it. It analyses the position on the board.
+- **Arrows** show the top moves, coloured by how much worse they are than the best one. Clicking an arrowhead plays the move.
+- **Engine lines:** pointing at a move shows its position on the board.
+- **Whole-game analysis** marks inaccuracies, mistakes, and blunders, and adds better lines as variations.
+- **Evaluation graph**, and accuracy for both sides.
+- **Retry mistakes:** shows the position before each mistake and asks for a better move.
+- **Threats, focus, exclude:** shows what the opponent threatens, or limits which moves the engine searches.
+- **PGN files** with variations, comments, clocks, drawings, and several games.
+- **Undo** for all changes to a game, and for paste, New Game, and Open.
+- **Opening names** with ECO codes, offline.
+- **Board editor**, also for Chess960.
+- **Two layouts:** Classic (picture above) has the moves beside the board, Nibbler (below) has them under it.
+- **Appearance:** 16 piece sets and 23 board themes.
 
-| Nibbler layout, with Lc0 | Retry your mistakes |
+| Nibbler layout, with Lc0 | Retry mistakes |
 | --- | --- |
 | ![The Nibbler layout: long engine lines and the evaluation graph beside the board, and the whole game as text below it](docs/screenshots/layout-nibbler.png) | ![Retrying a mistake: the card beside the board says "You played 8. Nh4. Find a better move."](docs/screenshots/retry.png) |
 | **Drawings and themes** | **Board editor** |
@@ -70,7 +71,7 @@ Luft is developed on Linux and tested less on Windows and macOS. Please [report 
 | Play the best move | `F1` |
 | Show the threat | `T` |
 | Analyse the whole game | `Ctrl+Shift+A` |
-| Next mistake / retry your mistakes | `M` / `R` |
+| Next mistake / retry mistakes | `M` / `R` |
 | Smart Paste | `Ctrl+V` |
 | Copy the position (FEN) / the game (PGN) | `Ctrl+C` / `Ctrl+Shift+C` |
 | Open / save | `Ctrl+O` / `Ctrl+S` |
