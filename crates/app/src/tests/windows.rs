@@ -1478,19 +1478,21 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
 }
 
 #[test]
-fn headless_accuracy_bars_fill_the_nibbler_report_where_there_is_room() {
+fn headless_accuracy_bars_fill_the_report_where_there_is_room() {
     let rig = EngineRig::new("accuracy_bars");
     let window = &rig.window;
     window.show().expect("show");
     window.invoke_menu_action("layout-nibbler".into());
 
-    // The bars of White and Black, in the two lines of the report above the comment.
+    // The bars of White and Black, in the two lines of the report: above the comment in the Nibbler
+    // layout, and above the graph, which is above the comment, in Classic.
     let bars = || {
         let card = LowerCard::paint(window);
-        let comment = card.top - 8 - 1 - 62 - 108;
+        let below = if window.get_nibbler_layout() { 8 } else { 100 };
+        let bottom = card.top - below - 1 - 62 - 108;
         let left = card.picture.width() - 8 - window.get_panel_width() as u32;
         [(0xcb_d5_e1, 37), (0x64_74_8b, 19)].map(|(colour, line)| {
-            let line = comment - line..comment - line + 18;
+            let line = bottom - line..bottom - line + 18;
             let row = rows_of(&card.picture, line.start)
                 .take_while(|(_, y, _)| line.contains(y))
                 .filter(|(x, _, _)| *x >= left);
@@ -1520,18 +1522,33 @@ fn headless_accuracy_bars_fill_the_nibbler_report_where_there_is_room() {
     assert_eq!(black.left, full.left);
     assert!((length(black) - length(full) * share).abs() <= 2.0);
 
-    // Not in a narrow panel, and not in the Classic layout.
+    // Not in a narrow panel.
     resize(window, 640.0, 900.0);
     assert_eq!(bars(), [None, None]);
-    resize(window, 1400.0, 900.0);
-    assert!(bars().iter().all(Option::is_some));
+
+    // In Classic from the automatic width of the panel on, and longer in a wider one.
     window.invoke_menu_action("layout-classic".into());
-    let picture = LowerCard::paint(window).picture;
-    let row = (0..picture.height()).find(|row| {
-        let line = rows_of(&picture, *row).take_while(|(_, y, _)| y == row);
-        box_of(line, 0x64_74_8b).is_some_and(|b| b.left > 1000 && b.right - b.left > 100)
-    });
-    assert_eq!(row, None);
+    assert_eq!(bars(), [None, None]);
+    resize(window, 1020.0, 700.0);
+    assert_eq!(bars(), [None, None]);
+    resize(window, 1400.0, 900.0);
+    assert_eq!(window.get_panel_width(), 340.0);
+    let mut shorter = 0.0;
+    for panel in [0.0, 341.0, 420.0, 700.0] {
+        window.set_custom_panel_width(panel);
+        let [Some(white), Some(black)] = bars() else {
+            panic!("no bars at {panel}");
+        };
+        assert_eq!(white.left, black.left, "{panel}");
+        assert!(
+            (length(black) - length(white) * share).abs() <= 2.0,
+            "{panel}"
+        );
+        assert!(length(white) > shorter && length(white) >= 50.0, "{panel}");
+        shorter = length(white);
+    }
+    window.set_custom_panel_width(339.0);
+    assert_eq!(bars(), [None, None]);
     rig.controller.borrow_mut().stop_all_timers();
 }
 

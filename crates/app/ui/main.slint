@@ -950,17 +950,17 @@ component MistakeCount inherits HorizontalLayout {
 }
 
 // Accuracy and mistake counts of one side, headed by a dot in that side's colour, and the button
-// to retry its `?` and `??` moves. With `with-bar`, a bar shows the accuracy where there is room.
+// to retry its `?` and `??` moves. Where there is room, a bar shows the accuracy.
 component SideReportRow inherits HorizontalLayout {
     in property <SideReportLine> report;
     in property <bool> is-white;
-    in property <bool> with-bar;
     in property <length> min-accuracy-width;
     out property <length> accuracy-width: accuracy-text.preferred-width;
     callback retry();
 
-    // Narrower, the bar would be too short to compare.
-    property <bool> bar-shown: root.with-bar && root.width >= 330px;
+    // Narrower, the bar would be too short to compare. The side panel of the Classic layout has
+    // this width unless the window is narrow or the divider was dragged.
+    property <bool> bar-shown: root.width >= 318px;
 
     height: 18px;
     spacing: 4px;
@@ -1046,14 +1046,13 @@ component SideReportRow inherits HorizontalLayout {
 component ReportPanel inherits Rectangle {
     in property <SideReportLine> white;
     in property <SideReportLine> black;
-    in property <bool> with-bars;
     in property <bool> in-one-line;
     in property <bool> top-divider: true;
     callback retry(/* white */ bool);
 
     property <length> side-width: root.in-one-line ? Math.floor((self.width - 44px) / 2px) * 1px : self.width - 20px;
     // Both bars start at the same place.
-    property <length> accuracy-width: root.with-bars ? Math.max(white-row.accuracy-width, black-row.accuracy-width) : 0px;
+    property <length> accuracy-width: Math.max(white-row.accuracy-width, black-row.accuracy-width);
 
     height: root.in-one-line ? 28px : 43px;
     background: UiColors.panel;
@@ -1074,7 +1073,6 @@ component ReportPanel inherits Rectangle {
         x: 10px;
         y: root.in-one-line ? 5px : 6px;
         width: side-width;
-        with-bar: root.with-bars;
         min-accuracy-width: accuracy-width;
         report: root.white;
         is-white: true;
@@ -1086,7 +1084,6 @@ component ReportPanel inherits Rectangle {
         x: root.width - 10px - side-width;
         y: root.in-one-line ? 5px : 24px;
         width: side-width;
-        with-bar: root.with-bars;
         min-accuracy-width: accuracy-width;
         report: root.black;
         is-white: false;
@@ -3607,7 +3604,6 @@ export component MainWindow inherits Window {
                 if root.report-visible && report-beside-board : ReportPanel {
                     white: root.report-white;
                     black: root.report-black;
-                    with-bars: true;
                     retry(white) => {
                         key-handler.focus();
                         root.retry-requested(white);
@@ -4100,7 +4096,6 @@ export component MainWindow inherits Window {
                 y: root.nibbler-layout ? strip-height - 1px - self.height : parent.height - graph-height - self.height;
                 width: parent.width;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
-                with-bars: root.nibbler-layout;
                 in-one-line: root.nibbler-layout;
                 // At the upper edge of the card, a line would cross its round corners.
                 top-divider: !root.nibbler-layout || graph-shown;
