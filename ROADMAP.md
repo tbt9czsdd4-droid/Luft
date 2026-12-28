@@ -328,7 +328,7 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 *(Scope: small improvements to the two layouts, wished by the user 2026-12-28.)*
 
 - [x] **M23.1** Shortcut for the layout (`crates/app`): `L` switches between Classic and Nibbler and saves the choice at once, like View -> Layout; it can be changed in Preferences -> Shortcuts and does nothing while typing. The menu shows the key beside the layout that it switches to.
-- [ ] **M23.2** Accuracy bars in the Nibbler layout (`ui/main.slint`; chosen by the user from pictures): White above Black, each across the full width, with a bar between the accuracy and the mistake counts, so that both Retry buttons are at the right edge at every width. Classic stays identical to the pixel.
+- [x] **M23.2** Accuracy bars in the Nibbler layout (`ui/main.slint`; chosen by the user from pictures): White above Black, each across the full width, with a bar between the accuracy and the mistake counts, so that both Retry buttons are at the right edge at every width. No bar in rows narrower than 330 px. In windows too low for the panel beside the board, the strip above the moves keeps its one line, with a half for each side. Classic stays identical to the pixel.
 
 **Done when:** the key switches the layout both ways and survives a restart; in the Nibbler layout, no window size leaves a gap at the right of the accuracy panel; Classic looks as before.
 

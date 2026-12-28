@@ -19,9 +19,11 @@ use crate::ui::{
     EvalGraphTickItem, MainWindow, PvMove, SideReportLine,
 };
 
+#[allow(clippy::cast_possible_truncation)]
 fn slint_report_line(side: &SideReport) -> SideReportLine {
     let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
     SideReportLine {
+        accuracy_share: (side.accuracy.unwrap_or(0.0) / 100.0) as f32,
         accuracy: SharedString::from(format_accuracy(side.accuracy)),
         inaccuracies: count(side.inaccuracies),
         mistakes: count(side.mistakes),

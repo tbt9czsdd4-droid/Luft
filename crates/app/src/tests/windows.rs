@@ -1384,9 +1384,9 @@ fn headless_low_nibbler_area_shows_moves_instead_of_the_graph() {
     assert!(!card.has_graph() && card.current_move().is_some());
     assert!(window.get_bottom_height() < 140.0);
 
-    // Black's side of the report is in the same line as White's, with its button.
+    // Black's side of the report is in the same line as White's, with its button at the right edge.
     let row = card.top + 1 + 5 + 9;
-    click(window, 9 + 30 + 250 + 250 - 17, row);
+    click(window, 640 - 9 - 10 - 17, row);
     assert!(window.get_retry_active());
 
     // The card of the session is beside the board, all of it, and nothing hints at the answer below.
@@ -1423,7 +1423,7 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     };
     for (width, height, expected) in [
         (1020.0, 560.0, 29),
-        (1020.0, 570.0, 0),
+        (1020.0, 580.0, 29),
         (1020.0, 590.0, 92),
         (1020.0, 620.0, 92),
         (1020.0, 680.0, 92),
@@ -1436,8 +1436,8 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     }
     rig.dispatch(Action::ToggleEngineStats);
     for (width, height, expected) in [
-        (1020.0, 580.0, 29),
-        (1020.0, 590.0, 92),
+        (1020.0, 590.0, 29),
+        (1020.0, 610.0, 92),
         (640.0, 610.0, 92),
         (1020.0, 720.0, 0),
     ] {
@@ -1447,8 +1447,8 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     rig.dispatch(Action::ToggleEngineStats);
     rig.dispatch(Action::ToggleAnalysis);
 
-    // Both buttons work: side by side, one under the other, and below the graph when the lower area
-    // leaves no room beside the board.
+    // Both buttons work: one under the other at the right edge, whatever the width, and side by side
+    // below the graph when the lower area leaves no room beside the board.
     let retried = |x: u32, y: u32| {
         click(window, x, y);
         assert!(window.get_retry_active(), "no button at {x}, {y}");
@@ -1459,32 +1459,79 @@ fn headless_nibbler_report_is_beside_the_board_where_the_buttons_stay_in_view() 
     };
     let for_white = "You played 2. a4. Find a better move.";
     let for_black = "You played 1... f6. Find a better move.";
-    for (width, in_one_line) in [(1200.0, true), (1100.0, false), (640.0, false)] {
+    for width in [1900.0, 1200.0, 640.0] {
         resize(window, width, 700.0);
-        let panel = window.get_panel_width() as u32;
-        let left = width as u32 - 8 - panel;
         let comment = LowerCard::paint(window).top - 8 - 1 - 62 - 108;
-        let (white, black) = if in_one_line {
-            let row = comment - 14;
-            let side = 250.min((panel - 2 - 40) / 2);
-            (
-                (left + 11 + side - 17, row),
-                (left + 31 + 2 * side - 17, row),
-            )
-        } else {
-            let button = left + panel - 11 - 17;
-            ((button, comment - 28), (button, comment - 10))
-        };
-        assert_eq!(retried(white.0, white.1), for_white, "{width}");
-        assert_eq!(retried(black.0, black.1), for_black, "{width}");
+        let button = width as u32 - 8 - 11 - 17;
+        assert_eq!(retried(button, comment - 28), for_white, "{width}");
+        assert_eq!(retried(button, comment - 10), for_black, "{width}");
     }
     resize(window, 1020.0, 700.0);
     window.set_custom_bottom_height(10_000.0);
     let card = LowerCard::paint(window);
     assert!(card.has_graph());
     let row = card.top + 1 + 92 + 5 + 9;
-    assert_eq!(retried(9 + 10 + 250 - 17, row), for_white);
-    assert_eq!(retried(9 + 30 + 250 + 250 - 17, row), for_black);
+    let side = (1020 - 2 * 9 - 44) / 2;
+    assert_eq!(retried(9 + 10 + side - 17, row), for_white);
+    assert_eq!(retried(1020 - 9 - 10 - 17, row), for_black);
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
+fn headless_accuracy_bars_fill_the_nibbler_report_where_there_is_room() {
+    let rig = EngineRig::new("accuracy_bars");
+    let window = &rig.window;
+    window.show().expect("show");
+    window.invoke_menu_action("layout-nibbler".into());
+
+    // The bars of White and Black, in the two lines of the report above the comment.
+    let bars = || {
+        let card = LowerCard::paint(window);
+        let comment = card.top - 8 - 1 - 62 - 108;
+        let left = card.picture.width() - 8 - window.get_panel_width() as u32;
+        [(0xcb_d5_e1, 37), (0x64_74_8b, 19)].map(|(colour, line)| {
+            let line = comment - line..comment - line + 18;
+            let row = rows_of(&card.picture, line.start)
+                .take_while(|(_, y, _)| line.contains(y))
+                .filter(|(x, _, _)| *x >= left);
+            box_of(row, colour).filter(|bar| bar.right - bar.left > 20)
+        })
+    };
+    let length = |bar: PixelBox| (bar.right - bar.left + 1) as f32;
+
+    resize(window, 1400.0, 900.0);
+    rig.dispatch(Action::ApplySmartPaste(evaluated_game(4)));
+    assert_eq!(window.get_report_white().accuracy, "100%");
+    let [Some(full), Some(also_full)] = bars() else {
+        panic!("no bars");
+    };
+    assert_eq!((full.left, full.right), (also_full.left, also_full.right));
+
+    // 100% beside a lower accuracy: both start at the same place, and the length is the accuracy.
+    rig.dispatch(Action::ApplySmartPaste(
+        "1. e4 { [%eval 0.3] } f6? { [%eval 1.5] } (1... e5) 2. d4 { [%eval 1.5] } *".to_owned(),
+    ));
+    let share = window.get_report_black().accuracy_share;
+    assert!((0.3..0.95).contains(&share), "{share}");
+    let [Some(white), Some(black)] = bars() else {
+        panic!("no bars");
+    };
+    assert_eq!((white.left, white.right), (full.left, full.right));
+    assert_eq!(black.left, full.left);
+    assert!((length(black) - length(full) * share).abs() <= 2.0);
+
+    // Not in a narrow panel, and not in the Classic layout.
+    resize(window, 640.0, 900.0);
+    assert_eq!(bars(), [None, None]);
+    resize(window, 1400.0, 900.0);
+    assert!(bars().iter().all(Option::is_some));
+    window.invoke_menu_action("layout-classic".into());
+    let picture = LowerCard::paint(window).picture;
+    let row = (0..picture.height()).find(|row| {
+        let line = rows_of(&picture, *row).take_while(|(_, y, _)| y == row);
+        box_of(line, 0x64_74_8b).is_some_and(|b| b.left > 1000 && b.right - b.left > 100)
+    });
+    assert_eq!(row, None);
     rig.controller.borrow_mut().stop_all_timers();
 }
 

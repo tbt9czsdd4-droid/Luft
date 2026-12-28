@@ -90,6 +90,8 @@ export struct EvalGraph {
 
 // How one side played, projected from Rust `SideReport`.
 export struct SideReportLine {
+    // From 0 to 1, for the bar.
+    accuracy-share: float,
     accuracy: string,
     inaccuracies: int,
     mistakes: int,
@@ -948,11 +950,17 @@ component MistakeCount inherits HorizontalLayout {
 }
 
 // Accuracy and mistake counts of one side, headed by a dot in that side's colour, and the button
-// to retry its `?` and `??` moves.
+// to retry its `?` and `??` moves. With `with-bar`, a bar shows the accuracy where there is room.
 component SideReportRow inherits HorizontalLayout {
     in property <SideReportLine> report;
     in property <bool> is-white;
+    in property <bool> with-bar;
+    in property <length> min-accuracy-width;
+    out property <length> accuracy-width: accuracy-text.preferred-width;
     callback retry();
+
+    // Narrower, the bar would be too short to compare.
+    property <bool> bar-shown: root.with-bar && root.width >= 330px;
 
     height: 18px;
     spacing: 4px;
@@ -975,7 +983,8 @@ component SideReportRow inherits HorizontalLayout {
         }
     }
 
-    Text {
+    accuracy-text := Text {
+        min-width: root.min-accuracy-width;
         text: root.report.accuracy;
         color: UiColors.text;
         font-size: 12px;
@@ -984,12 +993,34 @@ component SideReportRow inherits HorizontalLayout {
     }
 
     Text {
-        horizontal-stretch: 1;
+        horizontal-stretch: bar-shown ? 0 : 1;
         text: "accuracy";
         color: UiColors.text-muted;
         font-size: 11px;
         vertical-alignment: center;
         overflow: elide;
+    }
+
+    if bar-shown : VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: UiColors.panel-border;
+            background: #14181f;
+
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.report.accuracy-share;
+                border-radius: 3px;
+                background: root.is-white ? #cbd5e1 : #64748b;
+            }
+        }
     }
 
     MistakeCount { mark: "?!"; count: root.report.inaccuracies; mark-color: #f59e0b; }
@@ -1011,15 +1042,18 @@ component SideReportRow inherits HorizontalLayout {
     }
 }
 
-// How both sides played: one under the other or, where there is room, side by side.
+// How both sides played: one under the other or, in a strip above the moves, side by side.
 component ReportPanel inherits Rectangle {
     in property <SideReportLine> white;
     in property <SideReportLine> black;
+    in property <bool> with-bars;
     in property <bool> in-one-line;
     in property <bool> top-divider: true;
     callback retry(/* white */ bool);
 
-    property <length> side-width: root.in-one-line ? Math.min(250px, (self.width - 40px) / 2) : self.width - 20px;
+    property <length> side-width: root.in-one-line ? Math.floor((self.width - 44px) / 2px) * 1px : self.width - 20px;
+    // Both bars start at the same place.
+    property <length> accuracy-width: root.with-bars ? Math.max(white-row.accuracy-width, black-row.accuracy-width) : 0px;
 
     height: root.in-one-line ? 28px : 43px;
     background: UiColors.panel;
@@ -1028,20 +1062,32 @@ component ReportPanel inherits Rectangle {
         y: 0px;
     }
 
-    SideReportRow {
+    if root.in-one-line : Rectangle {
+        x: Math.floor(root.width / 2px) * 1px;
+        y: 6px;
+        width: 1px;
+        height: 17px;
+        background: UiColors.panel-border;
+    }
+
+    white-row := SideReportRow {
         x: 10px;
         y: root.in-one-line ? 5px : 6px;
         width: side-width;
+        with-bar: root.with-bars;
+        min-accuracy-width: accuracy-width;
         report: root.white;
         is-white: true;
         retry => {
             root.retry(true);
         }
     }
-    SideReportRow {
-        x: root.in-one-line ? side-width + 30px : 10px;
+    black-row := SideReportRow {
+        x: root.width - 10px - side-width;
         y: root.in-one-line ? 5px : 24px;
         width: side-width;
+        with-bar: root.with-bars;
+        min-accuracy-width: accuracy-width;
         report: root.black;
         is-white: false;
         retry => {
@@ -1824,9 +1870,7 @@ export component MainWindow inherits Window {
     property <length> strip-height: strip-report-height + (root.nibbler-layout && graph-height > 0px ? strip-graph-height : 0px);
     // The Nibbler layout has the report beside the board, above the comment, unless the side panel
     // is too low for it. Then it is one line of the strip.
-    // Narrower, both sides in one line would cut off a label.
-    property <bool> side-report-in-one-line: panel-width >= 542px;
-    property <length> side-report-height: side-report-in-one-line ? 28px : 43px;
+    property <length> side-report-height: 43px;
     property <bool> report-beside-board: root.nibbler-layout && top-height >= 312px + side-report-height + engine-stats-height;
     property <length> strip-report-height: root.nibbler-layout && root.report-visible && !report-beside-board ? 29px : 0px;
     // The graph is above the report there, where one engine line, its statistics, the threat, the
@@ -3563,7 +3607,7 @@ export component MainWindow inherits Window {
                 if root.report-visible && report-beside-board : ReportPanel {
                     white: root.report-white;
                     black: root.report-black;
-                    in-one-line: side-report-in-one-line;
+                    with-bars: true;
                     retry(white) => {
                         key-handler.focus();
                         root.retry-requested(white);
@@ -4056,6 +4100,7 @@ export component MainWindow inherits Window {
                 y: root.nibbler-layout ? strip-height - 1px - self.height : parent.height - graph-height - self.height;
                 width: parent.width;
                 background: root.nibbler-layout ? transparent : UiColors.panel;
+                with-bars: root.nibbler-layout;
                 in-one-line: root.nibbler-layout;
                 // At the upper edge of the card, a line would cross its round corners.
                 top-divider: !root.nibbler-layout || graph-shown;

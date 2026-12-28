@@ -1,21 +1,18 @@
-# Handoff: 2026-12-28, shorter README
+# Handoff: 2026-12-28, M23 finished
 
 ## Next task
-**M23.2**, accuracy bars in the Nibbler layout (M23.1, the key `L`, is done). After M23:
-**The user tries 0.3.0 on Windows** (after the next dual boot; copied files of M22.4 above all). Then ask what comes next: no milestone is planned, "Future growth" in `ROADMAP.md` has the ideas.
+1. **The user looks at M23** (`target/release/luft target/check-accuracy-strip/game.pgn`): `L` switches the layout, and the Nibbler layout has accuracy bars.
+2. **Open question:** bars in Classic as well? Suggested: the same bars, with the limit in `SideReportRow` (`main.slint`) at 318 px instead of 330, so that they show from the automatic panel width (340 px) on. Pictures: `target/check-accuracy-strip/classic-trial.png`. If yes, this is M23.3.
+3. The user tries 0.3.0 on Windows after the next dual boot (copied files of M22.4 above all).
 
-## Milestone check of M22 (2026-12-27)
-- Paste: all 42 cases give the expected result.
-- Boards fully right: 88.6% of `choosing`; 82.9% of the final group, 96.6% without its three unusual sets (measured once, in M22.12).
-- Wrong but sure: 0 for normal boards, 2 of 336 covered ones (accepted by the user).
-- Real screenshots: 96.2%. Time per picture: 127 ms, slowest 193.
-- Start 22 ms and 16 wakeups in 8 s at rest, both as in 0.2.0.
-- Not tried by hand: Windows and macOS.
+No other milestone is planned; "Future growth" in `ROADMAP.md` has the ideas.
 
 ## State
-- Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. The new `README.md` (M22.16) is on GitHub since 2026-12-28 (`74c1bf8`). Ask before every push.
-- Tests: 595 passed.
-- `~/.local/bin/luft` is the released Linux package 0.3.0, so `gate.py` compares with it.
+- M23.1 and M23.2 are committed on `main` but not pushed. Ask before every push.
+- Before the next release: name `L` in `README.md`, and take `layout-nibbler.png` again, because it shows the old accuracy panel.
+- Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`. `~/.local/bin/luft` is its Linux package, so `gate.py` compares with it.
+- Tests: 596 passed. Classic against 0.3.0: 228 pictures, all identical.
+- Known, older than M23: a key that changes a check mark (`A`, `B`, `L`) while its menu is open leaves the old mark, and Esc no longer closes that menu.
 - `target/ui` is empty, so run `tools/ui/build.sh` before the UI scripts.
 - No free macOS runner: `gh run rerun <id> --failed`.
 
