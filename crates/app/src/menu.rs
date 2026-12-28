@@ -132,7 +132,12 @@ pub fn menu_bar(
     ]
     .map(|(id, layout)| {
         let action = Action::UpdatePreference(PreferenceUpdate::WindowLayout(layout));
-        item(id, layout.title(), action).checked(layout == config.window.layout)
+        let mut entry = item(id, layout.title(), action).checked(layout == config.window.layout);
+        if layout != config.window.layout {
+            // The key switches to this one.
+            entry.shortcut = keymap.binding_for(&Action::ToggleWindowLayout).cloned();
+        }
+        entry
     });
     let styles = ArrowStyle::ALL.map(|style| {
         let id = format!("arrow-style-{}", style.as_toml_str());

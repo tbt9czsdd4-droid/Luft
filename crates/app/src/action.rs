@@ -252,6 +252,8 @@ pub enum Action {
     // --- Board & view toggles ---
     /// Flip the board orientation between White and Black at the bottom (`F`).
     FlipBoard,
+    /// Switch between the Classic and the Nibbler window layout (`L`, persisted).
+    ToggleWindowLayout,
     /// Show or hide engine analysis arrows (`A`).
     ToggleArrows,
     /// Choose the visual style of engine arrows (View menu, session only).

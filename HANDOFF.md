@@ -1,6 +1,7 @@
 # Handoff: 2026-12-28, shorter README
 
 ## Next task
+**M23.2**, accuracy bars in the Nibbler layout (M23.1, the key `L`, is done). After M23:
 **The user tries 0.3.0 on Windows** (after the next dual boot; copied files of M22.4 above all). Then ask what comes next: no milestone is planned, "Future growth" in `ROADMAP.md` has the ideas.
 
 ## Milestone check of M22 (2026-12-27)
@@ -13,7 +14,7 @@
 
 ## State
 - Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. The new `README.md` (M22.16) is on GitHub since 2026-12-28 (`74c1bf8`). Ask before every push.
-- Tests: 594 passed. M22.16 changed no Rust code.
+- Tests: 595 passed.
 - `~/.local/bin/luft` is the released Linux package 0.3.0, so `gate.py` compares with it.
 - `target/ui` is empty, so run `tools/ui/build.sh` before the UI scripts.
 - No free macOS runner: `gh run rerun <id> --failed`.

@@ -643,6 +643,14 @@ pub fn shortcut_catalog() -> Vec<ShortcutSpec> {
             editable: true,
         },
         ShortcutSpec {
+            id: "toggle_layout",
+            category: BoardAndView,
+            label: "Switch window layout",
+            action: ToggleWindowLayout,
+            default_chord: Some(KeyChord::unmodified(Key::char('l'))),
+            editable: true,
+        },
+        ShortcutSpec {
             id: "toggle_arrows",
             category: BoardAndView,
             label: "Toggle engine arrows",
@@ -1138,6 +1146,10 @@ mod tests {
             (KeyChord::primary(Key::char(',')), Action::OpenPreferences),
             (KeyChord::unmodified(Key::char('f')), Action::FlipBoard),
             (KeyChord::unmodified(Key::char('c')), Action::ClearDrawings),
+            (
+                KeyChord::unmodified(Key::char('l')),
+                Action::ToggleWindowLayout,
+            ),
             (KeyChord::unmodified(Key::char('a')), Action::ToggleArrows),
             (KeyChord::unmodified(Key::char('b')), Action::ToggleEvalBar),
             (

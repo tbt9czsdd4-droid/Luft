@@ -853,6 +853,61 @@ fn click(window: &MainWindow, x: u32, y: u32) {
 }
 
 #[test]
+fn headless_the_layout_key_switches_both_ways_but_not_while_typing() {
+    use slint::platform::WindowEvent;
+
+    let rig = EngineRig::new("layout_key");
+    let window = &rig.window;
+    window.show().expect("show");
+    window.invoke_focus_main_keys();
+    let press_l = || {
+        let text = SharedString::from("l");
+        let window = window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let file = rig.config_dir.join("config.toml");
+    let saved = || std::fs::read_to_string(&file).expect("read saved config");
+    // The menu shows the key beside the layout that it switches to.
+    let assert_layout = |nibbler: bool| {
+        assert_eq!(window.get_nibbler_layout(), nibbler);
+        let (shown, other) = match nibbler {
+            true => ("layout-nibbler", "layout-classic"),
+            false => ("layout-classic", "layout-nibbler"),
+        };
+        assert_eq!(menu_row(window, shown).shortcut, slint::Keys::default());
+        assert_eq!(menu_row(window, other).shortcut.to_string(), "L");
+        assert!(menu_row(window, shown).checked && !menu_row(window, other).checked);
+    };
+
+    assert_layout(false);
+    for nibbler in [true, false, true] {
+        press_l();
+        assert_layout(nibbler);
+        assert_eq!(saved().contains("layout = \"nibbler\""), nibbler);
+    }
+
+    rig.dispatch(Action::ApplySmartPaste("1. e4 *".to_owned()));
+    rig.dispatch(Action::LastMove);
+    window.invoke_focus_comment_editor();
+    press_l();
+    assert_layout(true);
+    assert_eq!(window.get_comment_text(), "l");
+
+    // It still works both ways when the config cannot be saved.
+    window.invoke_focus_main_keys();
+    std::fs::remove_file(&file).expect("remove the config");
+    std::fs::create_dir(&file).expect("a folder in its place");
+    for nibbler in [false, true, false] {
+        press_l();
+        assert_eq!(window.get_nibbler_layout(), nibbler);
+        assert!(!window.get_status_banner_text().is_empty());
+    }
+    rig.controller.borrow_mut().stop_all_timers();
+}
+
+#[test]
 fn headless_running_text_shows_the_current_move_and_takes_clicks() {
     use slint::platform::{PointerEventButton, WindowEvent};
 

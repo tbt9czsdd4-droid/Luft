@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use luft::{
     Action, ClosePrompt, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    ReadPicture, WindowConfig, WindowLayout,
+    PreferenceUpdate, ReadPicture, WindowConfig, WindowLayout,
 };
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 
@@ -151,6 +151,16 @@ impl UiController {
     }
 
     /// Shows the window in `layout` and saves the choice.
+    pub(super) fn toggle_window_layout(&mut self, window: &MainWindow) {
+        // Not the saved layout: if saving fails, the next press still switches back.
+        let layout = if window.get_nibbler_layout() {
+            WindowLayout::Classic
+        } else {
+            WindowLayout::Nibbler
+        };
+        self.persist_preference(&PreferenceUpdate::WindowLayout(layout), window);
+    }
+
     pub(super) fn save_window_layout(
         &mut self,
         layout: WindowLayout,

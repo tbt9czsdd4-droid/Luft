@@ -323,6 +323,17 @@ Each task (`M<n>.<k>`) is scoped to fit one session and one commit (`M<n>.<k>: <
 
 ---
 
+## M23: Layout Comfort
+
+*(Scope: small improvements to the two layouts, wished by the user 2026-12-28.)*
+
+- [x] **M23.1** Shortcut for the layout (`crates/app`): `L` switches between Classic and Nibbler and saves the choice at once, like View -> Layout; it can be changed in Preferences -> Shortcuts and does nothing while typing. The menu shows the key beside the layout that it switches to.
+- [ ] **M23.2** Accuracy bars in the Nibbler layout (`ui/main.slint`; chosen by the user from pictures): White above Black, each across the full width, with a bar between the accuracy and the mistake counts, so that both Retry buttons are at the right edge at every width. Classic stays identical to the pixel.
+
+**Done when:** the key switches the layout both ways and survives a restart; in the Nibbler layout, no window size leaves a gap at the right of the accuracy panel; Classic looks as before.
+
+---
+
 ## Future growth
 
 *(Ideas the user wants to keep, without a date. Each needs its own milestone and plan before any work.)*
@@ -398,6 +409,7 @@ tests/fixtures/ recorded Stockfish and Lc0 transcripts, PGNs with variations, co
 | Exclude top engine move / clear `searchmoves` filter | `X`, `Shift+X` |
 | Clear drawings (plain left-click also clears) | `C` |
 | Flip board | `F` |
+| Switch between Classic and Nibbler layout | `L` |
 | Toggle engine arrows / eval bar | `A`, `B` |
 | Smart paste (FEN / PGN / URL / image) | `Ctrl+V` |
 | Copy FEN / Copy PGN | `Ctrl+C`, `Ctrl+Shift+C` |

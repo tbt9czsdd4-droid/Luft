@@ -604,6 +604,7 @@ impl UiController {
                 Effect::SyncAbout => self.sync_about(window),
                 Effect::SyncClosePrompt => self.sync_close_prompt(window),
                 Effect::CloseWindow => close_window = true,
+                Effect::ToggleWindowLayout => self.toggle_window_layout(window),
                 Effect::PersistPreference(update) => self.persist_preference(update, window),
                 Effect::PickEnginePath {
                     target,

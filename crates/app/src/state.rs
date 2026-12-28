@@ -250,6 +250,8 @@ pub enum Effect {
     SyncClosePrompt,
     /// Nothing unsaved is left, or the user discarded it: close the main window and exit.
     CloseWindow,
+    /// Switch to the window layout that is not on display and persist it.
+    ToggleWindowLayout,
     /// Persist a preference change to `config.toml` via `ConfigStore` and sync Preferences UI.
     PersistPreference(PreferenceUpdate),
     /// Open an OS file or folder picker off the UI thread for an engine setting.
@@ -1107,6 +1109,7 @@ impl AppState {
                 self.board_flipped = !self.board_flipped;
                 vec![Effect::SyncBoard]
             }
+            Action::ToggleWindowLayout => vec![Effect::ToggleWindowLayout],
             Action::ToggleArrows => {
                 self.analysis.show_arrows = !self.analysis.show_arrows;
                 vec![Effect::SyncBoard]
