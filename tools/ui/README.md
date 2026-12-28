@@ -10,7 +10,7 @@ Needed: Python 3 with Pillow; Stockfish in `/usr/bin` for some pictures; Firefox
 | `python3 menus.py [part]` | Every menu, entry, and shortcut in the builds `before` and `after`, compared to the pixel | 65 s |
 | `python3 layout.py <before> <after> [part]` | Classic layout in four window sizes in two builds, compared to the pixel | 40 s |
 | `python3 shots.py <tag> [part]` | Pictures of the Nibbler layout in four window sizes, with and without an engine | 30 s |
-| `nested.sh python3 pictures.py [part]`, then `python3 compose.py` | The pictures of the main README, from the build `current`, in `target/ui/readme/final` | 20 s |
+| `NESTED_WIDTH=2600 NESTED_HEIGHT=1800 nested.sh python3 pictures.py [part]`, then `python3 compose.py` | The pictures of the main README, from the build `current`, in `target/ui/readme/final`. Take the part `hero` alone: its engine uses 12 threads | 20 s |
 | `python3 check_readme.py` | Shortcuts, links, and names in the main README against the code | 1 s |
 | `python3 sheet.py <out.png> <columns> <scale> <title=file>...` | Puts pictures side by side, with titles | 1 s |
 | `nested.sh python3 gate.py` | Start time and wakeups: release build against the installed copy. Leave the computer alone meanwhile | 65 s |

@@ -15,6 +15,14 @@ def game(port, name, engine, w, h, layout, plies=34, seconds=8, extra=""):
         for _ in range(plies): a.key(RIGHT)
         time.sleep(6.2); a.key(" "); time.sleep(seconds); a.shot().save(f"{OUT}/{name}.png")
     finally: stop(a)
+def hero(port):
+    """The first picture of the README, at double resolution: Kasparov against Topalov, 1999. Only in nested.sh, with NESTED_WIDTH=2600 NESTED_HEIGHT=1800."""
+    if os.environ.get("WAYLAND_DISPLAY") != "luft-nested": raise RuntimeError("start it with nested.sh")
+    a = app(port, SF + win(1200, 800) + 'panel_width = 420\n[board]\ntheme = "blue2"\n', f"{GAMES}/kasparov.pgn", nested=True, scale=2)
+    try:
+        for _ in range(42): a.key(RIGHT)
+        time.sleep(5.5); a.key(" "); time.sleep(8); a.shot().save(f"{OUT}/hero.png")
+    finally: stop(a)
 def retry(port, name, layout):
     a = app(port, SF4 + win(1060, 760, layout), GAME)
     try:
@@ -52,13 +60,14 @@ def preferences(port):
             press_at(a, 86, 54 + 38 * i, "SidebarTab"); time.sleep(.7); a.shot().save(f"{OUT}/prefs-{n}.png")
     finally: stop(a)
 JOBS = {
+    "hero": hero,
     "classic-a": lambda p: game(p, "classic-a", SF4, 1060, 760, "classic"),
     "classic-b": lambda p: game(p, "classic-b", SF4, 1200, 860, "classic"),
     "nibbler-a": lambda p: game(p, "nibbler-a", LC0, 1060, 760, "nibbler"),
     "nibbler-b": lambda p: game(p, "nibbler-b", LC0, 1200, 860, "nibbler"),
     "retry": lambda p: retry(p, "retry", "classic"), "editor": editor, "paste": paste, "drawings": drawings, "preferences": preferences}
 t0 = time.time()
-with ThreadPoolExecutor(9) as ex:
+with ThreadPoolExecutor(10) as ex:
     fs = {n: ex.submit(f, 9510 + i) for i, (n, f) in enumerate(JOBS.items()) if not only or any(o in n for o in only)}
     for n, f in fs.items():
         try: f.result(); print("ok", n)

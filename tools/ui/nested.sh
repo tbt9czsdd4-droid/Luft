@@ -9,7 +9,7 @@ X
 cat > "$dir/inner.sh" <<'X'
 #!/usr/bin/env bash
 set -euo pipefail
-kwin_wayland --virtual --width 1600 --height 1000 --socket luft-nested --no-lockscreen > "$DIR/kwin.log" 2>&1 & k=$!
+kwin_wayland --virtual --width "${NESTED_WIDTH:-1600}" --height "${NESTED_HEIGHT:-1000}" --socket luft-nested --no-lockscreen > "$DIR/kwin.log" 2>&1 & k=$!
 echo $k > "$DIR/kwin.pid"
 trap 'kill $k 2>/dev/null || true; wait $k 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/luft-nested" ] && break; sleep 0.1; done

@@ -1,7 +1,9 @@
-# Handoff: 2026-12-27, 0.3.0 released
+# Handoff: 2026-12-28, shorter README
 
 ## Next task
-**The user tries 0.3.0 on Windows** (after the next dual boot; copied files of M22.4 above all). Then ask what comes next: no milestone is planned, "Future growth" in `ROADMAP.md` has the ideas.
+**The user looks at the new `README.md`** (M22.16, committed but not pushed). GitHub shows it after the next push; ask first.
+
+After that, **the user tries 0.3.0 on Windows** (after the next dual boot; copied files of M22.4 above all). Then ask what comes next: no milestone is planned, "Future growth" in `ROADMAP.md` has the ideas.
 
 ## Milestone check of M22 (2026-12-27)
 - Paste: all 42 cases give the expected result.
@@ -13,14 +15,14 @@
 
 ## State
 - Release 0.3.0 is on GitHub, tag `v0.3.0` on `a510c54`; CI passed on Linux, Windows, and macOS. Later commits are local. Ask before every push.
-- Tests: 594 passed.
+- Tests: 594 passed. M22.16 changed no Rust code.
 - `~/.local/bin/luft` is the released Linux package 0.3.0, so `gate.py` compares with it.
-- Cleaned up on 2026-12-27 (33 to 17 GB): `target/debug/incremental`, `target/ui`, and `target/check-*` are gone, so run `tools/ui/build.sh` before the UI scripts.
+- `target/ui` is empty, so run `tools/ui/build.sh` before the UI scripts.
 - No free macOS runner: `gh run rerun <id> --failed`.
 
 ## Tools
 - `scripts/check-fast.sh`: formatting, Clippy, and all tests side by side. For `check.sh` and plain `cargo test`, set `LUFT_ASSETS_DIR=$PWD/assets`.
-- `tools/ui` (see its `README.md`): drive the app without a display; pictures for `README.md`.
+- `tools/ui` (see its `README.md`): drive the app without a display; pictures for `README.md`. Take the first one (`hero`) alone and look at it: the arrows differ a little each time.
 - Board test: only `uv run tools/train_vision/board_test.py`; compare with `target/vision-test/m22.10.txt`. The final group is used up: no `--final`, and never look at its pictures (`~/Pictures/luft-test-sets`, `target/vision-test/final`), train with them, or set limits by them.
 
 ## Gotchas
