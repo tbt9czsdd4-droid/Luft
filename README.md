@@ -77,6 +77,7 @@ Luft is developed on Linux and tested less on Windows and macOS. Please [report 
 | Open / save | `Ctrl+O` / `Ctrl+S` |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
 | Flip the board | `F` |
+| Switch between Classic and Nibbler | `L` |
 | Board editor / preferences | `Ctrl+E` / `Ctrl+,` |
 | Draw a circle / an arrow | Right-click / right-drag; `Shift` and `Alt` change the colour |
 
